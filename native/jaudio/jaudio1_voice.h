@@ -10,7 +10,7 @@
 #define JAUDIO1_OWN_OSCILLATORS   2
 #define JAUDIO1_TRACK_OSCILLATORS 2
 #define JAUDIO1_PAN_POWERS        3
-#define JAUDIO1_NO_ROUTE 15
+#define JAUDIO1_NO_ROUTE          15
 
 typedef struct {
     TableOscillatorData oscillators[JAUDIO1_TRACK_OSCILLATORS];
@@ -43,7 +43,6 @@ typedef struct {
 typedef struct {
     JaudioNote note;
     TableOscillatorData own[JAUDIO1_OWN_OSCILLATORS];
-    TableOscillatorData kept[JAUDIO1_TRACK_OSCILLATORS];
     Jaudio1Oscillator slots[JAUDIO1_SLOTS];
     int track_slots[JAUDIO1_SLOTS];
     int has_oscillators;

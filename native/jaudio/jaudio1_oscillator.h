@@ -27,7 +27,6 @@ typedef struct {
     uint16_t direct_release;
 } Jaudio1Oscillator;
 
-
 void jaudio1_oscillator_start(Jaudio1Oscillator *oscillator, const TableOscillatorData *data);
 float jaudio1_oscillator_update(Jaudio1Oscillator *oscillator, float updates);
 void jaudio1_oscillator_release(Jaudio1Oscillator *oscillator);

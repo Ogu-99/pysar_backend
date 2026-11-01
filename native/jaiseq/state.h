@@ -7,7 +7,7 @@
 #include "jaiseq/buffers.h"
 
 #define JAI_STATE_SIZE 16384
-#define JAI_PART_SIZE 16
+#define JAI_PART_SIZE  16
 
 typedef struct {
     uint8_t *at;

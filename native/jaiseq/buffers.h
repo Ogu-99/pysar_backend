@@ -43,7 +43,6 @@ typedef struct {
     JaiBytes keys;
 } JaiKeyMap;
 
-void jai_key_map_init(JaiKeyMap *map);
 int64_t jai_key_map_get(const JaiKeyMap *map, const uint8_t *key, size_t size);
 int64_t jai_key_map_put(JaiKeyMap *map, const uint8_t *key, size_t size, int64_t value, int *added);
 int64_t jai_key_map_put2(JaiKeyMap *map, const uint8_t *first, size_t first_size, const uint8_t *second,
@@ -51,7 +50,6 @@ int64_t jai_key_map_put2(JaiKeyMap *map, const uint8_t *first, size_t first_size
 void jai_key_map_clear(JaiKeyMap *map);
 void jai_key_map_free(JaiKeyMap *map);
 int jai_key_map_copy(JaiKeyMap *to, const JaiKeyMap *from);
-const uint8_t *jai_key_map_key(const JaiKeyMap *map, int64_t slot, size_t *size);
 
 static inline int64_t jai_key_map_value(const JaiKeyMap *map, int64_t slot)
 {
@@ -66,7 +64,6 @@ typedef struct {
     size_t count;
 } JaiIntMap;
 
-void jai_int_map_init(JaiIntMap *map);
 int jai_int_map_get(const JaiIntMap *map, int64_t key, int64_t *value);
 int jai_int_map_set(JaiIntMap *map, int64_t key, int64_t value);
 void jai_int_map_remove(JaiIntMap *map, int64_t key);

@@ -107,11 +107,20 @@ void jai_core_free(JaiCore *core)
 
 static int copy_nested(JaiCore *to, const JaiCore *from)
 {
+    if (jai_array_copy(&to->tracks, &from->tracks) < 0) {
+        return -1;
+    }
+
+    // Drop borrowed buffers before another allocation can fail and trigger cleanup.
     for (size_t slot = 0; slot < to->tracks.count; slot++) {
         JaiTrack *track = JAI_TRACK(to, slot);
         memset(&track->numbered_flow_state, 0, sizeof(JaiBytes));
         memset(&track->numbered_content_state, 0, sizeof(JaiBytes));
         memset(&track->content_image, 0, sizeof(JaiBytes));
+    }
+
+    if (jai_array_copy(&to->paths, &from->paths) < 0) {
+        return -1;
     }
 
     for (size_t id = 0; id < to->paths.count; id++) {
@@ -202,18 +211,14 @@ int jai_core_copy(JaiCore *to, const JaiCore *from)
         memcpy(to->starts_commands, from->starts_commands, count);
     }
 
-    if (jai_array_copy(&to->tracks, &from->tracks) < 0 || jai_array_copy(&to->paths, &from->paths) < 0 ||
-        copy_nested(to, from) < 0) {
+    if (copy_nested(to, from) < 0) {
         return -1;
     }
 
-    JaiFinder finder;
-    if (jai_finder_copy(&finder, &from->finder) < 0) {
+    if (jai_finder_copy(&to->finder, &from->finder) < 0) {
         return -1;
     }
 
-    jai_finder_free(&to->finder);
-    to->finder = finder;
     int failed =
         jai_int_map_copy(&to->prepared_map, &from->prepared_map) < 0 ||
         jai_array_copy(&to->prepared, &from->prepared) < 0 ||

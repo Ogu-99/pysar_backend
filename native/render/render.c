@@ -38,7 +38,6 @@ static void set_jaudio_system(RenderEngine *engine)
     float rate = (float)system->sample_rate;
     engine->jaudio.oscillator_ticks = JAUDIO_OSCILLATOR_RATE / rate * frame;
     engine->jaudio.lfo_steps = JAUDIO_LFO_RATE / rate * frame;
-    engine->jaudio.frame_samples = system->frame_samples;
     engine->jaudio.dsp = !system->sinc_resampling;
     engine->jaudio.output_scale = jaudio_output_scale(JAUDIO_MIXER_SCALE, system->output_gain);
     render_jaudio1_system(engine);

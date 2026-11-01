@@ -1,12 +1,10 @@
 #include "render/render_internal.h"
 #include "jaudio/jaudio1_voice.h"
-#include <string.h>
 
-
-#define DAC_RATE 32028.5
-#define INPUT_GAIN_SCALE  16384.0f
-#define OUTPUT_GAIN_SCALE 4096.0f
-#define STREAM_LEVEL 0x7FFF
+#define DAC_RATE           32028.5
+#define INPUT_GAIN_SCALE   16384.0f
+#define OUTPUT_GAIN_SCALE  4096.0f
+#define STREAM_LEVEL       0x7FFF
 #define ORIGINAL_KEY_INDEX 60
 
 void render_jaudio1_system(RenderEngine *engine)

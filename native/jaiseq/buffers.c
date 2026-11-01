@@ -158,11 +158,6 @@ static uint64_t hash_number(int64_t key)
 // Maps of byte strings
 //
 
-void jai_key_map_init(JaiKeyMap *map)
-{
-    memset(map, 0, sizeof(*map));
-}
-
 static uint64_t hash_parts(const uint8_t *first, size_t first_size, const uint8_t *second, size_t second_size)
 {
     uint64_t hash = jai_hash(second, second_size);
@@ -315,20 +310,9 @@ int jai_key_map_copy(JaiKeyMap *to, const JaiKeyMap *from)
     return 0;
 }
 
-const uint8_t *jai_key_map_key(const JaiKeyMap *map, int64_t slot, size_t *size)
-{
-    *size = (size_t)map->slots[slot].size;
-    return map->keys.data + map->slots[slot].offset;
-}
-
 //
 // Maps of numbers with linear probing and deletion by shifting back
 //
-
-void jai_int_map_init(JaiIntMap *map)
-{
-    memset(map, 0, sizeof(*map));
-}
 
 static int64_t find_number(const JaiIntMap *map, int64_t key)
 {

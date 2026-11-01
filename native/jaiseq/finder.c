@@ -44,7 +44,12 @@ void jai_finder_free(JaiFinder *finder)
 
 int jai_finder_copy(JaiFinder *to, const JaiFinder *from)
 {
-    *to = *from;
+    jai_finder_init(to);
+    to->loop = from->loop;
+    to->provisional = from->provisional;
+    to->has_last_tick = from->has_last_tick;
+    to->last_tick = from->last_tick;
+    to->last_time = from->last_time;
     int failed =
         jai_key_map_copy(&to->seen_map, &from->seen_map) < 0 || jai_array_copy(&to->seen, &from->seen) < 0 ||
         jai_bytes_copy(&to->contents, &from->contents) < 0 ||

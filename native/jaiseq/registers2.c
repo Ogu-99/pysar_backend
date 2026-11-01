@@ -9,13 +9,9 @@
 #define CHILDREN_REGISTER   0x60
 #define LOOP_COUNT_REGISTER 0x61
 #define TIMEBASE_REGISTER   0x62
-#define TICK_INTERRUPT      6
 #define TIMER_INTERRUPT     5
 #define OFFSET_SIZE         3
 #define PARAMETERS          6
-#define MAX_CHILDREN        16
-#define KEY_LIMIT           0x100
-#define IIR_CUTOFFS         128
 #define IIR_MODE            0x20
 #define FIR_MODE            0x08
 #define NO_SYNC             0xFFFF

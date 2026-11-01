@@ -2,12 +2,8 @@
 #include "jaiseq/internal.h"
 #include "jaiseq/jaudio2.h"
 
-#define TRACK_POOL     200
-#define SWEEP          0x80
-#define TIE            0x40
-#define FULL_GATE_RATE 100
-#define PERCENT        100.0
-#define JAI_ONE        65536.0
+#define TRACK_POOL 200
+#define JAI_ONE    65536.0
 
 static const double TIMED_DEFAULTS[JAI_MOVERS] = {1.0, 0.0, 0.0, 0.5, 0.0, 0.0};
 static const int64_t DEFAULT_MIX[JAI_MIX_LINES] = {0x0150, 0x0210, 0x0352, 0x0412, 0x0000, 0x0000};
@@ -358,7 +354,6 @@ static int tick(JaiCore *core, int32_t slot, int *finished)
         for (int index = 0; index < JAI_MOVERS; index++) {
             JaiMover *mover = &track->movers[index];
             if (mover->ticks > 0) {
-                // Mover.step()
                 double change = jai_f32(jai_f32(mover->target - mover->value) / (double)mover->ticks);
                 mover->value = jai_f32(mover->value + change);
                 mover->ticks--;

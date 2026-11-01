@@ -3,12 +3,10 @@
 #include "jaiseq/internal.h"
 #include "jaiseq/jaudio2.h"
 
-#define TRACK_POOL     200
 #define SWEEP          0x80
 #define TIE            0x40
 #define FULL_GATE_RATE 100
 #define PERCENT        100.0
-#define JAI_ONE        65536.0
 
 static JaiTrack *track_of(JaiCore *core, int32_t slot)
 {

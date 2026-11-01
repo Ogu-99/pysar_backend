@@ -18,13 +18,6 @@ static const float DEFAULT_PAN_POWERS[JAUDIO1_PAN_POWERS] = {0.0f, 1.0f, 1.0f};
 #define PART_INVERSE_BACK 7
 
 enum { PAN, FX_MIX, DOLBY };
-enum { FROM_NOTE, FROM_OSCILLATORS, FROM_TRACK };
-
-#define TARGET_VOLUME 0
-#define TARGET_PITCH  1
-#define TARGET_PAN    2
-#define TARGET_FX_MIX 3
-#define TARGET_DOLBY  4
 
 #define ROUTE_COPY        8
 #define ROUTE_COPY_ATTACK 4
@@ -116,18 +109,18 @@ void jaudio1_voice_start(Jaudio1Voice *voice, const JaudioNote *note, const Jaud
 static void apply(Jaudio1Effects *effects, int target, float value)
 {
     switch (target) {
-        case TARGET_VOLUME:
+        case TABLE_TARGET_VOLUME:
             effects->volume *= value;
             break;
 
-        case TARGET_PITCH:
+        case TABLE_TARGET_PITCH:
             effects->pitch *= value;
             break;
 
-        case TARGET_PAN:
-        case TARGET_FX_MIX:
-        case TARGET_DOLBY:
-            effects->pans[target - TARGET_PAN] = value;
+        case TABLE_TARGET_PAN:
+        case TABLE_TARGET_FX_MIX:
+        case TABLE_TARGET_DOLBY:
+            effects->pans[target - TABLE_TARGET_PAN] = value;
             break;
 
         default:
@@ -224,14 +217,10 @@ void jaudio1_voice_detach(Jaudio1Voice *voice, const JaudioTrack *track, const J
     voice->kept_track = *track;
     voice->kept_track1 = *track1;
     voice->detached = 1;
-    for (int i = 0; i < JAUDIO1_TRACK_OSCILLATORS; i++) {
-        voice->kept[i] = track1->oscillators[i];
-    }
-
     for (int slot = 0; slot < JAUDIO1_SLOTS; slot++) {
         int played = voice->track_slots[slot];
         if (played >= 0) {
-            voice->slots[slot].data = &voice->kept[played];
+            voice->slots[slot].data = &voice->kept_track1.oscillators[played];
         }
     }
 }
@@ -268,20 +257,16 @@ static float clamp01(float value)
 static void set_lines(Jaudio1Voice *voice, const Jaudio1Effects *effects, const JaudioTrack *track,
                       float level)
 {
-    const float values[JAUDIO1_PAN_POWERS][JAUDIO1_PAN_POWERS] = {
-        {voice->note.pan, effects->pans[PAN], track->pan},
-        {voice->note.fx_mix, effects->pans[FX_MIX], track->fx_mix},
-        {voice->note.dolby, effects->pans[DOLBY], track->dolby},
-    };
+    const float values[JAUDIO1_PAN_POWERS] = {voice->note.pan, effects->pans[PAN], track->pan};
 
     float pans[JAUDIO1_PAN_POWERS];
     pans[PAN] = 0.0f;
     for (int i = 0; i < JAUDIO1_PAN_POWERS; i++) {
-        pans[PAN] += values[PAN][i] * voice->pan_powers[i];
+        pans[PAN] += values[i] * voice->pan_powers[i];
     }
 
-    pans[FX_MIX] = values[FX_MIX][FROM_TRACK];
-    pans[DOLBY] = values[DOLBY][FROM_TRACK];
+    pans[FX_MIX] = track->fx_mix;
+    pans[DOLBY] = track->dolby;
     for (int i = 0; i < JAUDIO1_PAN_POWERS; i++) {
         pans[i] = clamp01(pans[i]);
     }
@@ -326,7 +311,6 @@ static uint32_t pitch_ratio(const Jaudio1System *system, float pitch)
 
     return (uint32_t)(pitch * RATIO_16_ONE);
 }
-
 
 static uint32_t voice_ratio(const Jaudio1Voice *voice, const Jaudio1Effects *effects,
                             const Jaudio1Track *track1, const Jaudio1System *system)

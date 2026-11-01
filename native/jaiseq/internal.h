@@ -60,7 +60,6 @@ int32_t jai_path_id(JaiCore *core, const uint8_t *path, int32_t depth);
 const uint8_t *jai_path_of(JaiCore *core, int32_t id);
 
 int jai_path_compare(JaiCore *core, int32_t one, int32_t other);
-int jai_path_extends(JaiCore *core, int32_t path, int32_t prefix);
 
 int32_t jai_track_new(JaiCore *core, int32_t parent, uint8_t index, int64_t position);
 void jai_track_ref(JaiCore *core, int32_t slot);
@@ -84,11 +83,9 @@ int jai_trace_begin(JaiCore *core, int32_t slot, size_t *index);
 void jai_trace_end(JaiCore *core, int32_t slot, size_t index);
 int jai_was_jumped(JaiCore *core, int32_t path);
 
-
 const JaiCommand *jai_command_at(JaiCore *core, int64_t position);
 
 int jai_read_bytes(JaiCore *core, int64_t offset, int size, int64_t *value);
-
 
 double jai_ticks_per_subframe(int64_t tempo, int64_t timebase);
 double jai_tempo_factor_1(int64_t tempo, int64_t timebase);
@@ -138,12 +135,9 @@ void jai2_init_track(JaiTrack *track);
 int jai2_stuck(JaiCore *core, int32_t slot);
 int jai2_wakes_by_interrupt(JaiTrack *track);
 
-
 double jai_round9(double value);
 int jai_loop_state(JaiCore *core, JaiArray *flow, JaiArray *content, JaiArray *parts, JaiArray *tracks);
 int jai_check_for_loop(JaiCore *core);
-
-
 
 int jai_finder_init(JaiFinder *finder);
 void jai_finder_free(JaiFinder *finder);
@@ -154,13 +148,10 @@ int jai_finder_check(JaiCore *core, const int64_t *flow, size_t flow_count, cons
                      size_t content_count, const int32_t *tracks, const int64_t *parts, size_t track_count,
                      const int32_t *polling, size_t polling_count);
 
-
-
 int jai_python_voice_info(JaiCore *core, JaiEvent *event, JaiVoice *voice, int *plays);
 
 int jai_python_round_error(JaiCore *core, double value);
 int jai_python_zero_division(JaiCore *core);
-int jai_python_unpack_error(JaiCore *core, int64_t count, int64_t expected);
 int jai_python_index_error(JaiCore *core);
 int jai_python_min_error(JaiCore *core);
 int jai_python_runtime_error(JaiCore *core, const char *message);

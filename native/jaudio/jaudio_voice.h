@@ -4,9 +4,9 @@
 #include "jaudio/table_envelope.h"
 #include <stdint.h>
 
-#define JAUDIO_OSCILLATORS 2
-#define JAUDIO_MIX_LINES   6
-#define JAUDIO_AUTO_MIXER 0xFFFF
+#define JAUDIO_OSCILLATORS      2
+#define JAUDIO_MIX_LINES        6
+#define JAUDIO_AUTO_MIXER       0xFFFF
 #define JAUDIO_SUBFRAME_SAMPLES 80
 
 typedef struct {
@@ -58,7 +58,6 @@ typedef struct {
 typedef struct {
     float oscillator_ticks;
     float lfo_steps;
-    int frame_samples;
     int dsp;
     float output_scale;
 } JaudioSystem;
@@ -103,16 +102,13 @@ void jaudio_voice_set_oscillators(JaudioVoice *voice, const TableOscillatorData 
 
 void jaudio_voice_release(JaudioVoice *voice, const JaudioTrack *track, uint16_t direct_release);
 
-
 const JaudioTrack *jaudio_voice_track(const JaudioVoice *voice, const JaudioTrack *track);
-
 
 int jaudio_voice_update(JaudioVoice *voice, const JaudioTrack *track, const JaudioSystem *system, float pitch,
                         float semitones, float envelope, JaudioFrame *frame);
 
 void jaudio_voice_mix(JaudioVoice *voice, const JaudioSystem *system, const float *samples, int count,
                       float *out);
-
 
 void jaudio_mix_lines(JaudioLine lines[JAUDIO_MIX_LINES], int dsp, float scale, const float *samples,
                       int count, float *out);

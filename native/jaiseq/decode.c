@@ -113,7 +113,6 @@ static int printf_end(Bytes bytes, const JaiDialect *dialect, int64_t position, 
 {
     int64_t index = 0;
     int64_t values = 0;
-    int terminated = 0;
     while (index < dialect->printf_buffer) {
         int64_t byte;
         if (!byte_at(bytes, position++, &byte)) {
@@ -121,7 +120,6 @@ static int printf_end(Bytes bytes, const JaiDialect *dialect, int64_t position, 
         }
 
         if (byte == TEXT_END) {
-            terminated = 1;
             break;
         }
 
@@ -132,7 +130,6 @@ static int printf_end(Bytes bytes, const JaiDialect *dialect, int64_t position, 
             }
 
             if (following == TEXT_END) {
-                terminated = 1;
                 break;
             }
 
@@ -145,7 +142,6 @@ static int printf_end(Bytes bytes, const JaiDialect *dialect, int64_t position, 
         index++;
     }
 
-    (void)terminated;
     if (position + values > bytes.size) {
         return 0;
     }

@@ -113,18 +113,6 @@ int jai_path_compare(JaiCore *core, int32_t one, int32_t other)
     return order < 0 ? -1 : order > 0;
 }
 
-int jai_path_extends(JaiCore *core, int32_t path, int32_t prefix)
-{
-    JaiPath *entry = JAI_PATH(core, path);
-    JaiPath *start = JAI_PATH(core, prefix);
-    if (start->depth > entry->depth) {
-        return 0;
-    }
-
-    return start->depth == 0 ||
-           memcmp(jai_path_of(core, path), jai_path_of(core, prefix), (size_t)start->depth) == 0;
-}
-
 //
 // The pool
 //

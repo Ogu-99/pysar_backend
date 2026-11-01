@@ -1,44 +1,16 @@
 #include "jaiseq/internal.h"
 #include "jaiseq/jaudio2.h"
 
-#define BYTE_REGISTERS      3
-#define FLAG                3
-#define PRODUCT             33
-#define FIRST_SPECIAL       0x40
-#define PORT_REGISTERS_END  0x50
-#define CHILDREN_REGISTER   0x60
-#define LOOP_COUNT_REGISTER 0x61
-#define TIMEBASE_REGISTER   0x62
-#define TICK_INTERRUPT      6
-#define TIMER_INTERRUPT     5
-#define OFFSET_SIZE         3
-#define PARAMETERS          6
-#define MAX_CHILDREN        16
-#define KEY_LIMIT           0x100
-#define IIR_CUTOFFS         128
-#define IIR_MODE            0x20
-#define FIR_MODE            0x08
-#define NO_SYNC             0xFFFF
+#define FLAG            3
+#define TICK_INTERRUPT  6
+#define TIMER_INTERRUPT 5
+#define OFFSET_SIZE     3
+#define MAX_CHILDREN    16
+#define KEY_LIMIT       0x100
+#define IIR_CUTOFFS     128
+#define IIR_MODE        0x20
 
-enum {
-    OP_LOAD,
-    OP_ADD,
-    OP_SUBTRACT,
-    OP_COMPARE,
-    OP_MULTIPLY,
-    OP_AND,
-    OP_OR,
-    OP_XOR,
-    OP_RANDOM,
-    OP_SHIFT_LEFT,
-    OP_SHIFT_RIGHT,
-    OP_NEGATE,
-    OP_LOAD_U8,
-    OP_LOAD_U16,
-    OP_LOAD_U24,
-    OP_LOAD_U32,
-    OP_LOAD_U32_AT,
-};
+#define OP_NEGATE 11
 
 static JaiTrack *track_of(JaiCore *core, int32_t slot)
 {

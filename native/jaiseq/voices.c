@@ -6,8 +6,8 @@
 #include "sequence/jai_clock.h"
 
 #define RESTRIKE_SECONDS 10.0
-#define LAST_SUBFRAME ((int64_t)1 << 62)
-#define TICK          1.0
+#define LAST_SUBFRAME    ((int64_t)1 << 62)
+#define TICK             1.0
 
 //
 // The clock
@@ -607,7 +607,9 @@ int jai_perform(JaiCore *core, int64_t loops, int64_t max_ticks)
             return JAI_FAILED;
         }
 
-        jai_skip(core, idle);
+        if (jai_skip(core, idle) < 0) {
+            return JAI_FAILED;
+        }
     }
 
     return JAI_OK;

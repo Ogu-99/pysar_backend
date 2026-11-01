@@ -3,13 +3,12 @@
 #include <math.h>
 #include <string.h>
 
-#define LEVEL_ONE 32768.0f
-#define UPDATES_PER_TICK ((32028.5f / 80.0f) / 600.0f)
-#define SHORTEST_RELEASE 1.0f
+#define LEVEL_ONE                  32768.0f
+#define UPDATES_PER_TICK           ((32028.5f / 80.0f) / 600.0f)
+#define SHORTEST_RELEASE           1.0f
 #define DIRECT_RELEASE_CURVE_SHIFT 14
 #define DIRECT_RELEASE_CURVE_MASK  3
 #define DIRECT_RELEASE_TICKS_MASK  0x3FFF
-
 
 #define CURVE_SQUARE      1
 #define CURVE_SQUARE_ROOT 2

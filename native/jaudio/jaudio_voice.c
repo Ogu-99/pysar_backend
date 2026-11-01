@@ -17,9 +17,9 @@
 
 #define FIXED_ONE 65536.0f
 static const uint16_t DEFAULT_MIX[JAUDIO_MIX_LINES] = {0x0150, 0x0210, 0x0352, 0x0412, 0x0000, 0x0000};
-#define LINE_BUS_SHIFT  8
-#define LINE_PART_SHIFT 4
-#define LINE_PART_MASK  0xF
+#define LINE_BUS_SHIFT    8
+#define LINE_PART_SHIFT   4
+#define LINE_PART_MASK    0xF
 #define PART_PAN          1
 #define PART_FX_MIX       2
 #define PART_DOLBY        3
@@ -36,7 +36,7 @@ static const uint16_t DEFAULT_MIX[JAUDIO_MIX_LINES] = {0x0150, 0x0210, 0x0352, 0
 #define BUS_BACK_LEFT   8
 #define BUS_STEREO_BACK 11
 
-#define CHANNEL_LEVEL 0x2EE0
+#define CHANNEL_LEVEL   0x2EE0
 #define LEVEL_TO_OUTPUT 8.0f
 
 #define AUTO_MIXER_STEPS 127.5f
