@@ -54,8 +54,14 @@ static float step_of(JaiCore *core)
 
 int64_t jai_ticks_until(JaiCore *core, int64_t last, int has_most, int64_t most)
 {
-    int64_t limit = last + 1 < LAST_SUBFRAME ? last + 1 : LAST_SUBFRAME;
-    return jai_clock_count(clock_state(core), step_of(core), 0, has_most ? most : LAST_SUBFRAME, limit);
+    int64_t limit = last < LAST_SUBFRAME ? last + 1 : LAST_SUBFRAME;
+    int64_t counted =
+        jai_clock_count(clock_state(core), step_of(core), 0, has_most ? most : LAST_SUBFRAME, limit);
+    if (counted < 0) {
+        return jai_python_runtime_error(core, "The clock's subframe exceeds the 64-bit range");
+    }
+
+    return counted;
 }
 
 static int64_t first_subframe_at(JaiCore *core, double time)
@@ -87,7 +93,13 @@ static int64_t first_subframe_at(JaiCore *core, double time)
 
 int64_t jai_ticks_before(JaiCore *core, double end, int64_t ticks)
 {
-    return jai_clock_count(clock_state(core), step_of(core), 1, ticks, first_subframe_at(core, end));
+    int64_t counted =
+        jai_clock_count(clock_state(core), step_of(core), 1, ticks, first_subframe_at(core, end));
+    if (counted < 0) {
+        return jai_python_runtime_error(core, "The clock's subframe exceeds the 64-bit range");
+    }
+
+    return counted;
 }
 
 static int clock_stopped(JaiCore *core)
@@ -99,14 +111,22 @@ static int clock_stopped(JaiCore *core)
     return jai_f32((double)core->accumulator - TICK) < TICK;
 }
 
-static void advance(JaiCore *core, int64_t ticks)
+static int advance(JaiCore *core, int64_t ticks)
 {
-    core->tick += ticks;
+    if (core->tick > INT64_MAX - ticks) {
+        return jai_python_runtime_error(core, "The clock's tick exceeds the 64-bit range");
+    }
+
     JaiClockState state = clock_state(core);
-    jai_clock_advance(&state, step_of(core), ticks);
+    if (jai_clock_advance(&state, step_of(core), ticks) < 0) {
+        return jai_python_runtime_error(core, "The clock's subframe exceeds the 64-bit range");
+    }
+
+    core->tick += ticks;
     core->subframe = state.subframe;
     core->accumulator = state.accumulator;
     core->time = jai_time_of(core, core->subframe);
+    return JAI_OK;
 }
 
 //
@@ -483,7 +503,9 @@ static int play_tick(JaiCore *core, int *ended)
         return end(core, reason);
     }
 
-    advance(core, 1);
+    if (advance(core, 1) < 0) {
+        return JAI_FAILED;
+    }
     if (!core->ends_reported && jai_forget_ended_voices(core) < 0) {
         return JAI_FAILED;
     }
@@ -533,6 +555,10 @@ int64_t jai_idle_ticks(JaiCore *core, int has_most, int64_t most, int *failed)
     int64_t idle = core->generation == JAI_GENERATION_1
                        ? jai1_idle_ticks(core, has_most, most, &has_idle, failed)
                        : jai2_idle_ticks(core, has_most, most, &has_idle, failed);
+    if (core->failure) {
+        *failed = 1;
+    }
+
     if (*failed || !has_idle || idle <= 0) {
         return 0;
     }
@@ -542,13 +568,23 @@ int64_t jai_idle_ticks(JaiCore *core, int has_most, int64_t most, int *failed)
         return idle;
     }
 
-    return jai_ticks_before(core, end_time, idle);
+    int64_t before = jai_ticks_before(core, end_time, idle);
+    if (before < 0) {
+        *failed = 1;
+        return 0;
+    }
+
+    return before;
 }
 
-static void count_down(JaiCore *core, int64_t ticks)
+static int count_down(JaiCore *core, int64_t ticks)
 {
     if (ticks <= 0) {
-        return;
+        return JAI_OK;
+    }
+
+    if (advance(core, ticks) < 0) {
+        return JAI_FAILED;
     }
 
     if (core->generation == JAI_GENERATION_1) {
@@ -557,14 +593,16 @@ static void count_down(JaiCore *core, int64_t ticks)
         jai2_count_down(core, ticks);
     }
 
-    advance(core, ticks);
+    return JAI_OK;
 }
 
 int jai_skip(JaiCore *core, int64_t ticks)
 {
     if (core->generation == JAI_GENERATION_1 && ticks > 0 && core->spinning.count &&
         !core->finder.loop.found) {
-        count_down(core, 1);
+        if (count_down(core, 1) < 0) {
+            return JAI_FAILED;
+        }
         core->skipping = 1;
         int status = jai1_check_for_loop(core);
         core->skipping = 0;
@@ -578,8 +616,7 @@ int jai_skip(JaiCore *core, int64_t ticks)
         }
     }
 
-    count_down(core, ticks);
-    return JAI_OK;
+    return count_down(core, ticks);
 }
 
 int jai_perform(JaiCore *core, int64_t loops, int64_t max_ticks)

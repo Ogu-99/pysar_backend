@@ -4,6 +4,8 @@
 
 #include <stdlib.h>
 
+#include "modules/buffer.h"
+
 #include "compression/lz.h"
 
 static void raise_status(int status)
@@ -44,13 +46,25 @@ static PyObject *decompress(PyObject *module, PyObject *args)
     }
 
     PyObject *result = NULL;
+    PyObject *input = snapshot_buffer(&data);
+    if (input == NULL) {
+        PyBuffer_Release(&data);
+        return NULL;
+    }
+
+    const uint8_t *bytes = (const uint8_t *)PyBytes_AsString(input);
     uint8_t *out = NULL;
     int kind;
     size_t length;
     size_t header_size;
-    int status = lz_header(data.buf, (size_t)data.len, &kind, &length, &header_size);
+    int status = lz_header(bytes, (size_t)data.len, &kind, &length, &header_size);
     if (status != LZ_OK) {
         raise_status(status);
+        goto done;
+    }
+
+    if (length > (size_t)PY_SSIZE_T_MAX) {
+        PyErr_SetString(PyExc_OverflowError, "The decompressed data wouldn't fit into a Python bytes object");
         goto done;
     }
 
@@ -61,7 +75,7 @@ static PyObject *decompress(PyObject *module, PyObject *args)
     }
 
     Py_BEGIN_ALLOW_THREADS
-    status = lz_decompress(data.buf, (size_t)data.len, out, length);
+    status = lz_decompress(bytes, (size_t)data.len, out, length);
     Py_END_ALLOW_THREADS
 
     if (status != LZ_OK) {
@@ -73,6 +87,7 @@ static PyObject *decompress(PyObject *module, PyObject *args)
 
 done:
     free(out);
+    Py_DECREF(input);
     PyBuffer_Release(&data);
     return result;
 }
@@ -86,22 +101,32 @@ static PyObject *compress(PyObject *module, PyObject *args)
         return NULL;
     }
 
+    PyObject *input = snapshot_buffer(&data);
+    if (input == NULL) {
+        PyBuffer_Release(&data);
+        return NULL;
+    }
+
+    const uint8_t *bytes = (const uint8_t *)PyBytes_AsString(input);
     uint8_t *out = NULL;
     size_t out_size = 0;
     int status;
 
     Py_BEGIN_ALLOW_THREADS
-    status = lz11_compress(data.buf, (size_t)data.len, &out, &out_size);
+    status = lz11_compress(bytes, (size_t)data.len, &out, &out_size);
     Py_END_ALLOW_THREADS
 
     PyObject *result = NULL;
     if (status != LZ_OK) {
         raise_status(status);
+    } else if (out_size > (size_t)PY_SSIZE_T_MAX) {
+        PyErr_SetString(PyExc_OverflowError, "The compressed data wouldn't fit into a Python bytes object");
     } else {
         result = PyBytes_FromStringAndSize((const char *)out, (Py_ssize_t)out_size);
     }
 
     free(out);
+    Py_DECREF(input);
     PyBuffer_Release(&data);
     return result;
 }

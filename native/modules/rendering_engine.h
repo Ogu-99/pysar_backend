@@ -25,10 +25,11 @@ typedef struct {
     OwnedTable **tables;
     Py_ssize_t table_count;
     Py_ssize_t table_capacity;
-    int rendering;
+    int busy;
 } Engine;
 
-Engine *render_module_engine(PyObject *capsule);
+Engine *render_module_enter(PyObject *capsule);
+PyObject *render_module_leave(Engine *self, PyObject *result);
 
 int render_module_check_float(double value, const char *what);
 
@@ -37,7 +38,6 @@ PyObject *render_module_set_oscillators(PyObject *module, PyObject *args);
 PyObject *render_module_set_track_oscillator(PyObject *module, PyObject *args);
 PyObject *render_module_end_track(PyObject *module, PyObject *args);
 
-// JHell
 PyObject *render_module_jaudio_tables(PyObject *module, PyObject *unused);
 PyObject *render_module_jaudio1_tables(PyObject *module, PyObject *unused);
 

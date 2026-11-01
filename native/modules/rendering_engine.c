@@ -18,15 +18,30 @@
 // Arguments
 //
 
-Engine *render_module_engine(PyObject *capsule)
+Engine *render_module_enter(PyObject *capsule)
 {
     Engine *self = PyCapsule_GetPointer(capsule, CAPSULE_NAME);
-    if (self != NULL && self->rendering) {
-        PyErr_SetString(PyExc_RuntimeError, "The engine is rendering in another thread");
+    if (self == NULL) {
         return NULL;
     }
 
+    if (self->busy) {
+        PyErr_SetString(PyExc_RuntimeError, "The engine is already in use");
+        return NULL;
+    }
+
+    // Nested numeric conversions can call Python before rendering releases the GIL.
+    self->busy = 1;
     return self;
+}
+
+PyObject *render_module_leave(Engine *self, PyObject *result)
+{
+    if (self != NULL) {
+        self->busy = 0;
+    }
+
+    return result;
 }
 
 int render_module_check_float(double value, const char *what)
@@ -369,7 +384,7 @@ static PyObject *add_wave(PyObject *module, PyObject *args, PyObject *kwargs)
 
     PyObject *result = NULL;
     long long loop = -1;
-    Engine *self = render_module_engine(capsule);
+    Engine *self = render_module_enter(capsule);
     if (self == NULL || check_wave(&samples, sample_rate) < 0 ||
         parse_loop(loop_start, &samples, &loop) < 0 || make_room(self) < 0) {
         goto done;
@@ -391,7 +406,7 @@ static PyObject *add_wave(PyObject *module, PyObject *args, PyObject *kwargs)
 
 done:
     PyBuffer_Release(&samples);
-    return result;
+    return render_module_leave(self, result);
 }
 
 static PyObject *note_on(PyObject *module, PyObject *args)
@@ -421,19 +436,19 @@ static PyObject *note_on(PyObject *module, PyObject *args)
 
     note.interpolation = (RenderInterpolation)interpolation;
 
-    Engine *self = render_module_engine(capsule);
+    Engine *self = render_module_enter(capsule);
     if (self == NULL || check_track(self, note.track) < 0 || check_key(self, note.key, "key") < 0 ||
         check_key(self, note.original_key, "original key") < 0 ||
         render_module_check_float(tune, "tune") < 0 || render_module_check_float(volume, "volume") < 0 ||
         render_module_check_float(pan, "pan") < 0 || parse_waves(self, waves, &note) < 0 ||
         parse_envelope(envelope, &note) < 0 || parse_sweep(sweep, &note) < 0) {
-        return NULL;
+        return render_module_leave(self, NULL);
     }
 
     note.tune = (float)tune;
     note.volume = (float)volume;
     note.pan = (float)pan;
-    return PyBool_FromLong(render_note_on(self->engine, voice, &note) == 0);
+    return render_module_leave(self, PyBool_FromLong(render_note_on(self->engine, voice, &note) == 0));
 }
 
 static PyObject *continue_note(PyObject *module, PyObject *args)
@@ -451,16 +466,16 @@ static PyObject *continue_note(PyObject *module, PyObject *args)
         return NULL;
     }
 
-    Engine *self = render_module_engine(capsule);
+    Engine *self = render_module_enter(capsule);
     if (self == NULL || check_key(self, note.key, "key") < 0 ||
         render_module_check_float(volume, "volume") < 0 || parse_envelope(envelope, &note) < 0 ||
         parse_sweep(sweep, &note) < 0) {
-        return NULL;
+        return render_module_leave(self, NULL);
     }
 
     note.volume = (float)volume;
     render_note_continue(self->engine, voice, &note);
-    Py_RETURN_NONE;
+    return render_module_leave(self, Py_NewRef(Py_None));
 }
 
 static PyObject *release(PyObject *module, PyObject *args)
@@ -474,7 +489,7 @@ static PyObject *release(PyObject *module, PyObject *args)
         return NULL;
     }
 
-    Engine *self = render_module_engine(capsule);
+    Engine *self = render_module_enter(capsule);
     if (self == NULL) {
         return NULL;
     }
@@ -483,11 +498,11 @@ static PyObject *release(PyObject *module, PyObject *args)
     if (envelope_release < RENDER_KEEP || envelope_release > most) {
         PyErr_Format(PyExc_ValueError, "A release goes from 0 to %d, or -1 to keep, not %d", most,
                      envelope_release);
-        return NULL;
+        return render_module_leave(self, NULL);
     }
 
     render_release(self->engine, voice, envelope_release);
-    Py_RETURN_NONE;
+    return render_module_leave(self, Py_NewRef(Py_None));
 }
 
 static PyObject *stop(PyObject *module, PyObject *args)
@@ -500,13 +515,13 @@ static PyObject *stop(PyObject *module, PyObject *args)
         return NULL;
     }
 
-    Engine *self = render_module_engine(capsule);
+    Engine *self = render_module_enter(capsule);
     if (self == NULL) {
         return NULL;
     }
 
     render_stop(self->engine, voice);
-    Py_RETURN_NONE;
+    return render_module_leave(self, Py_NewRef(Py_None));
 }
 
 static PyObject *set_track(PyObject *module, PyObject *args)
@@ -522,25 +537,25 @@ static PyObject *set_track(PyObject *module, PyObject *args)
         return NULL;
     }
 
-    Engine *self = render_module_engine(capsule);
+    Engine *self = render_module_enter(capsule);
     if (self == NULL || check_track(self, track) < 0) {
-        return NULL;
+        return render_module_leave(self, NULL);
     }
 
     if (parameter < 0 || parameter >= RENDER_TRACK_PARAMETERS) {
         PyErr_Format(PyExc_ValueError, "There is no track parameter %d", parameter);
-        return NULL;
+        return render_module_leave(self, NULL);
     }
 
     // The mix lines of JaiSeq's tracks are numbered like LFOs
     int lfos = parameter == RENDER_JAI_MIX ? RENDER_JAI_MIX_LINES : RENDER_LFOS;
     if (lfo < 0 || lfo >= lfos) {
         PyErr_Format(PyExc_ValueError, "There is no %s %d", lfos == RENDER_LFOS ? "LFO" : "mix line", lfo);
-        return NULL;
+        return render_module_leave(self, NULL);
     }
 
     render_set_track(self->engine, track, (RenderTrackParameter)parameter, lfo, value);
-    Py_RETURN_NONE;
+    return render_module_leave(self, Py_NewRef(Py_None));
 }
 
 static PyObject *set_main_volume(PyObject *module, PyObject *args)
@@ -553,50 +568,50 @@ static PyObject *set_main_volume(PyObject *module, PyObject *args)
         return NULL;
     }
 
-    Engine *self = render_module_engine(capsule);
+    Engine *self = render_module_enter(capsule);
     if (self == NULL) {
         return NULL;
     }
 
     render_set_main_volume(self->engine, value);
-    Py_RETURN_NONE;
+    return render_module_leave(self, Py_NewRef(Py_None));
 }
 
 static PyObject *tick(PyObject *module, PyObject *capsule)
 {
     (void)module;
 
-    Engine *self = render_module_engine(capsule);
+    Engine *self = render_module_enter(capsule);
     if (self == NULL) {
         return NULL;
     }
 
     render_tick(self->engine);
-    Py_RETURN_NONE;
+    return render_module_leave(self, Py_NewRef(Py_None));
 }
 
 static PyObject *ticks_sweep(PyObject *module, PyObject *capsule)
 {
     (void)module;
 
-    Engine *self = render_module_engine(capsule);
+    Engine *self = render_module_enter(capsule);
     if (self == NULL) {
         return NULL;
     }
 
-    return PyBool_FromLong(render_ticks_sweep(self->engine));
+    return render_module_leave(self, PyBool_FromLong(render_ticks_sweep(self->engine)));
 }
 
 static PyObject *sounding(PyObject *module, PyObject *capsule)
 {
     (void)module;
 
-    Engine *self = render_module_engine(capsule);
+    Engine *self = render_module_enter(capsule);
     if (self == NULL) {
         return NULL;
     }
 
-    return PyLong_FromLong(render_sounding(self->engine));
+    return render_module_leave(self, PyLong_FromLong(render_sounding(self->engine)));
 }
 
 // Return a list of the voices of notes that stopped sounding.
@@ -627,7 +642,7 @@ static PyObject *render(PyObject *module, PyObject *args)
         return NULL;
     }
 
-    Engine *self = render_module_engine(capsule);
+    Engine *self = render_module_enter(capsule);
     if (self == NULL) {
         return NULL;
     }
@@ -636,12 +651,12 @@ static PyObject *render(PyObject *module, PyObject *args)
     const Py_ssize_t frame_size = RENDER_OUTPUT_CHANNELS * samples * (Py_ssize_t)sizeof(float);
     if (frames < 0 || frames > UINT32_MAX || frames > PY_SSIZE_T_MAX / frame_size) {
         PyErr_Format(PyExc_ValueError, "Can't render %zd frames", frames);
-        return NULL;
+        return render_module_leave(self, NULL);
     }
 
     PyObject *audio = PyBytes_FromStringAndSize(NULL, frames * frame_size);
     if (audio == NULL) {
-        return NULL;
+        return render_module_leave(self, NULL);
     }
 
     float *out = (float *)PyBytes_AsString(audio);
@@ -649,18 +664,16 @@ static PyObject *render(PyObject *module, PyObject *args)
     uint32_t ended_count;
     uint32_t rendered;
 
-    self->rendering = 1;
     Py_BEGIN_ALLOW_THREADS
     rendered = render_frames(self->engine, out, (uint32_t)frames, until_silent, ended, &ended_count);
     Py_END_ALLOW_THREADS
-    self->rendering = 0;
 
     // Bytes objects can't shrink in the limited API so a shorter result is a copy
     if (rendered < frames) {
         PyObject *shorter = PyBytes_FromStringAndSize((const char *)out, rendered * frame_size);
         Py_DECREF(audio);
         if (shorter == NULL) {
-            return NULL;
+            return render_module_leave(self, NULL);
         }
 
         audio = shorter;
@@ -669,10 +682,10 @@ static PyObject *render(PyObject *module, PyObject *args)
     PyObject *voices = voice_list(ended, ended_count);
     if (voices == NULL) {
         Py_DECREF(audio);
-        return NULL;
+        return render_module_leave(self, NULL);
     }
 
-    return Py_BuildValue("(NN)", audio, voices);
+    return render_module_leave(self, Py_BuildValue("(NN)", audio, voices));
 }
 
 typedef struct {
@@ -710,6 +723,11 @@ static PyObject *mix_float(PyObject *module, PyObject *args)
     for (Py_ssize_t i = 0; i < count; i++) {
         PyObject *item = PySequence_GetItem(parts, i);
         if (item == NULL) {
+            goto done;
+        }
+        if (!PyTuple_Check(item)) {
+            Py_DECREF(item);
+            PyErr_SetString(PyExc_TypeError, "A mixer input has to be a tuple of samples and two gains");
             goto done;
         }
         Py_buffer buffer;

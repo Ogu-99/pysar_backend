@@ -16,6 +16,10 @@ int jai_clock_next(JaiClockState *state, float step)
         later++;
     }
 
+    if (state->subframe > INT64_MAX - later) {
+        return -1;
+    }
+
     state->subframe += later;
     state->accumulator = left;
     return 1;
@@ -24,7 +28,16 @@ int jai_clock_next(JaiClockState *state, float step)
 int64_t jai_clock_advance(JaiClockState *state, float step, int64_t ticks)
 {
     int64_t moved = 0;
-    while (moved < ticks && jai_clock_next(state, step)) {
+    while (moved < ticks) {
+        int next = jai_clock_next(state, step);
+        if (next < 0) {
+            return -1;
+        }
+
+        if (!next) {
+            break;
+        }
+
         moved++;
     }
 
@@ -43,7 +56,12 @@ int64_t jai_clock_count(JaiClockState state, float step, int skip_next, int64_t 
     }
 
     while (count < most) {
-        if (!jai_clock_next(&state, step) || state.subframe >= limit) {
+        int next = jai_clock_next(&state, step);
+        if (next < 0) {
+            return -1;
+        }
+
+        if (!next || state.subframe >= limit) {
             break;
         }
 

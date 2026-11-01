@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "codec/afc.h"
+#include "modules/buffer.h"
 
 //
 // Arguments
@@ -37,6 +38,11 @@ static int check_positions(const Py_buffer *data, Py_ssize_t sample_count, Py_ss
 {
     if (sample_count < 0 || start_sample < 0) {
         PyErr_SetString(PyExc_ValueError, "Sample positions can't be negative");
+        return -1;
+    }
+
+    if (sample_count > PY_SSIZE_T_MAX / (Py_ssize_t)sizeof(int16_t)) {
+        PyErr_SetString(PyExc_OverflowError, "The decoded samples wouldn't fit into memory");
         return -1;
     }
 
@@ -92,10 +98,16 @@ static PyObject *decode(PyObject *module, PyObject *args, PyObject *kwargs)
     }
 
     PyObject *result = NULL;
+    PyObject *input = NULL;
     int16_t *samples = NULL;
     AfcHistory history;
     if (check_bits(bits) < 0 || check_positions(&data, sample_count, start_sample, bits) < 0 ||
         parse_history(hist1, hist2, &history) < 0) {
+        goto done;
+    }
+
+    input = snapshot_buffer(&data);
+    if (input == NULL) {
         goto done;
     }
 
@@ -105,9 +117,9 @@ static PyObject *decode(PyObject *module, PyObject *args, PyObject *kwargs)
         goto done;
     }
 
+    const uint8_t *bytes = (const uint8_t *)PyBytes_AsString(input);
     Py_BEGIN_ALLOW_THREADS
-    afc_decode(data.buf, (size_t)data.len, bits, (size_t)sample_count, (size_t)start_sample, &history,
-               samples);
+    afc_decode(bytes, (size_t)data.len, bits, (size_t)sample_count, (size_t)start_sample, &history, samples);
     Py_END_ALLOW_THREADS
 
     PyObject *pcm =
@@ -118,6 +130,7 @@ static PyObject *decode(PyObject *module, PyObject *args, PyObject *kwargs)
 
 done:
     free(samples);
+    Py_XDECREF(input);
     PyBuffer_Release(&data);
     return result;
 }
