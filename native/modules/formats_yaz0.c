@@ -125,7 +125,6 @@ static PyMethodDef methods[] = {
 static struct PyModuleDef module_definition = {
     .m_base = PyModuleDef_HEAD_INIT,
     .m_name = "pysar_core.formats._yaz0",
-    .m_doc = "Yaz0 compression for Pysar",
     .m_size = 0,
     .m_methods = methods,
 };
