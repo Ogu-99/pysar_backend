@@ -8,7 +8,6 @@ typedef struct {
     float b0;
 } LowPass;
 
-
 #define LOW_PASS_OFF 16000
 
 int low_pass_frequency(float scale);

@@ -10,7 +10,6 @@ typedef struct {
 
 void pcm_dither_start(PcmDither *dither);
 
-
 void pcm_from_float32(const uint8_t *data, size_t count, PcmDither *dither, int16_t *out);
 void pcm_from_float64(const uint8_t *data, size_t count, PcmDither *dither, int16_t *out);
 

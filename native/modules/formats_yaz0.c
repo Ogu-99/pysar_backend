@@ -21,7 +21,8 @@ static void raise_status(int status)
             PyErr_SetString(PyExc_ValueError, "The compressed data repeats bytes from before its start");
             break;
         case YAZ0_TOO_LARGE:
-            PyErr_SetString(PyExc_OverflowError, "Yaz0 cannot store 4 GiB or more of uncompressed data");
+            PyErr_SetString(PyExc_OverflowError,
+                            "The data exceeds Yaz0's 4 GiB limit or the addressable buffer size");
             break;
         case YAZ0_BAD_LEVEL:
             PyErr_Format(PyExc_ValueError, "Yaz0 compresses at levels %d to %d", YAZ0_MIN_LEVEL,

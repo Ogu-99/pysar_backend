@@ -905,8 +905,7 @@ static PyObject *stream_process(PyObject *module, PyObject *args, PyObject *kwar
         goto done;
     }
 
-    // we are busy here, because technically,
-    // allocations can run code from other threads as well
+    // Allocation callbacks can reenter the stream before the GIL is released
     self->busy = 1;
     size_t frame_size = self->channel_count * sizeof(int16_t);
     if ((size_t)pcm.len % frame_size != 0) {

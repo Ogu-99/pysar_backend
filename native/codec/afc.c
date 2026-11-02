@@ -1,6 +1,5 @@
 #include "codec/afc.h"
 #include "common/integers.h"
-#include <stdlib.h>
 
 #define COEFFICIENT_BITS 11
 #define NIBBLE_BITS      4
@@ -11,9 +10,8 @@
 #define ADPCM4_SHIFT COEFFICIENT_BITS
 #define ADPCM2_SHIFT (COEFFICIENT_BITS + 2)
 
-
-#define MAX_EXPONENT  15
-#define WRAPPED_SCALE (-32768)
+#define MAX_EXPONENT         15
+#define WRAPPED_SCALE        (-32768)
 #define MAX_ENCODED_EXPONENT 12
 
 static const int64_t COEFFICIENTS[AFC_COEFFICIENT_PAIRS][2] = {

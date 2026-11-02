@@ -24,7 +24,6 @@ static JaiTrack *track_of(JaiCore *core, int32_t slot)
 
 static int mark_dirty(JaiCore *core, int32_t path)
 {
-    // self._dirty.add(number)
     JaiPath *entry = JAI_PATH(core, path);
     if (entry->dirty) {
         return JAI_OK;

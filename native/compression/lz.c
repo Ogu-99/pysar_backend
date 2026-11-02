@@ -1,7 +1,6 @@
 #include "compression/lz.h"
 
 #include <stdlib.h>
-#include <string.h>
 
 #define BYTE_BITS   8
 #define BYTE_MASK   0xFF
@@ -330,7 +329,7 @@ static size_t compress_into(Matcher *matcher, uint8_t *buffer)
 
 int lz11_compress(const uint8_t *data, size_t size, uint8_t **out, size_t *out_size)
 {
-    if (size > MAX_SIZE) {
+    if (size > MAX_SIZE || size > SIZE_MAX - size / FLAG_BITS - LARGE_HEADER_SIZE - 1) {
         return LZ_TOO_LARGE;
     }
 

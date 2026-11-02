@@ -23,7 +23,6 @@ static const uint16_t DEFAULT_MIX[JAUDIO_MIX_LINES] = {0x0150, 0x0210, 0x0352, 0
 #define PART_PAN          1
 #define PART_FX_MIX       2
 #define PART_DOLBY        3
-#define PART_INVERTED     4
 #define PART_INVERSE_PAN  5
 #define PART_INVERSE_FX   6
 #define PART_INVERSE_BACK 7
@@ -411,10 +410,10 @@ int jaudio_voice_update(JaudioVoice *voice, const JaudioTrack *track, const Jaud
 // Mixing
 //
 
-static int32_t ramp_into(int dsp, float scale, const float *samples, const int64_t *whole, int count,
-                         int32_t start, int32_t step, float *out)
+static int64_t ramp_into(int dsp, float scale, const float *samples, const int64_t *whole, int count,
+                         int64_t start, int64_t step, float *out)
 {
-    int32_t volume = start;
+    int64_t volume = start;
     if (volume == 0 && step == 0) {
         return volume;
     }
@@ -439,11 +438,11 @@ static int32_t ramp_into(int dsp, float scale, const float *samples, const int64
     return volume;
 }
 
-static int32_t ramp_side(int dsp, float scale, const float *samples, const int64_t *whole, int count,
+static int64_t ramp_side(int dsp, float scale, const float *samples, const int64_t *whole, int count,
                          int current, int delta, float *out)
 {
-    int32_t step = delta * (int32_t)RATIO_16_ONE / count;
-    return ramp_into(dsp, scale, samples, whole, count, current * (int32_t)RATIO_16_ONE, step, out);
+    int64_t step = delta * (int64_t)RATIO_16_ONE / count;
+    return ramp_into(dsp, scale, samples, whole, count, current * (int64_t)RATIO_16_ONE, step, out);
 }
 
 static void whole_samples(int dsp, const float *samples, int count, int64_t *whole)
@@ -497,8 +496,8 @@ void jaudio_mix_lines(JaudioLine lines[JAUDIO_MIX_LINES], int dsp, float scale, 
         }
 
         int delta = (int16_t)(mixed->target - mixed->current);
-        int32_t end = ramp_side(dsp, scale, samples, whole, count, mixed->current, delta, side);
-        mixed->current = (int)shift_right_bounded(end, VOLUME_STEP_SHIFT);
+        int64_t end = ramp_side(dsp, scale, samples, whole, count, mixed->current, delta, side);
+        mixed->current = (uint16_t)shift_right_bounded(end, VOLUME_STEP_SHIFT);
     }
 }
 

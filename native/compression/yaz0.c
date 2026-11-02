@@ -321,6 +321,10 @@ static unsigned repeat_bits(size_t length)
 static int compress_optimally(Matcher *matcher, Emitter *emitter)
 {
     size_t size = matcher->size;
+    if (size >= SIZE_MAX / sizeof(uint64_t)) {
+        return YAZ0_TOO_LARGE;
+    }
+
     uint16_t *lengths = malloc((size > 0 ? size : 1) * sizeof(uint16_t));
     uint16_t *distances = malloc((size > 0 ? size : 1) * sizeof(uint16_t));
     uint64_t *costs = malloc((size + 1) * sizeof(uint64_t));
@@ -391,7 +395,7 @@ int yaz0_compress(const uint8_t *data, size_t size, int level, uint8_t **out, si
         return YAZ0_BAD_LEVEL;
     }
 
-    if (size > MAX_SIZE) {
+    if (size > MAX_SIZE || size > SIZE_MAX - size / FLAG_BITS - YAZ0_HEADER_SIZE - 1) {
         return YAZ0_TOO_LARGE;
     }
 

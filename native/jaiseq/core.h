@@ -48,7 +48,6 @@ typedef struct {
 } JaiInfo;
 
 typedef struct {
-    int generation;
     int notes_start, notes_stop;
     int note_offs_start, note_offs_stop;
     int prefixes_start, prefixes_stop;
@@ -548,8 +547,6 @@ typedef struct JaiCore {
     JaiArray spinning;
     uint8_t skipping;
     JaiArray dirty;
-    uint8_t stale_all;
-    JaiArray stale;
     JaiKeyMap table_contents;
     JaiArray table_points;
     JaiBytes table_bytes;

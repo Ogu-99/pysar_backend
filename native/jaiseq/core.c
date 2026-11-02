@@ -22,7 +22,6 @@ void jai_core_init(JaiCore *core, int generation)
     jai_array_init(&core->following, sizeof(int32_t));
     jai_array_init(&core->spinning, sizeof(int32_t));
     jai_array_init(&core->dirty, sizeof(int32_t));
-    jai_array_init(&core->stale, sizeof(int32_t));
     jai_array_init(&core->table_points, 2 * sizeof(uint64_t));
     jai_array_init(&core->round_paths, sizeof(int32_t));
     jai_array_init(&core->traced, sizeof(JaiTraced));
@@ -87,7 +86,6 @@ void jai_core_free(JaiCore *core)
     jai_array_free(&core->following);
     jai_array_free(&core->spinning);
     jai_array_free(&core->dirty);
-    jai_array_free(&core->stale);
     jai_key_map_free(&core->table_contents);
     jai_array_free(&core->table_points);
     jai_bytes_free(&core->table_bytes);
@@ -182,7 +180,6 @@ int jai_core_copy(JaiCore *to, const JaiCore *from)
     jai_array_init(&to->following, sizeof(int32_t));
     jai_array_init(&to->spinning, sizeof(int32_t));
     jai_array_init(&to->dirty, sizeof(int32_t));
-    jai_array_init(&to->stale, sizeof(int32_t));
     memset(&to->table_contents, 0, sizeof(to->table_contents));
     jai_array_init(&to->table_points, 2 * sizeof(uint64_t));
     memset(&to->table_bytes, 0, sizeof(to->table_bytes));
@@ -245,7 +242,6 @@ int jai_core_copy(JaiCore *to, const JaiCore *from)
         jai_bytes_copy(&to->request_path, &from->request_path) < 0 ||
         jai_array_copy(&to->following, &from->following) < 0 ||
         jai_array_copy(&to->spinning, &from->spinning) < 0 || jai_array_copy(&to->dirty, &from->dirty) < 0 ||
-        jai_array_copy(&to->stale, &from->stale) < 0 ||
         jai_key_map_copy(&to->table_contents, &from->table_contents) < 0 ||
         jai_array_copy(&to->table_points, &from->table_points) < 0 ||
         jai_bytes_copy(&to->table_bytes, &from->table_bytes) < 0 ||

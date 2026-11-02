@@ -7,17 +7,14 @@
 #define DSP_ADPCM_SAMPLES_PER_FRAME 14
 #define DSP_ADPCM_FRAME_SIZE        8
 
-
 #define DSP_ADPCM_PREDICTORS        8
 #define DSP_ADPCM_COEFFICIENT_COUNT (2 * DSP_ADPCM_PREDICTORS)
 #define DSP_ADPCM_COEFFICIENT_BITS  11
-
 
 typedef struct {
     int64_t hist1;
     int64_t hist2;
 } DspAdpcmHistory;
-
 
 size_t dsp_adpcm_encoded_size(size_t sample_count);
 size_t dsp_adpcm_needed_size(size_t start_sample, size_t sample_count);

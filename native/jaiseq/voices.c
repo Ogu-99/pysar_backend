@@ -619,11 +619,34 @@ int jai_skip(JaiCore *core, int64_t ticks)
     return count_down(core, ticks);
 }
 
+static int64_t perform_end(const JaiLoop *loop, int64_t loops, int64_t max_ticks)
+{
+    if (!loop->found) {
+        return max_ticks;
+    }
+
+    int64_t length = loop->end_tick - loop->start_tick;
+    if (loops < 0) {
+        if (length && loops < -(loop->end_tick / length)) {
+            return 0;
+        }
+
+        int64_t end = loop->end_tick + loops * length;
+        return end < max_ticks ? end : max_ticks;
+    }
+
+    if (loop->end_tick >= max_ticks || (length && loops > (max_ticks - loop->end_tick) / length)) {
+        return max_ticks;
+    }
+
+    return loop->end_tick + loops * length;
+}
+
 int jai_perform(JaiCore *core, int64_t loops, int64_t max_ticks)
 {
     const JaiLoop *loop = &core->finder.loop;
     while (!core->ended && core->tick < max_ticks) {
-        if (loop->found && core->tick >= loop->end_tick + loops * (loop->end_tick - loop->start_tick)) {
+        if (core->tick >= perform_end(loop, loops, max_ticks)) {
             break;
         }
 
@@ -632,11 +655,7 @@ int jai_perform(JaiCore *core, int64_t loops, int64_t max_ticks)
         }
 
         core->step_start = core->events.count;
-        int64_t last = max_ticks;
-        if (loop->found) {
-            int64_t loop_end = loop->end_tick + loops * (loop->end_tick - loop->start_tick);
-            last = loop_end < last ? loop_end : last;
-        }
+        int64_t last = perform_end(loop, loops, max_ticks);
 
         int failed;
         int64_t idle = jai_idle_ticks(core, 1, last - core->tick, &failed);

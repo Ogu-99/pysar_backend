@@ -231,10 +231,8 @@ static int osc_full(JaiCore *core, int32_t slot, const int64_t *values)
     return JAI_OK;
 }
 
-int jai1_settings(JaiCore *core, int32_t slot, int opcode, const int64_t *values, int count, int *handled)
+int jai1_settings(JaiCore *core, int32_t slot, int opcode, const int64_t *values, int count)
 {
-    (void)count;
-    *handled = 1;
     JaiTrack *track = JAI_TRACK(core, slot);
     switch (opcode) {
         case 0xD6:
@@ -326,7 +324,6 @@ int jai1_settings(JaiCore *core, int32_t slot, int opcode, const int64_t *values
         case 0xF2:
             return osc_full(core, slot, values);
         default:
-            *handled = 0;
             return JAI_OK;
     }
 }

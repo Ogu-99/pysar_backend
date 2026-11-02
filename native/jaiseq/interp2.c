@@ -415,7 +415,7 @@ static int run_command(JaiCore *core, int32_t slot, int *finish)
     }
 
     track->position = command.end;
-    int64_t values[JAI_MAX_OPERANDS];
+    int64_t values[JAI_MAX_OPERANDS] = {0};
     switch (command.kind) {
         case JAI_HANDLE:
             return handle(core, slot, command.opcode, command.operands, finish);

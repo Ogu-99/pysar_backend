@@ -4,12 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-
 size_t resample_count(size_t count, double from_rate, double to_rate);
 
 int resample(const int16_t *samples, size_t count, double from_rate, double to_rate, size_t loop_start,
              size_t loop_end, int16_t *out);
-
 
 typedef struct ResampleStream ResampleStream;
 

@@ -15,7 +15,6 @@
 
 void ratios_build_tables(void);
 
-
 float ratios_decibel(float decibels);
 float ratios_pitch(int pitch);
 float ratios_pan(float pan, int curve);

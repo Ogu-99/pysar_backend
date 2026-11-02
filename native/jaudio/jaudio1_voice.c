@@ -167,6 +167,13 @@ static void route(Jaudio1Voice *voice, Jaudio1Track *track1, const Jaudio1System
 void jaudio1_voice_set_oscillators(Jaudio1Voice *voice, const TableOscillatorData *oscillators, int count,
                                    uint16_t direct_release, Jaudio1Track *track1, const Jaudio1System *system)
 {
+    memset(voice->slots, 0, sizeof(voice->slots));
+    for (int slot = 0; slot < JAUDIO1_SLOTS; slot++) {
+        voice->track_slots[slot] = -1;
+    }
+
+    voice->has_oscillators = 0;
+    reset_effects(&voice->first);
     voice->slots[0].direct_release = direct_release;
     for (int i = 0; i < count && i < JAUDIO1_OWN_OSCILLATORS; i++) {
         voice->own[i] = oscillators[i];
@@ -251,7 +258,7 @@ static float part_share(int part, const float pans[JAUDIO1_PAN_POWERS])
 
 static float clamp01(float value)
 {
-    return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
+    return !(value > 0.0f) ? 0.0f : value > 1.0f ? 1.0f : value;
 }
 
 static void set_lines(Jaudio1Voice *voice, const Jaudio1Effects *effects, const JaudioTrack *track,

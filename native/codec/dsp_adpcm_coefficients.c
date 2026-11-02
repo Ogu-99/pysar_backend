@@ -18,7 +18,6 @@ typedef double Matrix[3][3];
 
 #define SILENCE 10.0
 
-
 #define SINGULAR        DBL_EPSILON
 #define CONDITION_LIMIT 1.0e-10
 

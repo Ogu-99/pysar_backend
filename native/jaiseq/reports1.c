@@ -111,8 +111,6 @@ static int changed_since(JaiCore *core, int32_t slot)
     return 0;
 }
 
-int jai1_report_oscillators(JaiCore *core, int32_t slot);
-
 static int report_track(JaiCore *core, int32_t slot, const JaiCombined *parent)
 {
     JaiTrack *track = track_of(core, slot);

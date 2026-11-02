@@ -78,7 +78,6 @@ typedef struct {
     PyObject *tables;
 } JaiPlayerObject;
 
-
 PyObject *jai_take_events(JaiPlayerObject *player);
 PyObject *jai_take_warnings(JaiPlayerObject *player);
 PyObject *jai_take_silences(JaiPlayerObject *player);

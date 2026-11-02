@@ -29,7 +29,6 @@ typedef struct {
     float release_rate;
 } Envelope;
 
-
 void envelope_build_tables(void);
 void envelope_start(Envelope *envelope);
 void envelope_set(Envelope *envelope, int attack, int hold, int decay, int sustain, int release);

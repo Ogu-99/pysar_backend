@@ -256,7 +256,9 @@ static PyObject *new_engine(PyObject *module, PyObject *args, PyObject *kwargs)
     }
 
     double most_output = system.jaudio1 ? MOST_OUTPUT_GAIN : MOST_OUTPUT_GAIN / 4;
-    if (!(input_gain >= 0 && input_gain < MOST_INPUT_GAIN && output_gain >= 0 && output_gain < most_output)) {
+    // The stored floats must stay below the fixed-point mixer's exclusive limits
+    if (!(input_gain >= 0 && input_gain < MOST_INPUT_GAIN && output_gain >= 0 && output_gain < most_output &&
+          (float)input_gain < MOST_INPUT_GAIN && (float)output_gain < most_output)) {
         PyErr_SetString(PyExc_ValueError, "The gains of the mixer are too large for its levels");
         return NULL;
     }

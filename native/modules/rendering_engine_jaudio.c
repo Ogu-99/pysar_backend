@@ -8,13 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-
-#define POINT_VALUES 3
+#define POINT_VALUES         3
 #define FIRST_TABLE_CAPACITY 16
 
 #define NO_TABLE           (-1)
 #define DIRECT_RELEASE_MAX 0xFFFF
-
 
 static int make_room(Engine *self)
 {
@@ -90,7 +88,6 @@ done:
     return render_module_leave(self, result);
 }
 
-
 static int parse_table(const Engine *self, int number, const TablePoint **points, uint32_t *count)
 {
     if (number == NO_TABLE) {
@@ -108,7 +105,6 @@ static int parse_table(const Engine *self, int number, const TablePoint **points
     *count = self->tables[number]->count;
     return 0;
 }
-
 
 static int parse_oscillator(const Engine *self, PyObject *oscillator, TableOscillatorData *data)
 {

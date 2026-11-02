@@ -353,10 +353,8 @@ static int handle(JaiCore *core, int32_t slot, int opcode, const int64_t *v, int
         case 0xFF:
             *result = JAI1_FINISH;
             return JAI_OK;
-        default: {
-            int handled;
-            return jai1_settings(core, slot, opcode, v, count, &handled);
-        }
+        default:
+            return jai1_settings(core, slot, opcode, v, count);
     }
 }
 
@@ -396,7 +394,7 @@ static int instruction(JaiCore *core, int32_t slot, const JaiCommand *command, i
         return branch(core, slot, command, result);
     }
 
-    int64_t values[JAI_MAX_OPERANDS];
+    int64_t values[JAI_MAX_OPERANDS] = {0};
     for (int index = 0; index < command->count; index++) {
         int64_t operand = command->operands[index];
         if (command->registers >> index & 1) {

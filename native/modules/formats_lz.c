@@ -22,7 +22,7 @@ static void raise_status(int status)
             break;
         case LZ_TOO_LARGE:
             PyErr_SetString(PyExc_OverflowError,
-                            "LZ10 and LZ11 cannot store 4 GiB or more of uncompressed data");
+                            "The data exceeds LZ10/LZ11's 4 GiB limit or the addressable buffer size");
             break;
         case LZ_OUTPUT_TOO_SMALL:
             PyErr_SetString(PyExc_ValueError, "The output buffer is smaller than the decompressed data");

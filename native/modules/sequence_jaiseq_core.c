@@ -1,3 +1,4 @@
+#include <math.h>
 #include <string.h>
 
 #include "jaiseq/internal.h"
@@ -263,6 +264,12 @@ static PyObject *adopt(PyObject *module, PyObject *args)
     int exact, random;
     if (!PyArg_ParseTuple(args, "OLdLdpp:adopt", &capsule, &start_tick, &start_time, &end_tick, &end_time,
                           &exact, &random)) {
+        return NULL;
+    }
+
+    if (start_tick < 0 || end_tick < start_tick || !isfinite(start_time) || !isfinite(end_time) ||
+        start_time < 0.0 || end_time < start_time) {
+        PyErr_SetString(PyExc_ValueError, "Loop bounds must be finite, nonnegative and ordered");
         return NULL;
     }
 

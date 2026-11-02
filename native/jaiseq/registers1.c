@@ -152,7 +152,6 @@ int jai1_stopped_for(JaiCore *core, int32_t slot, int64_t number, int64_t *stopp
 
 static int read_watched(JaiCore *core, int32_t slot, int64_t number, int64_t *value)
 {
-    // The interpreter's reader: read_direct() with the slots without a sounding note
     int64_t stopped;
     if (jai1_stopped_for(core, slot, number, &stopped) < 0) {
         return JAI_FAILED;
@@ -162,19 +161,14 @@ static int read_watched(JaiCore *core, int32_t slot, int64_t number, int64_t *va
     return JAI_OK;
 }
 
-static int64_t s32_of(int64_t value)
-{
-    return jai_s32(value);
-}
-
 int64_t jai1_random_next(JaiCore *core)
 {
     int64_t v0 = core->random_v0, v1 = core->random_v1;
-    int64_t product = s32_of((int64_t)((uint64_t)v0 * 0x13579BDEu));
-    int64_t value = s32_of((int64_t)((uint64_t)v1 * (uint64_t)(int64_t)(0x98765432LL - 0x100000000LL)) +
-                           shift_right(product, 4));
+    int64_t product = jai_s32((int64_t)((uint64_t)v0 * 0x13579BDEu));
+    int64_t value = jai_s32((int64_t)((uint64_t)v1 * (uint64_t)(0x98765432LL - 0x100000000LL) +
+                                      (uint64_t)shift_right(product, 4)));
     core->random_v0 = v1;
-    core->random_v1 = s32_of(value + 1);
+    core->random_v1 = jai_s32(value + 1);
     return core->random_v1;
 }
 

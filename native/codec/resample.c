@@ -116,7 +116,6 @@ int resample(const int16_t *samples, size_t count, double from_rate, double to_r
     return 0;
 }
 
-
 #define MAX_STREAM_FRAMES ((int64_t)1 << 53)
 
 struct ResampleStream {

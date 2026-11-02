@@ -1,5 +1,8 @@
 #include "render/render_internal.h"
 #include "jaudio/jaudio1_voice.h"
+#include "jaudio/jaudio1_tables.h"
+
+#include <math.h>
 
 #define DAC_RATE           32028.5
 #define INPUT_GAIN_SCALE   16384.0f
@@ -19,9 +22,10 @@ void render_jaudio1_system(RenderEngine *engine)
     voices->dsp = !system->sinc_resampling;
 }
 
-static int key_index(const Voice *voice, int key)
+static int key_index(const Voice *voice, int key, float sweep)
 {
-    return key + ORIGINAL_KEY_INDEX - voice->original_key;
+    float index = (float)(key + ORIGINAL_KEY_INDEX - voice->original_key) + truncf(sweep);
+    return index <= 0.0f ? 0 : index >= JAUDIO1_KEYS - 1 ? JAUDIO1_KEYS - 1 : (int)index;
 }
 
 void render_jaudio1_start(RenderEngine *engine, Voice *voice, const RenderNote *note)
@@ -29,10 +33,10 @@ void render_jaudio1_start(RenderEngine *engine, Voice *voice, const RenderNote *
     Track *track = &engine->tracks[voice->track];
     JaudioNote played = {.volume = note->volume, .pan = (note->pan + 1.0f) / 2.0f};
     float rate = (float)note->waves[0]->sample_rate / (float)engine->system.sample_rate;
-    int start = key_index(voice, note->key + (int)note->sweep_pitch);
+    int start = key_index(voice, note->key, note->sweep_pitch);
     jaudio1_voice_start(&voice->jaudio1, &played, &track->jaudio, &track->jaudio1, note->tune * rate, start);
     if (note->sweep_pitch != 0.0f || note->sweep_length > 0) {
-        jaudio1_voice_sweep(&voice->jaudio1, key_index(voice, note->key), (uint32_t)note->sweep_length);
+        jaudio1_voice_sweep(&voice->jaudio1, key_index(voice, note->key, 0.0f), (uint32_t)note->sweep_length);
     }
 }
 
@@ -47,10 +51,10 @@ void render_jaudio1_set_oscillators(RenderEngine *engine, Voice *voice,
 
 void render_jaudio1_continue(Voice *voice, const RenderNote *note)
 {
-    int start = key_index(voice, note->key + (int)note->sweep_pitch);
+    int start = key_index(voice, note->key, note->sweep_pitch);
     jaudio1_voice_continue(&voice->jaudio1, start, note->volume);
     if (note->sweep_pitch != 0.0f || note->sweep_length > 0) {
-        jaudio1_voice_sweep(&voice->jaudio1, key_index(voice, note->key), (uint32_t)note->sweep_length);
+        jaudio1_voice_sweep(&voice->jaudio1, key_index(voice, note->key, 0.0f), (uint32_t)note->sweep_length);
     }
 }
 

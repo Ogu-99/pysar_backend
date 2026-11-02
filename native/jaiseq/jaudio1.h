@@ -30,7 +30,7 @@ int64_t jai1_dsp_time(JaiCore *core, JaiTrack *track, int64_t ticks, int64_t gat
 // settings1.c
 int jai1_init_tables(JaiCore *core);
 void jai1_start_oscillators(JaiCore *core, JaiTrack *track);
-int jai1_settings(JaiCore *core, int32_t slot, int opcode, const int64_t *values, int count, int *handled);
+int jai1_settings(JaiCore *core, int32_t slot, int opcode, const int64_t *values, int count);
 void jai1_moved(JaiTrack *track, int param, double value);
 int jai1_same_oscillator(const JaiOscillator *one, const JaiOscillator *other);
 
@@ -45,6 +45,7 @@ int jai1_stop_notes(JaiCore *core, int32_t slot);
 int jai1_end_timeouts(JaiCore *core);
 int jai1_next_timeout(JaiCore *core, int64_t *timeout);
 void jai1_forget(JaiCore *core, const JaiVoice *voice);
+int jai1_report_oscillators(JaiCore *core, int32_t slot);
 int jai1_report_values(JaiCore *core);
 int jai1_note_round(JaiCore *core, int32_t slot, int quiet);
 int jai1_spins(JaiCore *core, int32_t slot, int *spins);
@@ -55,7 +56,6 @@ int jai1_run_tracks(JaiCore *core);
 int jai1_finished(JaiCore *core);
 int jai1_stall(JaiCore *core, int *reason);
 int64_t jai1_idle_ticks(JaiCore *core, int has_most, int64_t most, int *has_idle, int *failed);
-int jai1_skip(JaiCore *core, int64_t ticks);
 void jai1_count_down(JaiCore *core, int64_t ticks);
 void jai1_sync_first_track(JaiCore *core);
 int jai1_open_child(JaiCore *core, int32_t slot, int64_t flags, int64_t position);

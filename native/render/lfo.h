@@ -3,7 +3,6 @@
 
 #include <stdint.h>
 
-
 #define LFO_TARGET_PITCH  0
 #define LFO_TARGET_VOLUME 1
 #define LFO_TARGET_PAN    2
@@ -31,7 +30,6 @@ typedef struct {
     float random_value;
     uint32_t delay_counter;
 } Lfo;
-
 
 void lfo_build_tables(void);
 void lfo_reset(Lfo *lfo);

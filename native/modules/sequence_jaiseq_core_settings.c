@@ -252,7 +252,6 @@ int jai_read_settings(JaiPlayerObject *player, PyObject *settings)
         return -1;
     }
 
-    core->dialect.generation = (int)generation;
     core->no_instruments = no_instruments != 0;
     core->ends_reported = ends_reported != 0;
     core->start_position = start;

@@ -2,16 +2,13 @@
 
 #include "common/integers.h"
 
-#include <float.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
 
-
 #define COEFFICIENT_BITS DSP_ADPCM_COEFFICIENT_BITS
 #define COEFFICIENT_ONE  (1 << COEFFICIENT_BITS)
 #define COEFFICIENT_HALF (1 << (COEFFICIENT_BITS - 1))
-
 
 #define NIBBLE_BITS 4
 #define NIBBLE_MASK 0xF
@@ -24,9 +21,7 @@
 #define MAX_SCALE       12
 #define RESIDUAL_BYTE_0 1
 
-
 static const double ROUNDING = (double)0.4999999f;
-
 
 #define ACCEPTED_OVERFLOW 1
 #define OVERFLOW_OFFSET   8
@@ -106,7 +101,6 @@ typedef struct {
     DspAdpcmHistory history;
 } FrameAttempt;
 
-
 static int first_scale(const int64_t *frame, size_t count, int64_t coef1, int64_t coef2,
                        DspAdpcmHistory start)
 {
@@ -131,7 +125,6 @@ static int first_scale(const int64_t *frame, size_t count, int64_t coef1, int64_
 
     return scale <= 1 ? -1 : scale - 2;
 }
-
 
 static int64_t quantize(const int64_t *frame, size_t count, int64_t coef1, int64_t coef2, int scale,
                         DspAdpcmHistory start, FrameAttempt *attempt)
@@ -178,7 +171,6 @@ static int64_t quantize(const int64_t *frame, size_t count, int64_t coef1, int64
     return overflow;
 }
 
-
 static FrameAttempt try_coefficients(const int64_t *frame, size_t count, int64_t coef1, int64_t coef2,
                                      DspAdpcmHistory start)
 {
@@ -207,7 +199,6 @@ static FrameAttempt try_coefficients(const int64_t *frame, size_t count, int64_t
     attempt.scale = scale;
     return attempt;
 }
-
 
 #define CLOSE_PATHS      8
 #define CLOSE_CANDIDATES 2
@@ -251,7 +242,6 @@ static int keep_closest(ClosePath *grown, int count, ClosePath *kept)
 
     return kept_count;
 }
-
 
 static FrameAttempt search_closely(const int64_t *frame, size_t count, int64_t coef1, int64_t coef2,
                                    int scale, DspAdpcmHistory start)
