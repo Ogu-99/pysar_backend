@@ -276,7 +276,7 @@ class RangeEnd(Count):
 
 
 class ImpliedCount(Count):
-    def __init__(self, number: Any, *fields: str) -> None:
+    def __init__(self, *fields: str) -> None:
         # there's no number to read or write
         self.fields = fields
 

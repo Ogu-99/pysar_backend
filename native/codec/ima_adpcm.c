@@ -9,13 +9,11 @@
 #define NIBBLE_BITS 4
 #define NIBBLE_MASK 0xF
 
-
 #define SIGN_BIT       0x8
 #define MAGNITUDE_MASK 0x7
 #define QUARTER_BIT    0x1
 #define HALF_BIT       0x2
 #define WHOLE_BIT      0x4
-
 
 #define MAX_SAMPLE 0x7FFF
 #define MIN_SAMPLE (-0x7FFF)
@@ -36,7 +34,6 @@ static const int32_t STEPS[IMA_ADPCM_MAX_INDEX + 1] = {
     0x0E4C, 0x0FBA, 0x114C, 0x1307, 0x14EE, 0x1706, 0x1954, 0x1BDC, 0x1EA5, 0x21B6, 0x2515, 0x28CA, 0x2CDF,
     0x315B, 0x364B, 0x3BB9, 0x41B2, 0x4844, 0x4F7E, 0x5771, 0x602F, 0x69CE, 0x7462, 0x7FFF,
 };
-
 
 static const int32_t INDEX_MOVES[MAGNITUDE_MASK + 1] = {-1, -1, -1, -1, 2, 4, 6, 8};
 
@@ -304,9 +301,19 @@ size_t ima_adpcm_blocks_size(size_t sample_count, size_t block_samples)
     size_t per_block = block_samples == 0 ? sample_count : min_size(block_samples, sample_count);
     size_t full = sample_count / per_block;
     size_t rest = sample_count % per_block;
-    size_t size = full * (IMA_ADPCM_HEADER_SIZE + ima_adpcm_needed_size(0, per_block));
+    size_t block_size = IMA_ADPCM_HEADER_SIZE + per_block / 2 + per_block % 2;
+    if (full > SIZE_MAX / block_size) {
+        return SIZE_MAX;
+    }
+
+    size_t size = full * block_size;
     if (rest > 0) {
-        size += IMA_ADPCM_HEADER_SIZE + ima_adpcm_needed_size(0, rest);
+        size_t rest_size = IMA_ADPCM_HEADER_SIZE + rest / 2 + rest % 2;
+        if (rest_size > SIZE_MAX - size) {
+            return SIZE_MAX;
+        }
+
+        size += rest_size;
     }
 
     return size;
@@ -315,7 +322,12 @@ size_t ima_adpcm_blocks_size(size_t sample_count, size_t block_samples)
 int ima_adpcm_encode_blocks(const int16_t *samples, size_t sample_count, size_t block_samples, int closely,
                             uint8_t *out)
 {
-    size_t per_block = block_samples == 0 ? sample_count : block_samples;
+    if (sample_count == 0) {
+        return 0;
+    }
+
+    // The final block may be shorter than the requested size
+    size_t per_block = block_samples == 0 ? sample_count : min_size(block_samples, sample_count);
     ClosePath *ways = NULL;
     uint8_t *nearest = NULL;
     if (closely) {
