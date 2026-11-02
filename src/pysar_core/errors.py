@@ -15,7 +15,7 @@ class _LocatedError(PysarCoreError):
 
 
 class FormatError(_LocatedError):
-    """Raised for broken data"""
+    """Raised for malformed data"""
 
 
 class UnsupportedError(_LocatedError):
@@ -27,16 +27,16 @@ class WriteError(PysarCoreError):
 
 
 class MmlError(PysarCoreError):
-    """Raised malformed MML source text. Use "mistakes" to obtain every error in the MML."""
+    """Raised for a malformed MML source. "mistakes" contains its line numbers and error messages."""
 
     def __init__(self, mistakes: list[tuple[int, str]]) -> None:
-        self.mistakes = mistakes
-        lines = [f"Line {line}: {message}" for line, message in mistakes]
+        self.mistakes = list(mistakes)
+        lines = [f"Line {line}: {message}" for line, message in self.mistakes]
         super().__init__("\n".join(lines))
 
 
 class EditError(PysarCoreError):
-    """Raised for an edit that would leave the archive inconsistent"""
+    """Raised for an edit that would leave the archive inconsistent."""
 
 
 class InUseError(EditError):
