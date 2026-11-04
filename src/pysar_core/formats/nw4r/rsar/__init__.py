@@ -12,9 +12,7 @@ from pysar_core.formats.nw4r.rsar.archive import (
     write,
     write_parts,
 )
-from pysar_core.formats.nw4r.rsar.beta import (
-    EXTERNAL_GROUP,
-)
+from pysar_core.formats.nw4r.rsar.beta import EXTERNAL_GROUP
 from pysar_core.formats.nw4r.rsar.info import (
     CHANNELS_FROM_STREAM,
     NO_STRING,
@@ -40,10 +38,7 @@ from pysar_core.formats.nw4r.rsar.info import (
     StrmSoundInfo,
     WaveSoundInfo,
 )
-from pysar_core.formats.nw4r.rsar.symb import (
-    TRIE_ALIGNMENT,
-    build_tries,
-)
+from pysar_core.formats.nw4r.rsar.symb import TRIE_ALIGNMENT, build_tries
 from pysar_core.formats.nw4r.rsar.versions import (
     ACTOR_PLAYERS,
     BETAS,

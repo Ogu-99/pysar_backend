@@ -1,0 +1,5 @@
+recursive-include native *.c *.h *.md *.mk *.txt
+include native/third_party/opus/COPYING
+include native/third_party/opus/AUTHORS
+include native/third_party/opus/README
+include native/third_party/opus/package_version
