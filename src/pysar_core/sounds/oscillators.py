@@ -1,3 +1,10 @@
+"""Estimate oscillator timing and approximate it with envelope settings.
+
+Sound adapters use close_envelope() when converting JAudio instruments to
+formats with attack, hold, decay, sustain and release settings. Renderers use
+the table timing and effect calculations to estimate how long notes sound.
+"""
+
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -34,6 +41,7 @@ Table = tuple[Point, ...]
 class Oscillator:
     target: int
     rate: float
+    attack: Table | None
     release: Table | None
     scale: float = 1.0
     vertex: float = 0.0
@@ -286,7 +294,8 @@ def left_out(oscillators: Oscillators) -> list[str]:
         found.append(OTHER_OSCILLATORS)
 
     if oscillators.effects:
-        found.append(EFFECTS_LEFT_OUT)
+        found.append("These programs change the volume, pitch or pan of their notes at random or"
+    " by key and velocity as they start, which is left out")
 
     return found
 
