@@ -1,0 +1,380 @@
+"""Resolve NintendoWare players, banks, sounds and sound sets.
+
+ItemLoader translates format records into model references after files have
+been loaded. It rejects optional metadata that saving would discard or
+reconstruct differently.
+"""
+
+from typing import TYPE_CHECKING, Any, TypeVar
+
+from pysar_core.errors import FormatError, UnsupportedError
+from pysar_core.formats.nw import sar
+from pysar_core.formats.nw.common import INVALID_ID, ItemType, unpack_bytes
+from pysar_core.formats.nw.sar import (
+    CTR_FRONT_BYPASS,
+    OPTION_STRING_ID,
+    PLAYER_OPTION_HEAP_SIZE,
+    SEQUENCE_OPTION_PRIORITY,
+    SEQUENCE_OPTION_START_OFFSET,
+    SOUND_OPTION_3D,
+    SOUND_OPTION_CTR,
+    SOUND_OPTION_PAN,
+    SOUND_OPTION_PLAYER,
+    SOUND_OPTION_USER_PARAMS,
+    STREAM_SOUND_OPTION_LOOP_END,
+    STREAM_SOUND_OPTION_LOOP_START,
+    STREAM_SOUND_OPTION_TYPE,
+    WAVE_ARCHIVE_OPTION_WAVE_COUNT,
+    WAVE_SOUND_OPTION_PRIORITY,
+    WAVE_SOUND_OPTION_SENDS,
+    BankInfo,
+    PlayerInfo,
+    SequenceSoundInfo,
+    Sound3DInfo,
+    SoundGroupInfo,
+    SoundInfo,
+    StreamSoundInfo,
+    StreamTrackInfo,
+    WaveSoundInfo,
+)
+from pysar_core.model.files import SoundFile, WaveArchive
+from pysar_core.model.items import (
+    DEFAULT_PRIORITY,
+    Bank,
+    Player,
+    SequenceSound,
+    Sound,
+    Sound3D,
+    SoundSet,
+    StreamFileType,
+    StreamSound,
+    StreamSoundTrack,
+    WaveSound,
+)
+from pysar_core.model.loaders import lookup
+from pysar_core.model.nw.common import (
+    index_of,
+    is_wave_sound_set,
+    item_of,
+    optional_item_of,
+)
+from pysar_core.platform import Platform
+
+if TYPE_CHECKING:
+    from pysar_core.model.archive import SoundArchive
+
+T = TypeVar("T")
+
+SOUND_OPTIONS = {
+    OPTION_STRING_ID,
+    SOUND_OPTION_PAN,
+    SOUND_OPTION_PLAYER,
+    SOUND_OPTION_3D,
+    SOUND_OPTION_CTR,
+    *SOUND_OPTION_USER_PARAMS,
+}
+SEQUENCE_OPTIONS = {SEQUENCE_OPTION_START_OFFSET, SEQUENCE_OPTION_PRIORITY}
+WAVE_SOUND_OPTIONS = {WAVE_SOUND_OPTION_PRIORITY, WAVE_SOUND_OPTION_SENDS}
+STREAM_SOUND_OPTIONS = {
+    STREAM_SOUND_OPTION_TYPE,
+    STREAM_SOUND_OPTION_LOOP_START,
+    STREAM_SOUND_OPTION_LOOP_END,
+}
+WAVE_ARCHIVE_OPTIONS = {OPTION_STRING_ID, WAVE_ARCHIVE_OPTION_WAVE_COUNT}
+PLAYER_OPTIONS = {OPTION_STRING_ID, PLAYER_OPTION_HEAP_SIZE}
+NAME_ONLY = {OPTION_STRING_ID}
+
+
+class ItemLoader:
+    def __init__(self, loaded: sar.SoundArchive, files: list[SoundFile | WaveArchive | None]) -> None:
+        self.loaded = loaded
+        self.info = loaded.info
+        # Group-file IDs occupy None slots in this shared file table.
+        self.files = files
+
+    def stored(self, file_id: int, kind: type[T], what: str) -> T:
+        file = lookup(self.files, file_id, "file")
+        if not isinstance(file, kind):
+            raise FormatError(
+                f"{what} refers to file {file_id!r} of type {type(file).__name__!r}, "
+                f"expected {kind.__name__!r}"
+            )
+
+        return file
+
+    def player(self, info: PlayerInfo) -> Player:
+        check_options(info.options, PLAYER_OPTIONS, "a player")
+        return Player(
+            self.loaded.name(info.options),
+            playable_sound_count=info.playable_sound_count,
+            heap_size=info.options.get(PLAYER_OPTION_HEAP_SIZE, 0),
+        )
+
+    def bank(self, info: BankInfo, archive: "SoundArchive") -> Bank:
+        check_options(info.options, NAME_ONLY, "a bank")
+        return Bank(
+            self.loaded.name(info.options),
+            self.stored(info.file_id, SoundFile, "bank"),
+            [
+                item_of(archive.wave_archives, item_id, ItemType.WAVE_ARCHIVE)
+                for item_id in info.wave_archives.ids
+            ],
+        )
+
+    def sound(self, info: SoundInfo, archive: "SoundArchive") -> Sound:
+        options = info.options
+        check_options(options, SOUND_OPTIONS, "a sound")
+        pan_mode, pan_curve = _packed_pair(
+            options.get(SOUND_OPTION_PAN, 0), "sound pan"
+        )
+        player = options.get(SOUND_OPTION_PLAYER)
+        player_priority, actor_player_id = DEFAULT_PRIORITY, 0
+        if player is not None:
+            player_priority, actor_player_id = _packed_pair(player, "sound player")
+
+        ctr_flags = options.get(SOUND_OPTION_CTR, 0)
+        if ctr_flags & ~CTR_FRONT_BYPASS:
+            raise UnsupportedError(f"unsupported sound CTR flags {ctr_flags!r}")
+
+        players = archive.players
+        common: dict[str, Any] = {
+            "name": self.loaded.name(options),
+            "file": self.stored(info.file_id, SoundFile, "sound"),
+            "player": optional_item_of(players, info.player_id, ItemType.PLAYER),
+            "volume": info.volume,
+            "remote_filter": info.remote_filter,
+            "player_priority": player_priority,
+            "pan_mode": pan_mode,
+            "pan_curve": pan_curve,
+            "actor_player_id": actor_player_id,
+            "user_params": _user_params(options),
+            "sound_3d": _sound_3d(info.sound_3d),
+            "front_bypass": bool(ctr_flags & CTR_FRONT_BYPASS),
+        }
+
+        detail = info.detail
+        if isinstance(detail, SequenceSoundInfo):
+            return self.sequence_sound(detail, common, archive)
+
+        if isinstance(detail, WaveSoundInfo):
+            return self.wave_sound(detail, common)
+
+        return self.stream_sound(detail, common)
+
+    def stream_sound(self, info: StreamSoundInfo, common: dict[str, Any]) -> StreamSound:
+        options = info.options
+        check_options(options, STREAM_SOUND_OPTIONS, "a stream sound")
+        sound = StreamSound(
+            **common,
+            channel_count=info.allocate_channel_count,
+            track_flags=info.allocate_track_flags,
+        )
+        version = self.loaded.version
+        platform = self.loaded.platform
+        if sar.STREAM_SOUND_TRACKS.available_in(version):
+            sound.tracks = [_track(track, platform) for track in info.tracks.tracks]
+
+        if STREAM_SOUND_OPTION_TYPE in options:
+            start = options.get(STREAM_SOUND_OPTION_LOOP_START)
+            end = options.get(STREAM_SOUND_OPTION_LOOP_END)
+            _apply_type_info(sound, options[STREAM_SOUND_OPTION_TYPE], start, end)
+
+        if not sar.FULL_STREAM_SOUND_INFO.available_in(version):
+            return sound
+
+        extension = info.extension
+        if extension is not None:
+            start, end = extension.loop_start, extension.loop_end
+            _apply_type_info(sound, extension.type_info, start, end)
+
+        sound.pitch = info.pitch
+        sound.main_send = info.sends.main_send
+        sound.fx_sends = info.sends.fx_sends(platform)
+        if info.prefetch_file_id != INVALID_ID:
+            if not sar.PREFETCH_STREAMS.available_in(version):
+                raise UnsupportedError(
+                    f"prefetch file {info.prefetch_file_id!r} is ignored by "
+                    f"archive version {str(version)!r}"
+                )
+
+            sound.prefetch = self.stored(info.prefetch_file_id, SoundFile, "sound")
+
+        return sound
+
+    def sequence_sound(self, info: SequenceSoundInfo, common: dict[str, Any], archive: "SoundArchive") -> SequenceSound:
+        options = info.options
+        check_options(options, SEQUENCE_OPTIONS, "a sequence sound")
+        # An absent sequence priority fixes release priority and uses the SDK
+        # default, not zero.
+        priority = options.get(SEQUENCE_OPTION_PRIORITY)
+        channel_priority, release_priority_fix = _priority(priority, fixed=True)
+        return SequenceSound(
+            **common,
+            start_offset=options.get(SEQUENCE_OPTION_START_OFFSET, 0),
+            banks=[
+                optional_item_of(archive.banks, item_id, ItemType.BANK)
+                for item_id in info.banks.ids
+            ],
+            track_flags=info.allocate_track_flags,
+            channel_priority=channel_priority,
+            release_priority_fix=release_priority_fix,
+        )
+
+    def wave_sound(self, info: WaveSoundInfo, common: dict[str, Any]) -> WaveSound:
+        options = info.options
+        check_options(options, WAVE_SOUND_OPTIONS, "a wave sound")
+        priority = options.get(WAVE_SOUND_OPTION_PRIORITY)
+        channel_priority, release_priority_fix = _priority(priority, fixed=False)
+        sound = WaveSound(
+            **common,
+            index=info.index,
+            track_count=info.allocate_track_count,
+            channel_priority=channel_priority,
+            release_priority_fix=release_priority_fix,
+        )
+        if info.sends is not None:
+            sound.archive_sends = list(info.sends)
+
+        return sound
+
+    def sound_set(self, info: SoundGroupInfo, archive: "SoundArchive") -> SoundSet:
+        check_options(info.options, NAME_ONLY, "a sound set")
+        sound_set = SoundSet(self.loaded.name(info.options))
+        indices = range(0)
+        if (info.start_id == INVALID_ID) != (info.end_id == INVALID_ID):
+            raise FormatError(
+                f"sound set {sound_set.name!r} has an incomplete range "
+                f"{info.start_id!r}..{info.end_id!r}"
+            )
+
+        if info.start_id != INVALID_ID:
+            first = index_of(archive.sounds, info.start_id, ItemType.SOUND)
+            last = index_of(archive.sounds, info.end_id, ItemType.SOUND)
+            if first > last:
+                raise FormatError(
+                    f"sound set {sound_set.name!r} starts at sound {first!r} "
+                    f"after its last sound {last!r}"
+                )
+
+            indices = range(first, last + 1)
+            sound_set.sounds = archive.sounds[first : last + 1]
+        elif info.wave_sounds is not None and len(info.files.ids) == 1:
+            file_id = info.files.ids[0]
+            sound_set.file = self.stored(file_id, SoundFile, "sound set")
+
+        wave_sounds = info.wave_sounds
+        if wave_sounds is not None:
+            check_options(wave_sounds.options, set(), "a set of wave sounds")
+            sound_set.wave_archives = [
+                item_of(archive.wave_archives, item_id, ItemType.WAVE_ARCHIVE)
+                for item_id in wave_sounds.wave_archives.ids
+            ]
+
+        # Saving derives these fields, so inconsistent metadata would be lost.
+        sounds = self.info.sounds.items
+        files = dict.fromkeys(sounds[index].file_id for index in indices)
+        if sound_set.file is not None:
+            files = dict.fromkeys(info.files.ids)
+
+        same_files = list(files) == info.files.ids
+        same_kind = is_wave_sound_set(sound_set) == (wave_sounds is not None)
+        if not same_files or not same_kind:
+            raise UnsupportedError(
+                f"sound set {sound_set.name!r} has file IDs {info.files.ids!r} "
+                "or a kind inconsistent with its sounds"
+            )
+
+        return sound_set
+
+
+def check_options(options: dict[int, int], known: set[int], what: str) -> None:
+    """Reject optional values that saving cannot preserve."""
+    unknown = sorted(set(options) - known)
+    if unknown:
+        raise UnsupportedError(
+            f"unsupported optional value {unknown[0]!r} in {what}: "
+            f"{options[unknown[0]]!r}"
+        )
+
+
+def _track(info: StreamTrackInfo, platform: Platform) -> StreamSoundTrack:
+    return StreamSoundTrack(
+        channels=list(info.channels.indices),
+        volume=info.volume,
+        pan=info.pan,
+        surround_pan=info.span,
+        surround_mode=info.surround_mode,
+        main_send=info.sends.main_send,
+        fx_sends=info.sends.fx_sends(platform),
+        lpf_freq=info.lpf_freq,
+        biquad_type=info.biquad_type,
+        biquad_value=info.biquad_value,
+    )
+
+
+def _packed_pair(value: int, context: str) -> tuple[int, int]:
+    first, second, *unused = unpack_bytes(value)
+    if any(unused):
+        raise UnsupportedError(f"unsupported {context} value {value!r}")
+
+    return first, second
+
+
+def _priority(value: int | None, *, fixed: bool) -> tuple[int, bool]:
+    if value is None:
+        return DEFAULT_PRIORITY, fixed
+
+    priority, fix = _packed_pair(value, "channel priority")
+    if fix not in (0, 1):
+        raise UnsupportedError(f"unsupported release-priority flag {fix!r}")
+
+    return priority, bool(fix)
+
+
+def _user_params(options: dict[int, int]) -> list[int]:
+    params = []
+    for bit in SOUND_OPTION_USER_PARAMS:
+        if bit not in options:
+            break
+
+        params.append(options[bit])
+
+    stored = sum(bit in options for bit in SOUND_OPTION_USER_PARAMS)
+    if stored != len(params):
+        raise UnsupportedError(
+            f"sound user parameters have gaps at option bits "
+            f"{[bit for bit in SOUND_OPTION_USER_PARAMS if bit in options]!r}"
+        )
+
+    return params
+
+
+def _sound_3d(info: Sound3DInfo | None) -> Sound3D | None:
+    if info is None:
+        return None
+
+    check_options(info.options, set(), "3D sound info")
+    return Sound3D(
+        flags=info.flags,
+        decay_curve=info.decay_curve,
+        decay_ratio=info.decay_ratio,
+        doppler_factor=info.doppler_factor,
+    )
+
+
+def _apply_type_info(sound: StreamSound, type_info: int, start: int | None, end: int | None) -> None:
+    file_type, loops, *unused = unpack_bytes(type_info)
+    if file_type != StreamFileType.AAC or loops > 1 or any(unused):
+        raise UnsupportedError(f"unsupported stream type info {type_info!r}")
+
+    sound.file_type = StreamFileType.AAC
+    if not loops:
+        if start or end:
+            raise UnsupportedError(f"non-looping stream stores loop bounds {start!r}..{end!r}")
+
+        return
+
+    if start is None or end is None:
+        raise UnsupportedError(f"looping stream has incomplete loop bounds {start!r}..{end!r}")
+
+    sound.loop = (start, end)
