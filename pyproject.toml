@@ -28,12 +28,13 @@ classifiers = [
 ]
 dependencies = ["zstandard>=0.25,<1"]
 
+[project.scripts]
+pysar-core-host = "pysar_core.host:main"
+
 [project.optional-dependencies]
 
 play = ["sounddevice>=0.4.6"]
 dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11", "clang-format==23.1.3"]
-
-# The C extensions are configured in setup.py
 
 [tool.setuptools.dynamic]
 version = { attr = "pysar_core._version.__version__" }
