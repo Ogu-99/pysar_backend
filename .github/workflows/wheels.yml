@@ -141,12 +141,14 @@ jobs:
           name: wheel-validation
           path: ${{ runner.temp }}/validate-wheel.py
           if-no-files-found: error
+          retention-days: 7
 
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: release-sdist
           path: dist/*.tar.gz
           if-no-files-found: error
+          retention-days: 7
 
   wheels:
     name: ${{ matrix.name }} wheels
@@ -187,6 +189,7 @@ jobs:
           name: release-wheels-${{ matrix.os }}-${{ matrix.archs }}
           path: wheelhouse/*.whl
           if-no-files-found: error
+          retention-days: 7
 
   distributions:
     name: Validate all release distributions
@@ -270,3 +273,23 @@ jobs:
           path: dist
 
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  cleanup:
+    name: Delete published build artifacts
+    needs: [testpypi, pypi]
+    if: ${{ !cancelled() && (needs.testpypi.result == 'success' || needs.pypi.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete this run's artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[].id' > "$RUNNER_TEMP/published-artifact-ids"
+          while IFS= read -r artifact_id; do
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id"
+          done < "$RUNNER_TEMP/published-artifact-ids"
