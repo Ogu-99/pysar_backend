@@ -7,7 +7,7 @@ name = "pysar-core"
 dynamic = ["version"]
 description = "Read, edit, render and write Nintendo sound archives and audio files"
 readme = "README.md"
-license = "MPL-2.0 AND BSD-3-Clause"
+license = "GPL-3.0-only AND BSD-3-Clause"
 license-files = ["LICENSE", "native/third_party/opus/COPYING"]
 requires-python = ">=3.11"
 authors = [{ name = "Ogu99" }, { name = "Nin0" }]
