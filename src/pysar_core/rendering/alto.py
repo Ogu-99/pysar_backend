@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pysar_core.codec.audio import Audio
-from pysar_core.durations import Duration
 from pysar_core.errors import PysarCoreError, UnsupportedError
 from pysar_core.game_audio.alto.catalog import Node
 from pysar_core.game_audio.alto.conditions import Scalar
@@ -17,6 +16,7 @@ from pysar_core.rendering.engine import DEFAULT_PAN_CURVE, DEFAULT_PAN_MODE, Ren
 from pysar_core.rendering.stream import StreamRenderer
 from pysar_core.rendering.systems import SOUND_SYSTEMS
 from pysar_core.sounds import Stream
+from pysar_core.sounds.timing import Duration
 
 if TYPE_CHECKING:
     from pysar_core.game_audio.alto.project import Layer, Project
@@ -55,7 +55,9 @@ class LiveRenderer(Renderer):
         *,
         seed: int = 0,
     ) -> None:
-        super().__init__(1.0, DEFAULT_PAN_MODE, DEFAULT_PAN_CURVE, SOUND_SYSTEMS[Family.ALTO])
+        super().__init__(
+            1.0, DEFAULT_PAN_MODE, DEFAULT_PAN_CURVE, SOUND_SYSTEMS[Family.ALTO]
+        )
 
         self._project = project
         self._event = event
@@ -78,7 +80,9 @@ class LiveRenderer(Renderer):
             "Game bus routing, ducking and spatial mixing are not simulated."
         ]
 
-        if any(node.settings.get("SyncGroupHash") for node in self._runtime.event.nodes):
+        if any(
+            node.settings.get("SyncGroupHash") for node in self._runtime.event.nodes
+        ):
             self._warnings.append(
                 "Sync groups are not simulated: new recordings begin at StartOffset; "
                 "continuing layers keep their playback position."
@@ -89,7 +93,9 @@ class LiveRenderer(Renderer):
 
     @property
     def finished(self) -> bool:
-        return self._failure is not None or (self._loaded and self._runtime.finished and not self._voices)
+        return self._failure is not None or (
+            self._loaded and self._runtime.finished and not self._voices
+        )
 
     def loop_end(self, loops: int) -> int | None:
         return None
@@ -170,7 +176,8 @@ class LiveRenderer(Renderer):
                 tracks=1 << i,
                 volume=layer.volume,
                 pitch=layer.pitch,
-                system=self.system,)
+                system=self.system,
+            )
             for i in range(len(stream.tracks))
         ]
 
@@ -181,12 +188,16 @@ class LiveRenderer(Renderer):
             action.fade_seconds,
         )
 
-        self._voices[action.instance] = _Voice(layer, tracks, gain, action.track_volumes, action.volume)
+        self._voices[action.instance] = _Voice(
+            layer, tracks, gain, action.track_volumes, action.volume
+        )
 
     def _apply(self, actions: tuple[Action, ...]) -> None:
         for action in actions:
             if action.fade_seconds and action.fade_curve != "Linear":
-                raise UnsupportedError(f"Unsupported live fade curve {action.fade_curve!r}")
+                raise UnsupportedError(
+                    f"Live rendering does not support fade curve {action.fade_curve!r}."
+                )
 
             if action.kind == "start":
                 self._start(action)
@@ -206,7 +217,7 @@ class LiveRenderer(Renderer):
 
     def render(self, frames: int) -> bytes:
         if type(frames) is not int or frames < 0:
-            raise ValueError("Frame count must be a nonnegative integer")
+            raise ValueError("The frame count must be a nonnegative integer.")
 
         self.load()
         output: list[bytes] = []
@@ -220,6 +231,7 @@ class LiveRenderer(Renderer):
 
                 for command in pending:
                     if command is None:
+                        self._mark_stopped()
                         self._apply(self._runtime.stop())
                     else:
                         revision, properties = command
@@ -239,11 +251,17 @@ class LiveRenderer(Renderer):
                     for index, track in enumerate(voice.tracks):
                         data = track.render(1)
                         data += bytes(self._frame_size - len(data))
-                        level = voice.track_volumes[index] if index < len(voice.track_volumes) else 1.0
+                        level = (
+                            voice.track_volumes[index]
+                            if index < len(voice.track_volumes)
+                            else 1.0
+                        )
                         parts.append(
-                            (data,
-                             voice.gain.at(time) * voice.volume * level,
-                             voice.gain.at(end) * voice.volume * level)
+                            (
+                                data,
+                                voice.gain.at(time) * voice.volume * level,
+                                voice.gain.at(end) * voice.volume * level,
+                            )
                         )
 
                     if all(track.finished for track in voice.tracks):

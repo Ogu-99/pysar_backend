@@ -6,8 +6,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pysar_core.audio_collections import open_audio_collection
-from pysar_core.durations import Duration
 from pysar_core.errors import FormatError, UnsupportedError
 from pysar_core.formats import bars, bwav, byml, slink, zstd
 from pysar_core.game_audio.alto.catalog import (
@@ -19,6 +17,7 @@ from pysar_core.game_audio.alto.catalog import (
 )
 from pysar_core.game_audio.alto.conditions import Scalar
 from pysar_core.handles import Archive, StreamSound
+from pysar_core.handles.opening import open_audio_collection
 from pysar_core.model import sources
 from pysar_core.platform import Family
 from pysar_core.rendering.engine import Renderer
@@ -27,6 +26,7 @@ from pysar_core.rendering.stream import StreamRenderer
 from pysar_core.rendering.systems import SOUND_SYSTEMS
 from pysar_core.sounds import Stream
 from pysar_core.sounds.alto import stream_of
+from pysar_core.sounds.timing import Duration
 
 if TYPE_CHECKING:
     from pysar_core.rendering.alto import LiveRenderer

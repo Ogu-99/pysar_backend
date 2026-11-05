@@ -18,7 +18,7 @@ from pysar_core.game_audio.alto.catalog import (
 from pysar_core.game_audio.alto.conditions import Scalar
 
 if TYPE_CHECKING:
-    from pysar_core.durations import Duration
+    from pysar_core.sounds.timing import Duration
 
 MAX_OPERATIONS_PER_ADVANCE = 4096
 MAX_ACTIVE_NODES = 1024
