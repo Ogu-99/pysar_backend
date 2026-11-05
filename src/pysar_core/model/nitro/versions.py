@@ -1,3 +1,9 @@
+"""Apply Nitro version policy through the shared family interface.
+
+Supported SDAT versions use the same model settings and embedded-file versions. Family capabilities describe absent
+features. Retargeting between distinct archive versions is unsupported.
+"""
+
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -17,20 +23,16 @@ def supports(version: Version) -> bool:
 
 
 def file_versions(version: Version) -> Mapping[FileKind, VersionRange | None]:
-    return {
-        kind: sdat.VERSIONS
-        for kind in NITRO_STEMS
-        if kind is not FileKind.SOUND_ARCHIVE
-    }
+    return {kind: sdat.VERSIONS for kind in NITRO_STEMS if kind is not FileKind.SOUND_ARCHIVE}
 
 
 def stores(version: Version, kind: type, name: str) -> bool:
-    """Apply family-wide limits separately. Versions omit no settings."""
+    """Report version-specific storage support. Family capabilities apply separately."""
     return True
 
 
 def plays(version: Version, kind: type, name: str) -> bool:
-    """Versions play all stored settings. Check family limits separately."""
+    """Report version-specific playback support. Family capabilities apply separately."""
     return True
 
 
@@ -39,7 +41,7 @@ def played_value(archive: "SoundArchive", item: object, name: str) -> Any:
 
 
 def unstored_settings(archive: "SoundArchive") -> Iterator[tuple[object, str]]:
-    """Yield SDAT representability problems in every supported version."""
+    """Yield Nitro representability problems for the archive's current items."""
     return unstorable(archive)
 
 
@@ -52,5 +54,6 @@ def ignored_settings(archive: "SoundArchive") -> Iterator[tuple[object, str]]:
 
 
 def retarget(archive: "SoundArchive", old: Version, new: Version) -> None:
+    """Reject a version change because Nitro has no supported conversion path."""
     if new != old:
         raise UnsupportedError(f"cannot retarget DS archive from {str(old)!r} to {str(new)!r}")

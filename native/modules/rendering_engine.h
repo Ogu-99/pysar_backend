@@ -38,7 +38,7 @@ PyObject *render_module_set_oscillators(PyObject *module, PyObject *args);
 PyObject *render_module_set_track_oscillator(PyObject *module, PyObject *args);
 PyObject *render_module_end_track(PyObject *module, PyObject *args);
 
-PyObject *render_module_jaudio_tables(PyObject *module, PyObject *unused);
+PyObject *render_module_jaudio2_tables(PyObject *module, PyObject *unused);
 PyObject *render_module_jaudio1_tables(PyObject *module, PyObject *unused);
 
 #endif

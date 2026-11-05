@@ -1,11 +1,9 @@
 """Cache archive name lookups and reverse item references.
 
-SoundArchive keeps an ItemIndex for each committed history revision. Names
-and users are built lazily, preserving archive lookup order. Active edits
-bypass the index, and direct mutations outside History are not tracked.
+SoundArchive keeps an ItemIndex for each committed history revision. Tables are built on first access in archive order.
+Active edits bypass the index. Direct mutations outside History do not invalidate it.
 
-Wave archive users are excluded because finding them can require parsing file
-contents. SoundArchive resolves those references itself.
+SoundArchive resolves wave archive users separately because those lookups may need to parse files.
 """
 
 from typing import TYPE_CHECKING, Any
@@ -16,14 +14,13 @@ from pysar_core.model.items import LIST_NAMES, REFERENCES, Item
 if TYPE_CHECKING:
     from pysar_core.model.archive import SoundArchive
 
-# The lists of items with names, in the order that names are looked up in.
 NAMED_LISTS = tuple(name for kind, name in LIST_NAMES.items() if kind is not SoundFile)
 
 Users = dict[int, tuple[object, list[Any]]]
 
 
 class ItemIndex:
-    """Look up names and users for one archive revision."""
+    """Retain lookup tables for a single committed archive state."""
 
     def __init__(self, archive: "SoundArchive") -> None:
         self._archive = archive
@@ -33,13 +30,13 @@ class ItemIndex:
         self._users: Users | None = None
 
     def describes(self, archive: "SoundArchive") -> bool:
-        """Return whether the index describes the archive as it is now."""
+        """Reject pending edits and any change of archive or history state."""
         history = archive.history
         same_edits = history is self._history and history.revision == self._revision
         return archive is self._archive and same_edits and not history.editing
 
     def named(self, items: str, name: str) -> Any:
-        """Return the first matching item in a named list, or None."""
+        """Keep the first item if names are duplicated. Missing names return None."""
         if self._names is None:
             archive = self._archive
             lists = {each: getattr(archive, each) for each in NAMED_LISTS}
@@ -48,10 +45,9 @@ class ItemIndex:
         return self._names[items].get(name)
 
     def users(self, item: Item) -> list[Any]:
-        """Return distinct users in SoundArchive.users() order.
+        """Return distinct users in archive lookup order.
 
-        Wave archive users are not indexed. The returned list can be modified
-        without changing the index.
+        The returned list is a copy. Wave archive references are handled by SoundArchive instead.
         """
         if self._users is None:
             self._users = _users_of_items(self._archive)

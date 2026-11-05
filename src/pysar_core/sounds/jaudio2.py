@@ -1,3 +1,9 @@
+"""Adapt JAudio2 resources to playable sounds and editable banks.
+
+The sound registry selects this adapter for Family.JAUDIO2. It uses JAudio2 sequence and instrument behavior even when
+an IBNK uses version 0. JAudio1 reuses the AW wave readers because both generations share the sample container.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -11,27 +17,10 @@ from pysar_core.formats.support import Target
 from pysar_core.platform import Family, Platform
 from pysar_core.sequence import jaiseq
 from pysar_core.sequence.languages import AnySequence
-from pysar_core.sounds import jaudio_banks, jaudio_writing
-from pysar_core.sounds.banks import (
-    Area,
-    Bank,
-    BankFiles,
-    Instrument,
-    Program,
-    ProgramKind,
-)
-from pysar_core.sounds.jaudio_banks import (
-    WaveSystemData,
-    WaveSystemWaves,
-    played_samples,
-)
-from pysar_core.sounds.streams import (
-    Stream,
-    StreamLayout,
-    StreamTiming,
-    StreamTrack,
-    stereo_pairs,
-)
+from pysar_core.sounds import jaudio2_banks, jaudio2_writing
+from pysar_core.sounds.banks import Area, Bank, BankFiles, Instrument, Program, ProgramKind
+from pysar_core.sounds.jaudio2_banks import WaveSystemData, WaveSystemWaves, played_samples
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData
 from pysar_core.sounds.waves import DSP_ADPCM, WaveReference, Waves
 
@@ -83,35 +72,28 @@ def bank_of(bank: Any, waves: Waves) -> Bank:
     if not isinstance(waves, WaveSystemWaves):
         raise TypeError("JAudio2 banks require the waves of their wave system.")
 
-    return jaudio_banks.bank_of(bank, waves)
+    return jaudio2_banks.bank_of(bank, waves)
 
 
-def stored_region(
-    program: Program | None,
-    bank: Any,
-    contents: Any,
-    kind: ProgramKind | None = None,
-) -> Any:
+def stored_region(program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None) -> Any:
     if isinstance(contents, ibnk0.Ibnk0):
         # Like Mario Kart: Double Dash!!'s, whose banks take SoundFonts whole
-        raise UnsupportedError(
-            "Programs of banks of version 0 aren't stored one by one yet."
-        )
+        raise UnsupportedError("Programs of banks of version 0 aren't stored one by one yet.")
 
     if not isinstance(contents, ibnk.Ibnk):
         raise TypeError("JAudio2's programs are stored in IBNKs.")
 
-    def wave_of(instrument: Instrument) -> jaudio_writing.PlayedWave | None:
+    def wave_of(instrument: Instrument) -> jaudio2_writing.PlayedWave | None:
         if isinstance(bank, WaveSystemWaves):
             if bank.location(instrument.wave) is None:
                 return None
 
             base_key = bank.record(instrument.wave).base_key
-            return jaudio_writing.PlayedWave(instrument.wave, base_key)
+            return jaudio2_writing.PlayedWave(instrument.wave, base_key)
 
-        return jaudio_writing.PlayedWave(instrument.wave, instrument.original_key)
+        return jaudio2_writing.PlayedWave(instrument.wave, instrument.original_key)
 
-    builder = jaudio_writing.IbnkBuilder(contents, wave_of)
+    builder = jaudio2_writing.IbnkBuilder(contents, wave_of)
     return builder.program(program, kind)
 
 
@@ -123,7 +105,7 @@ def program_kind(contents: Any, number: int) -> ProgramKind | None:
     if isinstance(program, ibnk.DrumSet | ibnk0.DrumSet):
         return ProgramKind.DRUM_SET
 
-    return None if program is None else jaudio_banks.instrument_kind(program)
+    return None if program is None else jaudio2_banks.instrument_kind(program)
 
 
 def zone_areas(contents: Any, number: int) -> list[Area]:
@@ -134,7 +116,7 @@ def zone_areas(contents: Any, number: int) -> list[Area]:
     areas = []
     if isinstance(program, ibnk.Instrument | ibnk0.Instrument):
         key_regions = [(each.key, each.velocities) for each in program.key_regions]
-        for keys, velocities in jaudio_banks.region_spans(key_regions):
+        for keys, velocities in jaudio2_banks.region_spans(key_regions):
             areas += _areas(keys, velocities)
     elif isinstance(program, ibnk.DrumSet | ibnk0.DrumSet):
         for key, sound in enumerate(program.keys):
@@ -145,12 +127,8 @@ def zone_areas(contents: Any, number: int) -> list[Area]:
 
 
 def _areas(keys: range, regions: Sequence[ibnk.VelocityRegion]) -> list[Area]:
-    spans = jaudio_banks.region_spans((each.velocity, each) for each in regions)
-    return [
-        (keys, velocities)
-        for velocities, region in spans
-        if region.wave_id != jaudio_writing.NO_WAVE
-    ]
+    spans = jaudio2_banks.region_spans((each.velocity, each) for each in regions)
+    return [(keys, velocities) for velocities, region in spans if region.wave_id != jaudio2_writing.NO_WAVE]
 
 
 #
@@ -218,14 +196,8 @@ def archived_wave(wave: Buffer) -> bytes:
     raise UnsupportedError(NO_WAVE_FILES)
 
 
-def write_bank(
-    bank: Bank,
-    target: Target,
-    *,
-    sample_format: int = DSP_ADPCM,
-    closely: bool = False,
-) -> BankFiles:
-    return jaudio_writing.write_bank(bank, sample_format=sample_format, closely=closely)
+def write_bank(bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, closely: bool = False) -> BankFiles:
+    return jaudio2_writing.write_bank(bank, sample_format=sample_format, closely=closely)
 
 
 #
@@ -304,9 +276,7 @@ def stream_of(stream: strm.Strm) -> Stream:
 
 def stream_tracks(stream: strm.Strm) -> list[StreamTrack]:
     volume = stream.header.volume
-    return [
-        replace(track, volume=volume) for track in stereo_pairs(stream.header.channels)
-    ]
+    return [replace(track, volume=volume) for track in stereo_pairs(stream.header.channels)]
 
 
 def keep_channels(stream: strm.Strm, channels: Sequence[int]) -> strm.Strm:

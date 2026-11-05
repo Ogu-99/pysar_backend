@@ -1,3 +1,9 @@
+"""Describe version-dependent Wii archive settings.
+
+The family registry uses these hooks for validation and playback defaults. retarget() records changes needed to
+preserve playback when track allocation or ignored settings change between archive versions.
+"""
+
 from collections.abc import Callable, Iterator
 from dataclasses import MISSING, fields, is_dataclass
 from typing import TYPE_CHECKING, Any
@@ -29,7 +35,7 @@ if TYPE_CHECKING:
 
 _Settings = dict[tuple[type, str], tuple[Feature, Any]]
 
-# Older games retain these fields but play the fixed values listed here.
+# These fields remain stored before support was added but playback uses fixed values.
 IGNORED_FIELDS: _Settings = {
     (Sound, "pan_mode"): (rsar.PAN_MODES, PAN_MODE_BALANCE),
     (Sound, "pan_curve"): (rsar.PAN_MODES, PAN_CURVE_SQRT),
@@ -73,10 +79,7 @@ DROPPED_FIELDS: _Settings = {
     (SequenceSound, "track_flags"): (rsar.TRACK_ALLOCATION, reserves_other_tracks),
     (StreamSound, "channel_count"): (rsar.TRACK_ALLOCATION, CHANNELS_FROM_STREAM),
     (SoundFile, "external_size"): (rsar.FILE_SIZES, 0),
-    **{
-        (PlayerLimits, limit.name): (rsar.PLAYER_LIMITS, limit.default)
-        for limit in fields(PlayerLimits)
-    },
+    **{(PlayerLimits, limit.name): (rsar.PLAYER_LIMITS, limit.default) for limit in fields(PlayerLimits)},
 }
 
 
@@ -101,27 +104,19 @@ def played_value(archive: "SoundArchive", item: object, name: str) -> Any:
 def unstored_settings(archive: "SoundArchive") -> Iterator[tuple[object, str]]:
     version = archive.version
     for item, feature in _lacking(archive, UNSTORED_FIELDS, _differs):
-        yield item, f"uses {feature.description}, which archive version {str(version)!r} cannot store"
+        yield item, f"uses {feature.description} unsupported by archive version {str(version)!r}"
 
 
 def dropped_settings(archive: "SoundArchive") -> Iterator[tuple[object, str]]:
     version = archive.version
     for item, feature in _lacking(archive, DROPPED_FIELDS, _differs):
-        yield (
-            item,
-            f"uses {feature.description}, "
-            f"which archive version {str(version)!r} omits when saving",
-        )
+        yield (item, f"uses {feature.description} omitted when saving archive version {str(version)!r}")
 
 
 def ignored_settings(archive: "SoundArchive") -> Iterator[tuple[object, str]]:
     version = archive.version
     for item, feature in _lacking(archive, IGNORED_FIELDS, _plays_otherwise):
-        yield (
-            item,
-            f"uses {feature.description}, "
-            f"which archive version {str(version)!r} ignores",
-        )
+        yield (item, f"uses {feature.description} ignored by archive version {str(version)!r}")
 
 
 def _setting(kind: type, name: str, *tables: _Settings) -> tuple[Feature, Any] | None:
@@ -142,9 +137,7 @@ def _lacking(
         features = {
             feature: None
             for (kind, name), (feature, value) in table.items()
-            if isinstance(item, kind)
-            and not feature.available_in(version)
-            and uses(item, name, value)
+            if isinstance(item, kind) and not feature.available_in(version) and uses(item, name, value)
         }
         for feature in features:
             yield item, feature
@@ -176,6 +169,7 @@ def _default_of(item: object, name: str) -> Any:
 
 
 def retarget(archive: "SoundArchive", old: Version, new: Version) -> None:
+    """Record playback-preserving setting and entry-offset changes through archive history."""
     history = archive.history
     for sound in archive.sounds:
         for (kind, name), (feature, played) in IGNORED_FIELDS.items():

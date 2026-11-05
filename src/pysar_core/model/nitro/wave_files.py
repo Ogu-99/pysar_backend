@@ -1,3 +1,9 @@
+"""Replace a Nitro bank file together with its wave archive.
+
+All banks sharing the file move to the replacement waves in one history edit. A slot-zero archive can be reused only
+when no other bank references it. Otherwise replacement creates a separate wave archive.
+"""
+
 from typing import TYPE_CHECKING
 
 from pysar_core.model.files import SoundFile, WaveArchive
@@ -9,6 +15,7 @@ if TYPE_CHECKING:
 
 
 def replace_with_waves(archive: "SoundArchive", file: SoundFile, data: bytes, waves: bytes) -> None:
+    """Replace bank and wave bytes atomically. Repoint all banks using the original file to slot zero."""
     banks = [bank for bank in archive.banks if bank.file is file]
     old_waves = _own_wave_archive(archive, banks)
     with archive.history.edit("Replace a bank and its waves"):

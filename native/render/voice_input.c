@@ -1,5 +1,5 @@
 #include "render/voice_input.h"
-#include "jaudio/jaudio_tables.h"
+#include "jaudio/jaudio2_tables.h"
 #include "common/integers.h"
 #include "common/filter_math.h"
 #include "render/src_tables.h"
@@ -356,7 +356,7 @@ static void resample_jaudio(VoiceInput *source, const RenderWave *wave, uint32_t
             whole[i] = (int64_t)input[i];
         }
 
-        const int16_t (*filter)[SRC_TAPS] = jaudio_tables()->resampling;
+        const int16_t (*filter)[SRC_TAPS] = jaudio2_tables()->resampling;
         for (uint32_t i = 0; i < (uint32_t)samples; i++) {
             uint64_t position = source->fraction + (uint64_t)i * ratio;
             const int64_t *window = whole + (position >> RATIO_FRACTION_BITS);

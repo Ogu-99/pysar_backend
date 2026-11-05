@@ -1,3 +1,9 @@
+"""Apply NintendoWare version limits and playback defaults.
+
+Family registration uses these functions to decide which settings can be stored or played. Retargeting initializes
+stream tracks when the destination version requires them.
+"""
+
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -25,7 +31,7 @@ def _has_effect_sends(sound: StreamSound) -> bool:
     return any(sound.fx_sends)
 
 
-# Defaults for absent fields or a predicate detecting a non-default value.
+# Entries hold absent-field defaults or predicates for detecting values that need unsupported fields.
 UNSTORED_FIELDS: _Settings = {
     (StreamSound, "front_bypass"): (sar.STREAM_SOUND_FRONT_BYPASS, False),
     (StreamSound, "tracks"): (sar.STREAM_SOUND_TRACKS, None),
@@ -33,26 +39,21 @@ UNSTORED_FIELDS: _Settings = {
     (StreamSound, "main_send"): (sar.FULL_STREAM_SOUND_INFO, FULL_VOLUME),
     (StreamSound, "fx_sends"): (sar.FULL_STREAM_SOUND_INFO, _has_effect_sends),
     (StreamSound, "prefetch"): (sar.PREFETCH_STREAMS, None),
-    (PlayerLimits, "stream_buffer_times"): (
-        sar.STREAM_BUFFER_TIMES,
-        DEFAULT_STREAM_BUFFER_TIMES,
-    ),
+    (PlayerLimits, "stream_buffer_times"): (sar.STREAM_BUFFER_TIMES, DEFAULT_STREAM_BUFFER_TIMES),
 }
 
-# Track mixing appears with the stream sound's pitch and sends.
+
 TRACK_MIX = ("main_send", "fx_sends", "lpf_freq", "biquad_type", "biquad_value")
 _DEFAULT_TRACK = StreamSoundTrack()
 _DEFAULT_MIX = {name: getattr(_DEFAULT_TRACK, name) for name in TRACK_MIX}
 
-# Wii U archives always store these fields, but older games ignore them.
+
+# Early Wii U games store these fields but play fixed defaults.
 IGNORED_FIELDS: _Settings = {
     (StreamSound, "pitch"): (sar.STREAM_SOUND_SENDS, 1.0),
     (StreamSound, "main_send"): (sar.STREAM_SOUND_SENDS, FULL_VOLUME),
     (StreamSound, "fx_sends"): (sar.STREAM_SOUND_SENDS, []),
-    **{
-        (StreamSoundTrack, name): (sar.STREAM_SOUND_SENDS, played)
-        for name, played in _DEFAULT_MIX.items()
-    },
+    **{(StreamSoundTrack, name): (sar.STREAM_SOUND_SENDS, played) for name, played in _DEFAULT_MIX.items()},
 }
 
 
@@ -63,11 +64,7 @@ def supports(version: Version) -> bool:
 
 def file_versions(version: Version) -> dict[FileKind, VersionRange | None]:
     formats = FORMATS[version.family or Family.CTR]
-    return {
-        kind: file_format.versions
-        for kind, file_format in formats.items()
-        if kind is not FileKind.SOUND_ARCHIVE
-    }
+    return {kind: file_format.versions for kind, file_format in formats.items() if kind is not FileKind.SOUND_ARCHIVE}
 
 
 def stores(version: Version, kind: type, name: str) -> bool:
@@ -81,6 +78,7 @@ def plays(version: Version, kind: type, name: str) -> bool:
 
 
 def played_value(archive: "SoundArchive", item: object, name: str) -> Any:
+    """Return the game default for ignored fields and the stored value for other fields."""
     entry = _setting(type(item), name, IGNORED_FIELDS)
     if entry is None or entry[0].available_in(archive.version):
         return getattr(item, name)
@@ -89,11 +87,10 @@ def played_value(archive: "SoundArchive", item: object, name: str) -> Any:
 
 
 def unstored_settings(archive: "SoundArchive") -> Iterator[tuple[object, str]]:
-    """Yield diagnostics for settings that saving rejects."""
+    """Yield settings the target archive version cannot encode."""
     version = archive.version
-    message = f"which version {str(version)!r} archives can't store"
     for item, feature in _lacking(archive, UNSTORED_FIELDS, _differs):
-        yield item, f"uses {feature.description}, {message}"
+        yield item, f"cannot store {feature.description!r} in archive version {str(version)!r}"
 
     if sar.FULL_STREAM_SOUND_INFO.available_in(version):
         return
@@ -104,7 +101,7 @@ def unstored_settings(archive: "SoundArchive") -> Iterator[tuple[object, str]]:
             continue
 
         if any(_mix_of(track) != default_mix for track in sound.tracks or []):
-            yield sound, f"uses he sends and filters of stream tracks, {message}"
+            yield sound, f"cannot store stream track sends and filters in archive version {str(version)!r}"
 
 
 def _mix_of(track: StreamSoundTrack) -> tuple[Any, ...]:
@@ -116,7 +113,8 @@ def _comparable(name: str, value: Any) -> Any:
 
 
 def _effect_sends(sends: list[int]) -> list[int]:
-    # Missing sends are zero, including when a platform has fewer effect buses.
+
+    # Platforms with fewer effect buses omit trailing zero sends.
     end = len(sends)
     while end and sends[end - 1] == 0:
         end -= 1
@@ -137,11 +135,7 @@ def _lacking(
     archive: "SoundArchive", table: _Settings, uses: Callable[[object, str, Any], bool]
 ) -> Iterator[tuple[object, Feature]]:
     version = archive.version
-    lacking = {
-        key: (feature, value)
-        for key, (feature, value) in table.items()
-        if not feature.available_in(version)
-    }
+    lacking = {key: (feature, value) for key, (feature, value) in table.items() if not feature.available_in(version)}
     if not lacking:
         return
 
@@ -150,7 +144,7 @@ def _lacking(
         if isinstance(item, StreamSound):
             parts += item.tracks or []
 
-        # Features contain dicts, so deduplication cannot use hashing.
+        # Feature objects contain dictionaries and cannot be deduplicated with a set.
         features: list[Feature] = []
         for part in parts:
             for (kind, name), (feature, value) in lacking.items():
@@ -181,15 +175,17 @@ def dropped_settings(archive: "SoundArchive") -> Iterator[tuple[object, str]]:
 
 
 def ignored_settings(archive: "SoundArchive") -> Iterator[tuple[object, str]]:
+    """Yield stored settings the target game version ignores."""
     version = archive.version
     if not sar.FULL_STREAM_SOUND_INFO.available_in(version):
         return
 
     for item, feature in _lacking(archive, IGNORED_FIELDS, _plays_otherwise):
-        yield item, f"uses {feature.description}, which games of archive version {str(version)!r} don't play"
+        yield item, f"ignores {feature.description!r} during playback for archive version {str(version)!r}"
 
 
 def retarget(archive: "SoundArchive", old: Version, new: Version) -> None:
+    """Create stereo channel pairs when the new archive version starts storing stream tracks."""
     if not sar.STREAM_SOUND_TRACKS.available_in(new):
         return
 

@@ -1,6 +1,6 @@
 #include "render/render_internal.h"
 #include "jaudio/jaudio1_tables.h"
-#include "jaudio/jaudio_tables.h"
+#include "jaudio/jaudio2_tables.h"
 #include "render/ratios.h"
 
 #include <stdlib.h>
@@ -22,24 +22,24 @@ void render_build_tables(void)
     envelope_build_tables();
     lfo_build_tables();
     voice_input_build_tables();
-    jaudio_tables_build();
+    jaudio2_tables_build();
     jaudio1_tables_build();
     tables_ready = 1;
 }
 
-#define JAUDIO_OSCILLATOR_RATE 48000.0f
-#define JAUDIO_LFO_RATE        32028.5f
-#define JAUDIO_MIXER_SCALE     16384.0f
+#define JAUDIO2_OSCILLATOR_RATE 48000.0f
+#define JAUDIO2_LFO_RATE        32028.5f
+#define JAUDIO2_MIXER_SCALE     16384.0f
 
 static void set_jaudio_system(RenderEngine *engine)
 {
     const RenderSystem *system = &engine->system;
     float frame = (float)system->frame_samples / (float)JAUDIO_SUBFRAME_SAMPLES;
     float rate = (float)system->sample_rate;
-    engine->jaudio.oscillator_ticks = JAUDIO_OSCILLATOR_RATE / rate * frame;
-    engine->jaudio.lfo_steps = JAUDIO_LFO_RATE / rate * frame;
-    engine->jaudio.dsp = !system->sinc_resampling;
-    engine->jaudio.output_scale = jaudio_output_scale(JAUDIO_MIXER_SCALE, system->output_gain);
+    engine->jaudio2.oscillator_ticks = JAUDIO2_OSCILLATOR_RATE / rate * frame;
+    engine->jaudio2.lfo_steps = JAUDIO2_LFO_RATE / rate * frame;
+    engine->jaudio2.dsp = !system->sinc_resampling;
+    engine->jaudio2.output_scale = jaudio_output_scale(JAUDIO2_MIXER_SCALE, system->output_gain);
     render_jaudio1_system(engine);
 }
 
@@ -149,7 +149,7 @@ int render_note_on(RenderEngine *engine, int id, const RenderNote *note)
     } else if (engine->system.jaudio) {
         // JAudio2 pans from 0 for left to 1 for right
         JaudioNote played = {.volume = note->volume, .pan = (note->pan + 1.0f) / 2.0f};
-        jaudio_voice_start(&voice->jaudio, &played, &engine->tracks[voice->track].jaudio);
+        jaudio2_voice_start(&voice->jaudio2, &played, &engine->tracks[voice->track].jaudio);
     }
 
     voice->active = 1;
@@ -168,7 +168,7 @@ int render_set_oscillators(RenderEngine *engine, int id, const TableOscillatorDa
     if (engine->system.jaudio1) {
         render_jaudio1_set_oscillators(engine, voice, oscillators, count, direct_release);
     } else {
-        jaudio_voice_set_oscillators(&voice->jaudio, oscillators, count, direct_release,
+        jaudio2_voice_set_oscillators(&voice->jaudio2, oscillators, count, direct_release,
                                      (uint16_t)engine->system.stop_release);
     }
 
@@ -205,8 +205,8 @@ void render_release(RenderEngine *engine, int id, int release)
 
     if (engine->system.jaudio) {
         const JaudioTrack *track = &engine->tracks[voice->track].jaudio;
-        jaudio_voice_release(&voice->jaudio, track, release == RENDER_KEEP ? 0 : (uint16_t)release);
-        if (voice->jaudio.has_oscillators) {
+        jaudio2_voice_release(&voice->jaudio2, track, release == RENDER_KEEP ? 0 : (uint16_t)release);
+        if (voice->jaudio2.has_oscillators) {
             return;
         }
 
@@ -536,11 +536,11 @@ static void mix_channel(Voice *voice, int channel, const FrameMix *mix, int coun
 // JAudio2's voices
 //
 
-static int jaudio_update(RenderEngine *engine, Voice *voice)
+static int jaudio2_update(RenderEngine *engine, Voice *voice)
 {
     const RenderSystem *system = &engine->system;
     float envelope = 1.0f;
-    if (!voice->jaudio.has_oscillators) {
+    if (!voice->jaudio2.has_oscillators) {
         if (voice->started) {
             envelope_update(&voice->envelope, system->update_milliseconds);
         }
@@ -559,10 +559,10 @@ static int jaudio_update(RenderEngine *engine, Voice *voice)
 
     float semitones = (float)(voice->key - voice->original_key) + sweep_value(voice);
     float pitch = voice->tune * ((float)voice->waves[0]->sample_rate / (float)system->sample_rate);
-    voice->jaudio.note.volume = voice->volume * engine->sound_volume * engine->main_volume;
-    const JaudioTrack *track = jaudio_voice_track(&voice->jaudio, &engine->tracks[voice->track].jaudio);
+    voice->jaudio2.note.volume = voice->volume * engine->sound_volume * engine->main_volume;
+    const JaudioTrack *track = jaudio2_voice_track(&voice->jaudio2, &engine->tracks[voice->track].jaudio);
     JaudioFrame frame;
-    if (!jaudio_voice_update(&voice->jaudio, track, &engine->jaudio, pitch, semitones, envelope, &frame)) {
+    if (!jaudio2_voice_update(&voice->jaudio2, track, &engine->jaudio2, pitch, semitones, envelope, &frame)) {
         return 0;
     }
 
@@ -575,13 +575,13 @@ static int jaudio_update(RenderEngine *engine, Voice *voice)
     return 1;
 }
 
-static void jaudio_mix_voice(RenderEngine *engine, Voice *voice, float *out)
+static void jaudio2_mix_voice(RenderEngine *engine, Voice *voice, float *out)
 {
     const int samples = engine->system.frame_samples;
     float resampled[RENDER_MAX_FRAME_SAMPLES];
     voice_input_resample(&voice->inputs[0], voice->waves[0], &engine->system, voice->filter_set, voice->ratio,
                          samples, resampled);
-    jaudio_voice_mix(&voice->jaudio, &engine->jaudio, resampled, samples, out);
+    jaudio2_voice_mix(&voice->jaudio2, &engine->jaudio2, resampled, samples, out);
 }
 
 //
@@ -610,7 +610,7 @@ uint32_t render_frames(RenderEngine *engine, float *out, uint32_t frames, int un
             int jaudio = engine->system.jaudio;
             int jaudio1 = engine->system.jaudio1;
             int updated = jaudio1  ? render_jaudio1_update(engine, voice)
-                          : jaudio ? jaudio_update(engine, voice)
+                          : jaudio ? jaudio2_update(engine, voice)
                                    : voice_update(engine, voice, &mix);
             if (!updated) {
                 voice->active = 0;
@@ -625,7 +625,7 @@ uint32_t render_frames(RenderEngine *engine, float *out, uint32_t frames, int un
             }
 
             if (jaudio) {
-                jaudio_mix_voice(engine, voice, frame);
+                jaudio2_mix_voice(engine, voice, frame);
                 continue;
             }
 

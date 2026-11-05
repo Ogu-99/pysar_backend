@@ -33,13 +33,18 @@ class SoundSystem:
     known_resampling_filters: bool
     stream_tracks: int
     sinc_resampling: bool = False
-    jaudio_voices: bool = False
+    jaudio2_voices: bool = False
     jaudio1_voices: bool = False
     input_gain: float = 1.0
     output_gain: float = 1.0
     oscillator_stop_release: int = 0
     updates_voices_first: bool = False
     tracks: int = 16
+
+    @property
+    def jaudio_voices(self) -> bool:
+        """Whether either JAudio generation supplies the voice engine."""
+        return self.jaudio1_voices or self.jaudio2_voices
 
     @property
     def output_rate(self) -> int:
@@ -68,12 +73,7 @@ class SoundSystem:
         if not 1 <= frame_samples <= MAX_FRAME_SAMPLES:
             raise ValueError(f"{self.name} can't render at {sample_rate} Hz.")
 
-        return replace(
-            self,
-            sample_rate=sample_rate,
-            frame_samples=frame_samples,
-            sinc_resampling=True,
-        )
+        return replace(self, sample_rate=sample_rate, frame_samples=frame_samples, sinc_resampling=True)
 
 
 NITRO = SoundSystem(
@@ -159,7 +159,7 @@ JAUDIO2 = SoundSystem(
     ties_keep_instrument_volume=True,
     known_resampling_filters=True,
     stream_tracks=strm.CHANNEL_MAX // 2,
-    jaudio_voices=True,
+    jaudio2_voices=True,
     output_gain=0.9,
     updates_voices_first=True,
     tracks=256,
@@ -173,6 +173,7 @@ JAUDIO1 = replace(
     sample_rate=JAUDIO1_SAMPLE_RATE,
     stream_tracks=1,
     jaudio1_voices=True,
+    jaudio2_voices=False,
     input_gain=0.5,
     output_gain=1.2,
     updates_voices_first=False,

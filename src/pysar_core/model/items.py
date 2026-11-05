@@ -1,9 +1,7 @@
-"""Represent archive items and their relationships in memory.
+"""Define the items held by a sound archive.
 
-Sounds, banks and groups refer to other items directly and compare by
-identity. Format adapters assign numeric IDs when saving. SoundArchive owns
-the item lists and validates edits. The reference metadata here lets those
-checks follow relationships without depending on a file format.
+Items refer to each other by identity. Format adapters assign numeric IDs when saving.
+SoundArchive owns the item lists and validates edits. REFERENCES describes the relationships used by those checks.
 """
 
 import enum
@@ -252,20 +250,21 @@ REFERENCES: dict[type, dict[str, type]] = {
 
 
 def list_name(kind: type) -> str:
-    """Return the name of the archive's list that items of a kind belong in.
+    """Find the archive list that owns items of this kind.
 
-    Raises TypeError for a kind that isn't an item.
+    Raises:
+        TypeError: If kind is not an archive item type.
     """
     for base in kind.__mro__:
         name = LIST_NAMES.get(base)
         if name is not None:
             return name
 
-    raise TypeError(f"{kind.__name__} isn't an archive item.")
+    raise TypeError(f"type {kind.__name__!r} is not an archive item")
 
 
 def references_of(kind: type) -> dict[str, type]:
-    """Return the fields by which items of a kind refer to other items."""
+    """Map reference fields to their item types. Include inherited fields."""
     references: dict[str, type] = {}
     for base in reversed(kind.__mro__):
         references.update(REFERENCES.get(base, {}))
@@ -274,7 +273,7 @@ def references_of(kind: type) -> dict[str, type]:
 
 
 def refers_to(user: object, name: str, item: object) -> bool:
-    """Return whether a field of an item refers to another item."""
+    """Check a field or list field for an item by identity."""
     value = getattr(user, name)
     if isinstance(value, list):
         return any(each is item for each in value)
@@ -283,23 +282,21 @@ def refers_to(user: object, name: str, item: object) -> bool:
 
 
 def kind_name(kind: type) -> str:
-    """Return the name of a kind of item in words, like "stream sound"."""
+    """Convert an item class name to lowercase words for messages."""
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", kind.__name__).lower()
 
 
 def describe(item: object) -> str:
-    """Return a description for messages, like "StreamSound 'BGM_TITLE'"."""
+    """Include the item type and its name when available."""
     name = getattr(item, "name", None)
     kind = type(item).__name__
     return f"{kind} {name!r}" if name else kind
 
 
 def in_use_error(item: object, users: Sequence[object]) -> InUseError:
-    """Build a removal error from a nonempty list of referring items."""
+    """Explain why removal failed. users must contain at least one referring item."""
     count = f"{len(users)} items" if len(users) > 1 else "1 item"
     example = describe(users[0])
     return InUseError(
-        f"{describe(item)} is still used by {count}, for example {example}.",
-        item=item,
-        users=users,
+        f"cannot remove {describe(item)}: still used by {count} (including {example})", item=item, users=users
     )

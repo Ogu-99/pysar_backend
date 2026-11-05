@@ -1,10 +1,8 @@
-"""Keep archive file data and its lazily parsed contents.
+"""Store archive file bytes and parse their contents on demand.
 
-SoundFile and WaveArchive keep raw data alongside lazily parsed contents.
-Parsed contents are mutable and serialized when saved. Use peek_contents()
-for reads that should leave raw files untouched, and Serialized or Peeked to
-share work within an operation. External-file paths and sizes are metadata
-here. Loading and saving those files belongs to the archive adapters.
+SoundFile and WaveArchive parse their contents on demand. Parsed contents are mutable and serialized when saved.
+Use peek_contents() to read a file without retaining a parse. Serialized and Peeked cache work during one operation.
+Archive adapters load and save external files. The objects here only hold their paths and sizes.
 """
 
 from typing import Any
@@ -17,12 +15,11 @@ from pysar_core.model.history import History
 
 MAGIC_SIZE = 4
 
-_RAW_CONTENTS = ("Raw wave data cannot be parsed without the file that describes its waves.")
+_RAW_CONTENTS = "raw wave data needs its wave system metadata to be parsed"
 
 
 class _FileData:
-    # History swaps one state object, preserving parsed edits across undo/redo.
-    # Caches hold weak references to the same object as a generation token.
+    # Undo restores this object with its parsed edits. Caches use it as a weak-referenceable token.
     __slots__ = ("__weakref__", "contents", "file_format", "raw")
 
     def __init__(self, raw: bytes | memoryview) -> None:
@@ -43,14 +40,20 @@ class _FileData:
         detected = declared or self.detect()
         if detected is None:
             magic = bytes(self.raw[:MAGIC_SIZE])
-            raise UnsupportedError(
-                f"Cannot parse the unknown file signature {magic!r}."
-            )
+            raise UnsupportedError(f"cannot parse file signature {magic!r}")
 
         return format_of(detected.family, detected.platform, detected.kind)
 
 
 class StoredFile:
+    """Hold file data with optional external storage and format metadata.
+
+    Args:
+        external_path: Path relative to the archive. None means the file is stored inside it.
+        external_size: Byte count recorded in the archive. Games may stop reading at this size.
+        declared: Format supplied by the archive for headerless files. None uses header detection.
+    """
+
     __slots__ = ("_data", "declared", "external_path", "external_size")
 
     def __init__(
@@ -62,23 +65,17 @@ class StoredFile:
         declared: Detected | None = None,
     ) -> None:
         self._data = _FileData(data)
-        # External paths are relative to the archive.
         self.external_path = external_path
-        # The size of an external file as the archive records it. The game
-        # reads no more than this.
         self.external_size = external_size
-        # What the file is as the archive says, for a kind of file without a
-        # header, like JAudio2's sequences. None for files that tell it.
         self.declared = declared
 
     @property
     def is_external(self) -> bool:
-        """Whether the file sits next to the archive, which stores its path."""
         return self.external_path is not None
 
     def hold_data(self, data: bytes | memoryview) -> None:
         if not self.is_empty:
-            raise ValueError("Cannot hold data for a file that already has data.")
+            raise ValueError("cannot load data into a nonempty file")
 
         self._data = _FileData(data)
 
@@ -88,12 +85,12 @@ class StoredFile:
 
     @property
     def is_empty(self) -> bool:
-        """Whether the file has no data. Unlike size, this never serializes."""
+        """Check for empty raw data without serializing parsed contents."""
         return self._data.file_format is None and not len(self._data.raw)
 
     @property
     def data(self) -> bytes:
-        """The file as it would be saved, with parsed contents serialized."""
+        """Return saved bytes. Serialize parsed contents on each access."""
         state = self._data
         if state.file_format is not None:
             return state.file_format.write(state.contents)
@@ -102,7 +99,7 @@ class StoredFile:
 
     @property
     def size(self) -> int:
-        """The size of the file. Cheap unless the contents have been parsed."""
+        """Return the byte count. Serialize the file if its contents have been parsed."""
         if self._data.file_format is not None:
             return len(self.data)
 
@@ -110,21 +107,21 @@ class StoredFile:
 
     @property
     def magic(self) -> str | None:
-        """The format's signature, like "RBNK", or None for unknown data."""
+        """Return the format signature or None if the format is unknown."""
         detected = self.detected
         return None if detected is None else detected.magic
 
     @property
     def kind(self) -> FileKind | None:
-        """The kind of file, None for unknown data."""
+        """Return None if the file format is unknown."""
         detected = self.detected
         return None if detected is None else detected.kind
 
     @property
     def detected(self) -> Detected | None:
-        """What the file's header says about it, None for unknown data.
+        """Return the declared format or detect it from the header.
 
-        A file whose kind the archive declares is of that kind, see declared.
+        Return None if detection fails.
         """
         if self.declared is not None:
             return self.declared
@@ -132,11 +129,7 @@ class StoredFile:
         return self._data.detect()
 
     def has_data(self, data: bytes | memoryview) -> bool:
-        """Return whether the file holds exactly this data.
-
-        This is cheap when it's handed the same object the file was created
-        with, or data of another size. Otherwise it copies both.
-        """
+        """Compare saved bytes with data. Parsed contents are serialized first."""
         state = self._data
         if state.file_format is not None:
             return self.data == bytes(data)
@@ -148,16 +141,13 @@ class StoredFile:
         if len(state.raw) != size:
             return False
 
-        # Python compares memoryviews element by element, but bytes with a
-        # fast memcmp.
+        # bytes uses memcmp. Comparing memoryviews checks each element separately.
         return bytes(state.raw) == bytes(data)
 
     def peek_contents(self) -> Any:
-        """Return existing parsed contents or parse without retaining them.
+        """Read parsed contents without retaining a new parse.
 
-        A temporary parse can be changed without affecting the file. An
-        existing parse is shared with contents and must not be changed by
-        readers.
+        Existing parsed contents are shared with contents. Callers must treat the result as read-only.
         """
         state = self._data
         if state.file_format is not None:
@@ -167,7 +157,7 @@ class StoredFile:
 
     @property
     def contents(self) -> Any:
-        """The parsed file, like an rbnk.Rbnk, parsed on first access."""
+        """Parse on first access and return the same mutable object on later reads."""
         state = self._data
         if state.file_format is None:
             file_format = state.find_format(self.declared)
@@ -177,25 +167,21 @@ class StoredFile:
         return state.contents
 
     def replace_data(self, data: bytes | memoryview, history: History) -> None:
-        """Give the file new data, as one undoable step.
-
-        Parsed contents are dropped along with the old data.
-        """
+        """Replace raw bytes and discard parsed contents as one undoable step."""
         history.set(self, "_data", _FileData(data))
 
     def snapshot(self) -> object:
-        """Return a weak-referenceable token for this generation of raw data.
+        """Return a weak-referenceable token for the current raw bytes.
 
-        Parsing and editing contents do not change the token. Replacing raw
-        data does, and undo restores the earlier token. matches_snapshot()
-        compares current serialized contents with the token's original bytes.
+        Parsing and editing contents keep the token. Replacing raw data changes it. Undo restores the earlier token.
+        Use matches_snapshot() to compare saved contents with the token's original bytes.
         """
         return self._data
 
     def matches_snapshot(self, snapshot: object, serialized: "Serialized") -> bool:
-        """Return whether the file still holds the data of a snapshot."""
+        """Compare saved bytes with a token returned by snapshot()."""
         if not isinstance(snapshot, _FileData):
-            raise TypeError("The snapshot must come from StoredFile.snapshot().")
+            raise TypeError(f"expected a StoredFile.snapshot() token, got {type(snapshot).__name__}")
 
         if self._data is snapshot and snapshot.file_format is None:
             return True
@@ -204,22 +190,20 @@ class StoredFile:
 
 
 class Serialized:
-    """The serialized data of parsed files, made at most once per file.
+    """Cache saved bytes during one operation.
 
-    Saving and validating look at the data and size of the same files many
-    times, and parsed files would be serialized again every time. Create one of
-    these per operation, during which nothing may change.
+    Files must remain unchanged while this cache is in use.
     """
 
     def __init__(self) -> None:
         self._data: dict[int, tuple[StoredFile, bytes]] = {}
 
     def data(self, stored: StoredFile) -> bytes | memoryview:
-        """Return the file's data, or a view of the data it was loaded with."""
+        """Return saved bytes without copying raw data when no parse exists."""
         if not stored.is_loaded:
             return stored._data.raw
 
-        # The entry keeps the file alive, so its id can't be reused meanwhile
+        # Retain the file to prevent reuse of its identity while cached.
         cached = self._data.get(id(stored))
         if cached is None:
             cached = (stored, stored.data)
@@ -232,18 +216,16 @@ class Serialized:
 
 
 class Peeked:
-    """The contents of files, each parsed only once by peek_contents().
+    """Cache read-only file contents during one operation.
 
-    Operations that only look at many files, like finding what's unused, read
-    some of them more than once. Create one of these per operation, during
-    which nothing may change.
+    Files must remain unchanged while this cache is in use.
     """
 
     def __init__(self) -> None:
         self._contents: dict[int, tuple[StoredFile, Any]] = {}
 
     def contents(self, stored: StoredFile) -> Any:
-        # The entry keeps the file alive, so its id can't be reused meanwhile
+        # Retain the file to prevent reuse of its identity while cached.
         cached = self._contents.get(id(stored))
         if cached is None:
             cached = (stored, stored.peek_contents())
@@ -253,11 +235,12 @@ class Peeked:
 
 
 class WaveArchive(StoredFile):
-    """The waves played by banks and wave sounds.
+    """Store samples used by banks and wave sounds.
 
-    On the Wii, a wave archive belongs to the files that use it and is stored
-    next to them. On the newer platforms it's an item of its own, with a name
-    and its own file.
+    Wii archives store these beside each referring file. Newer formats give them their own named archive entries.
+
+    Args:
+        load_individually: Allow the game to load separate waves. Supported only by newer Nintendo formats.
     """
 
     __slots__ = ("load_individually", "name")
@@ -273,8 +256,6 @@ class WaveArchive(StoredFile):
     ) -> None:
         super().__init__(data, external_path=external_path, declared=declared)
         self.name = name
-        # Whether the game can load single waves of the archive, instead of
-        # all of them. Only the newer platforms can.
         self.load_individually = load_individually
 
     def __repr__(self) -> str:
@@ -293,7 +274,7 @@ class RawWaveData(WaveArchive):
 
     @property
     def samples(self) -> bytes | memoryview:
-        """The samples as they are stored, without copying them."""
+        """Return the original sample bytes without copying."""
         return self._data.raw
 
     def peek_contents(self) -> Any:
@@ -305,7 +286,11 @@ class RawWaveData(WaveArchive):
 
 
 class SoundFile(StoredFile):
-    """A bank, sequence, wave sound data or stream file."""
+    """Store a playable file and its optional Wii wave companion.
+
+    Args:
+        wave_archive: Sample data stored beside this file in every Wii archive group that contains it.
+    """
 
     __slots__ = ("wave_archive",)
 
@@ -318,14 +303,7 @@ class SoundFile(StoredFile):
         wave_archive: WaveArchive | None = None,
         declared: Detected | None = None,
     ) -> None:
-        super().__init__(
-            data,
-            external_path=external_path,
-            external_size=external_size,
-            declared=declared,
-        )
-        # On the Wii, the waves of a bank or wave sound file, which every group
-        # stores next to it.
+        super().__init__(data, external_path=external_path, external_size=external_size, declared=declared)
         self.wave_archive = wave_archive
 
     def __repr__(self) -> str:

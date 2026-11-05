@@ -1,3 +1,9 @@
+"""Attach external NintendoWare groups to an opened archive.
+
+Group matching uses names and recorded file memberships. Truncated archives also require matching file offsets.
+Attachment supplies missing bytes without creating history edits.
+"""
+
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -7,14 +13,7 @@ from pysar_core.formats.nw import grp
 from pysar_core.formats.nw.grp import LoadFlag
 from pysar_core.model.files import Serialized, StoredFile
 from pysar_core.model.items import Group, GroupFile, GroupItem, GroupLoad
-from pysar_core.model.nw.common import (
-    EMPTY_LOAD_IDS,
-    Ids,
-    file_table,
-    group_is_linked,
-    groups_using_files,
-    loaded_item,
-)
+from pysar_core.model.nw.common import EMPTY_LOAD_IDS, Ids, file_table, group_is_linked, groups_using_files, loaded_item
 from pysar_core.model.nw.file_block import group_contents, shipped_padding
 from pysar_core.model.nw.layout import CutGroup, Layout, layout_of
 
@@ -23,24 +22,23 @@ if TYPE_CHECKING:
 
 
 def unattached_groups(archive: "SoundArchive") -> list[Group]:
-    """Include both truncated groups and empty groups marked as unstored."""
+    """Return groups whose embedded data still needs an external file."""
     cut = {id(cut.group) for cut in layout_of(archive).cut_groups}
     return [
         group
         for group in archive.groups
-        if group.external_path is None
-        and (id(group) in cut or not (group.stored or group.items or group.loads))
+        if group.external_path is None and (id(group) in cut or not (group.stored or group.items or group.loads))
     ]
 
 
 def files_cut_off(archive: "SoundArchive") -> list[StoredFile]:
-    """Return files whose data exists only in unattached, truncated groups."""
+    """Return resources whose recorded bytes extend beyond the main archive."""
     cut_groups = layout_of(archive).cut_groups
     return [file for cut in cut_groups for file, _, _ in cut.files]
 
 
 def files_in_group_file(archive: "SoundArchive", data: Buffer) -> list[tuple[StoredFile, bytes | memoryview]]:
-    """Match embedded data by file ID in the archive's current save order."""
+    """Match embedded file bytes to resources using the current save order."""
     table = file_table(archive)
     found: list[tuple[StoredFile, bytes | memoryview]] = []
     for item in grp.read(data).items:
@@ -52,10 +50,10 @@ def files_in_group_file(archive: "SoundArchive", data: Buffer) -> list[tuple[Sto
 
 
 def group_of_group_file(archive: "SoundArchive", data: Buffer) -> Group | None:
-    """Find the unique group listed by all files in the group file.
+    """Find a group through file memberships when its filename is unknown.
 
-    Wii U archives record these memberships even for externally located
-    groups whose filenames differ from their archive names.
+    Returns:
+        The unique matching group or None when the recorded memberships are absent or ambiguous.
     """
     return _group_named_by(archive, grp.read(data), file_table(archive))
 
@@ -77,20 +75,22 @@ def _group_named_by(archive: "SoundArchive", contents: grp.Group, table: list[Gr
 
 
 def group_file_data(archive: "SoundArchive", group: Group) -> bytes:
-    """Use the archive's current save order for the group's file IDs."""
+    """Serialize a group with file IDs from the current archive order."""
     padding = shipped_padding(layout_of(archive), group)
     contents = group_contents(archive, group, Ids(archive), Serialized(), padding)
     return grp.write(contents)
 
 
 def attach_group_file(archive: "SoundArchive", data: Buffer, path: str) -> Group | None:
-    """Attach a matching group file without recording an edit.
+    """Attach matching group bytes without recording a history edit.
 
-    Empty files receive "data" and differing copies remain local to the group.
-    "path" is relative to the archive.
+    Empty resources receive the supplied data. Distinct copies remain attached to their group.
 
-    Return None if no unattached group matches the name, memberships and any
-    recorded truncated-file locations.
+    Args:
+        path: Path relative to the archive folder.
+
+    Returns:
+        The attached group or None when names and recorded layout cannot identify a match.
     """
     data = view_of(data).cast("B")
     table = file_table(archive)

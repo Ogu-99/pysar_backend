@@ -1,7 +1,7 @@
 #ifndef PYSAR_CORE_JAUDIO1_OSCILLATOR_H
 #define PYSAR_CORE_JAUDIO1_OSCILLATOR_H
 
-#include "jaudio/table_envelope.h"
+#include "jaudio/oscillator_data.h"
 
 #include <stdint.h>
 

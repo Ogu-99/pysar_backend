@@ -13,9 +13,7 @@ class BuildExtension(build_ext):
     def build_extensions(self) -> None:
         is_msvc = self.compiler.compiler_type == "msvc"
         for extension in self.extensions:
-            extension.extra_compile_args = list(
-                COMPILER_FLAGS["msvc" if is_msvc else "other"]
-            )
+            extension.extra_compile_args = list(COMPILER_FLAGS["msvc" if is_msvc else "other"])
             if not is_msvc:
                 extension.libraries = ["m"]
                 if extension.name == "pysar_core.codec._opus":
@@ -30,11 +28,7 @@ def native(*paths: str) -> list[str]:
 
 def extension(name: str, sources: list[str], depends: list[str]) -> Extension:
     return Extension(
-        name,
-        sources=native(*sources),
-        depends=native(*depends),
-        include_dirs=["native"],
-        py_limited_api=True,
+        name, sources=native(*sources), depends=native(*depends), include_dirs=["native"], py_limited_api=True
     )
 
 
@@ -43,20 +37,11 @@ def opus_extension() -> Extension:
     sources = (vendor / "sources.txt").read_text().splitlines()
     return Extension(
         "pysar_core.codec._opus",
-        sources=[
-            "native/modules/codec_opus.c",
-            *[str(vendor / name) for name in sources],
-        ],
-        depends=[
-            "native/codec/opus_config/config.h",
-            *sorted(str(path) for path in vendor.rglob("*.h")),
-        ],
+        sources=["native/modules/codec_opus.c", *[str(vendor / name) for name in sources]],
+        depends=["native/codec/opus_config/config.h", *sorted(str(path) for path in vendor.rglob("*.h"))],
         include_dirs=[
             "native/codec/opus_config",
-            *[
-                str(vendor / name)
-                for name in ("include", "src", "celt", "silk", "silk/float")
-            ],
+            *[str(vendor / name) for name in ("include", "src", "celt", "silk", "silk/float")],
         ],
         define_macros=[("HAVE_CONFIG_H", "1")],
         py_limited_api=True,
@@ -155,9 +140,10 @@ setup(
                 "jaudio/jaudio1_oscillator.c",
                 "jaudio/jaudio1_tables.c",
                 "jaudio/jaudio1_voice.c",
-                "jaudio/jaudio_tables.c",
-                "jaudio/jaudio_voice.c",
-                "jaudio/table_envelope.c",
+                "jaudio/jaudio2_tables.c",
+                "jaudio/jaudio2_voice.c",
+                "jaudio/jaudio_shared.c",
+                "jaudio/jaudio2_oscillator.c",
                 "modules/rendering_engine.c",
                 "modules/rendering_engine_jaudio.c",
                 "render/biquad.c",
@@ -176,9 +162,11 @@ setup(
                 "jaudio/jaudio1_oscillator.h",
                 "jaudio/jaudio1_tables.h",
                 "jaudio/jaudio1_voice.h",
-                "jaudio/jaudio_tables.h",
-                "jaudio/jaudio_voice.h",
-                "jaudio/table_envelope.h",
+                "jaudio/jaudio2_tables.h",
+                "jaudio/jaudio2_voice.h",
+                "jaudio/jaudio_shared.h",
+                "jaudio/oscillator_data.h",
+                "jaudio/jaudio2_oscillator.h",
                 "modules/rendering_engine.h",
                 "render/biquad.h",
                 "render/biquad_tables.h",

@@ -1,8 +1,7 @@
-"""Retain the source layout of a loaded Wii archive.
+"""Keep the loaded Wii archive layout available for later saves.
 
-Loading records a Source so saving can reuse unchanged FILE data and channel
-masks. The weak registry keeps this format-specific state out of the shared
-archive model. hidden_group() derives the final group required by the game.
+The weak source registry stores original file spans and snapshots without extending an archive's lifetime.
+Saving uses this state to retain unchanged bytes and older stream channel masks.
 """
 
 import weakref
@@ -20,25 +19,26 @@ if TYPE_CHECKING:
 @dataclass(slots=True)
 class LoadedGroup:
     group: Group
-    # The file, its group copy and the wave archive stored for each item.
+    # Each stored entry retains its primary file and optional override with the selected wave data.
     items: list[tuple[GroupFile, GroupFile | None, WaveArchive | None]]
 
 
+# Retain the sound identity with its loaded channel count and original bitmask.
 ChannelMasks = dict[int, tuple[StreamSound, int, int]]
 
 
 @dataclass(slots=True)
 class Source:
-    """Loaded layout and file snapshots used to recognize unchanged data."""
+    """Original layout and file snapshots retained for save-time comparisons.
+
+    hidden is None when the loaded implicit group cannot be reproduced by the model.
+    """
 
     rsar: Rsar
     groups: list[LoadedGroup]
-    # None disables layout reuse when the hidden group was not canonical.
     hidden: list[tuple[SoundFile, WaveArchive | None]] | None
     item_lists: list[list[object]]
     snapshots: dict[int, tuple[StoredFile, object]] = field(default_factory=dict)
-    # Pre-1.4 masks can select noncontiguous channels. Retain both the loaded
-    # count and mask so saving an unchanged count preserves that selection.
     channel_masks: ChannelMasks = field(default_factory=dict)
 
 
@@ -47,8 +47,4 @@ sources: "weakref.WeakKeyDictionary[SoundArchive, Source]" = weakref.WeakKeyDict
 
 def hidden_group(archive: "SoundArchive") -> list[SoundFile]:
     grouped = {id(entry.file) for entry in archive.group_items() if entry.copy is None}
-    return [
-        file
-        for file in archive.files
-        if not file.is_external and not file.is_empty and id(file) not in grouped
-    ]
+    return [file for file in archive.files if not file.is_external and not file.is_empty and id(file) not in grouped]

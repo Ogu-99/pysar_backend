@@ -1,3 +1,12 @@
+"""Estimate Nitro file and group heap growth after editing.
+
+memory_growth() compares the rebuilt archive with its opening baseline. Group estimates deduplicate shared files and
+include the heap allocator's block overhead. group_memory() also reports allocations that did not grow.
+
+These sizes do not reveal the game's heap capacity. Stream audio is read incrementally without allocating the complete
+file in the sound heap.
+"""
+
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -7,14 +16,7 @@ from pysar_core.formats.nitro import sdat
 from pysar_core.formats.nitro.sdat import Sdat
 from pysar_core.formats.nw.grp import LoadFlag
 from pysar_core.model.files import StoredFile, WaveArchive
-from pysar_core.model.items import (
-    Bank,
-    Group,
-    GroupLoad,
-    SequenceSound,
-    Sound,
-    SoundSet,
-)
+from pysar_core.model.items import Bank, Group, GroupLoad, SequenceSound, Sound, SoundSet
 from pysar_core.model.nitro.layout import Layout, layout_of
 from pysar_core.model.nitro.saving import Saved, saved
 from pysar_core.model.nitro.sequences import archive_file
@@ -22,17 +24,25 @@ from pysar_core.model.nitro.sequences import archive_file
 if TYPE_CHECKING:
     from pysar_core.model.archive import SoundArchive
 
-# NNS_SndHeapAlloc uses these byte sizes in Mario & Sonic at the
-# Olympic Winter Games. The SDAT does not declare its heap capacity.
+
+# NNS_SndHeapAlloc in Mario & Sonic at the Olympic Winter Games uses these alignment and header sizes.
 HEAP_ALIGNMENT = 0x20
 HEAP_BLOCK_HEADER = 0x20
 
 
 @dataclass(frozen=True, slots=True)
 class GrownFile:
+    """A file whose rounded heap allocation increased.
+
+    Attributes:
+        sounds: Includes indirect users through banks and wave archives.
+        loaded_size: Original file bytes before allocator overhead.
+        size: Current file bytes before allocator overhead.
+    """
+
     file: StoredFile | SoundSet
     items: tuple[object, ...]
-    # Includes sounds that reach this file through a bank or wave archive.
+
     sounds: tuple[Sound, ...]
     loaded_size: int
     size: int
@@ -47,6 +57,8 @@ class GrownGroup:
 
 @dataclass(frozen=True, slots=True)
 class GroupMemory:
+    """Heap bytes required by one group. loaded_size is None for a newly added group."""
+
     group: Group
     loaded_size: int | None
     size: int
@@ -54,33 +66,30 @@ class GroupMemory:
 
 @dataclass(frozen=True, slots=True)
 class MemoryGrowth:
+    """Changes that increase rounded heap allocations.
+
+    Attributes:
+        tables: Original and current INFO/FAT byte totals. None means their rounded allocations did not grow.
+    """
+
     files: tuple[GrownFile, ...] = ()
     groups: tuple[GrownGroup, ...] = ()
-    # None means the rounded INFO/FAT allocations did not grow.
+
     tables: tuple[int, int] | None = None
 
 
-def record_loaded(
-    archive: "SoundArchive",
-    layout: Layout,
-    loaded: Sdat,
-    entries: Iterable[tuple[object, int]],
-) -> None:
+def record_loaded(archive: "SoundArchive", layout: Layout, loaded: Sdat, entries: Iterable[tuple[object, int]]) -> None:
+    """Record file sizes and group allocations as the fixed baseline for later edits."""
     for item, file_id in entries:
         layout.loaded_sizes[item] = fat_size(len(loaded.files[file_id]), layout)
 
     layout.loaded_tables = sdat.table_sizes(loaded)
-    sizes = {
-        id(key): size
-        for item, size in layout.loaded_sizes.items()
-        if (key := _file_key(item)) is not None
-    }
-    layout.loaded_groups = {
-        group: _group_size(group, sizes) for group in archive.groups
-    }
+    sizes = {id(key): size for item, size in layout.loaded_sizes.items() if (key := _file_key(item)) is not None}
+    layout.loaded_groups = {group: _group_size(group, sizes) for group in archive.groups}
 
 
 def memory_growth(archive: "SoundArchive") -> MemoryGrowth:
+    """Report increased allocations relative to the archive's opening state."""
     layout = layout_of(archive)
     if layout.loaded_tables is None:
         return MemoryGrowth()
@@ -105,20 +114,19 @@ def memory_growth(archive: "SoundArchive") -> MemoryGrowth:
 
 
 def group_memory(archive: "SoundArchive") -> tuple[GroupMemory, ...]:
+    """Report current group allocations beside their original heap sizes in bytes."""
     layout = layout_of(archive)
     sizes = _stored_sizes(saved(archive), layout)
     return tuple(_group_memory(archive, layout, sizes))
 
 
 def fat_size(size: int, layout: Layout) -> int:
+    """Apply the loaded FAT convention for including file-alignment padding in sizes."""
     return align_up(size, layout.file_alignment) if layout.padded_sizes else size
 
 
 def _stored_sizes(stored: Saved, layout: Layout) -> dict[int, int]:
-    return {
-        key: fat_size(len(stored.sdat.files[file_id]), layout)
-        for key, file_id in stored.file_ids.items()
-    }
+    return {key: fat_size(len(stored.sdat.files[file_id]), layout) for key, file_id in stored.file_ids.items()}
 
 
 def _group_memory(archive: "SoundArchive", layout: Layout, sizes: Mapping[int, int]) -> Iterator[GroupMemory]:
@@ -128,10 +136,7 @@ def _group_memory(archive: "SoundArchive", layout: Layout, sizes: Mapping[int, i
 
 
 def _grown_files(
-    archive: "SoundArchive",
-    layout: Layout,
-    items: list[object],
-    sizes: Mapping[int, int],
+    archive: "SoundArchive", layout: Layout, items: list[object], sizes: Mapping[int, int]
 ) -> list[GrownFile]:
     files: dict[int, StoredFile | SoundSet] = {}
     users: dict[int, list[object]] = {}
@@ -151,13 +156,7 @@ def _grown_files(
 
     sounds = _sounds_by_file(archive)
     return [
-        GrownFile(
-            file,
-            tuple(users[key]),
-            tuple(sounds.get(key, [])),
-            loaded_sizes[key],
-            sizes[key],
-        )
+        GrownFile(file, tuple(users[key]), tuple(sounds.get(key, [])), loaded_sizes[key], sizes[key])
         for key, file in files.items()
     ]
 

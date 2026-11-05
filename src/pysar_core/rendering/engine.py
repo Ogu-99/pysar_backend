@@ -24,9 +24,7 @@ DEFAULT_PAN_MODE = 0
 DEFAULT_PAN_CURVE = 0
 ORIGINAL_KEY = MIDDLE_C
 
-TRACK_PARAMETERS = {
-    parameter: number for number, parameter in enumerate(TrackParameter)
-}
+TRACK_PARAMETERS = {parameter: number for number, parameter in enumerate(TrackParameter)}
 
 NO_SWEEP = (0.0, 0, False)
 
@@ -207,17 +205,7 @@ class Renderer:
         with file_values():
             waves = add_wave(self._engine, audio)
             started = _engine.note_on(
-                self._engine,
-                voice,
-                voice,
-                waves,
-                ORIGINAL_KEY,
-                ORIGINAL_KEY,
-                pitch,
-                volume,
-                pan,
-                envelope,
-                NO_SWEEP,
+                self._engine, voice, voice, waves, ORIGINAL_KEY, ORIGINAL_KEY, pitch, volume, pan, envelope, NO_SWEEP
             )
 
         if started:
@@ -234,9 +222,7 @@ class Renderer:
         settled: float | None = None,
     ) -> None:
         clock = self.system.envelope_seconds
-        loop = note_loop(
-            audio, pitch, envelope, settled=settled, envelope_seconds=clock
-        )
+        loop = note_loop(audio, pitch, envelope, settled=settled, envelope_seconds=clock)
         if loop is not None:
             self._looping[voice] = self.frame, loop
 
@@ -262,10 +248,7 @@ def loops_now(loops: Loops) -> int | None:
 
 
 def new_engine(
-    system: SoundSystem,
-    volume: float = 1.0,
-    pan_mode: int = DEFAULT_PAN_MODE,
-    pan_curve: int = DEFAULT_PAN_CURVE,
+    system: SoundSystem, volume: float = 1.0, pan_mode: int = DEFAULT_PAN_MODE, pan_curve: int = DEFAULT_PAN_CURVE
 ) -> "Engine":
     return _engine.new(
         volume=volume,
@@ -281,7 +264,7 @@ def new_engine(
         biquad_needs_value=system.biquad_needs_value,
         known_resampling_filters=system.known_resampling_filters,
         sinc_resampling=system.sinc_resampling,
-        jaudio_voices=system.jaudio_voices,
+        jaudio2_voices=system.jaudio2_voices,
         jaudio1_voices=system.jaudio1_voices,
         input_gain=system.input_gain,
         output_gain=system.output_gain,
@@ -302,8 +285,7 @@ def add_wave(engine: "Engine", audio: Audio) -> tuple[int, ...]:
     loop_start = _loop_start(audio)
     with file_values():
         return tuple(
-            _engine.add_wave(engine, channel, audio.sample_rate, loop_start)
-            for channel in audio.channels[:CHANNELS]
+            _engine.add_wave(engine, channel, audio.sample_rate, loop_start) for channel in audio.channels[:CHANNELS]
         )
 
 

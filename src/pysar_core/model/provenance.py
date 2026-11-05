@@ -1,10 +1,8 @@
 """Track archive items and file contents added by an editor.
 
-Provenance distinguishes additions from the original game's data for safe
-mode. Item marks use object identity, while file contents use their owner
-and position. The mutation functions record marks through History so undo
-restores them alongside the edits they describe. Archive trailers preserve
-these marks when supported by the format.
+Safe mode uses Provenance to distinguish additions from the original game's data. Items are marked by identity.
+Content marks use the owning file and position. Mutations use History so undo restores the marks with their edits.
+Supported archive formats store these marks in editor trailers.
 """
 
 from collections.abc import Iterable
@@ -21,11 +19,9 @@ if TYPE_CHECKING:
 
 @dataclass(eq=False, slots=True)
 class Provenance:
-    """Marks used by safe mode to recognize additions.
+    """Record additions that safe mode permits changing.
 
-    Contents of an added bank or file count as added without individual
-    marks. Otherwise, marks follow positions and must be renumbered when
-    indexed content is removed.
+    All contents of an added bank or file count as added. Individual content marks must follow index changes.
     """
 
     items: frozenset[object] = frozenset()
@@ -34,7 +30,7 @@ class Provenance:
     zones: frozenset[tuple[Bank, int, int]] = frozenset()
     waves: frozenset[tuple[SoundFile, int]] = frozenset()
     wave_sound_entries: frozenset[tuple[SoundFile, int]] = frozenset()
-    # Whether the archive had Pysar's trailer when it was opened
+    # Opening records the trailer status even when none of its marks could be used.
     trailer: Status = Status.NONE
 
     def added(self, item: object) -> bool:
@@ -58,7 +54,6 @@ class Provenance:
 
 
 def mark(archive: "SoundArchive", item: object) -> None:
-    """Mark an item as added."""
     _add(archive, "items", item)
 
 
@@ -67,7 +62,7 @@ def mark_group_item(archive: "SoundArchive", group: Group, file: GroupFile) -> N
 
 
 def mark_wave(archive: "SoundArchive", wave_archive: WaveArchive, index: int) -> None:
-    """Mark a wave as added, for every file that plays its wave archive."""
+    """Mark the wave in every file that references its archive."""
     for file in archive.files_using(wave_archive):
         _add(archive, "waves", (file, index))
 
@@ -77,44 +72,42 @@ def mark_wave_sound_entry(archive: "SoundArchive", file: SoundFile, index: int) 
 
 
 def renumber_waves(archive: "SoundArchive", wave_archive: WaveArchive, index: int) -> None:
-    """Take note that a wave was removed, which moves the later ones down."""
+    """Remove the deleted wave's marks and shift all later wave indices down."""
     owners = set(archive.files_using(wave_archive))
     _renumber(archive, "waves", owners, index)
 
 
 def renumber_wave_sound_entries(archive: "SoundArchive", file: SoundFile, index: int) -> None:
-    """Take note that an entry was removed, which moves the later ones down."""
+    """Remove the deleted entry's mark and shift later entry indices down."""
     _renumber(archive, "wave_sound_entries", {file}, index)
 
 
 def mark_instrument(archive: "SoundArchive", bank: Bank, program: int) -> None:
-    """Mark the instrument of a bank's program as added with all its zones."""
+    """Mark a whole instrument as added and discard its redundant zone marks."""
     _add(archive, "instruments", (bank, program))
     _set_zones(archive, bank, program, ())
 
 
 def mark_zones(archive: "SoundArchive", bank: Bank, program: int, zones: Iterable[int]) -> None:
-    """Mark these zones of a bank's program as added"""
+    """Replace the set of added zones for one program."""
     _set_zones(archive, bank, program, zones)
 
 
 def move_instrument(archive: "SoundArchive", bank: Bank, program: int, to: int) -> None:
-    """Take note that the instrument of a bank's program moved to another."""
+    """Move instrument and zone marks to the destination program number."""
     provenance = archive.provenance
     instruments = {
-        (each, to if each is bank and number == program else number)
-        for each, number in provenance.instruments
+        (each, to if each is bank and number == program else number) for each, number in provenance.instruments
     }
     zones = {
-        (each, to if each is bank and number == program else number, zone)
-        for each, number, zone in provenance.zones
+        (each, to if each is bank and number == program else number, zone) for each, number, zone in provenance.zones
     }
     archive.history.set(provenance, "instruments", frozenset(instruments))
     archive.history.set(provenance, "zones", frozenset(zones))
 
 
 def forget_instrument(archive: "SoundArchive", bank: Bank, program: int) -> None:
-    """Forget the marks of a bank's program which plays nothing anymore."""
+    """Discard a program's instrument and zone marks."""
     provenance = archive.provenance
     instruments = provenance.instruments - {(bank, program)}
     archive.history.set(provenance, "instruments", instruments)
@@ -122,7 +115,7 @@ def forget_instrument(archive: "SoundArchive", bank: Bank, program: int) -> None
 
 
 def forget_instruments(archive: "SoundArchive", bank: Bank) -> None:
-    """Treat a bank's replacement file as original data for safe mode."""
+    """Discard instrument and zone marks after replacing a bank file. Keep any mark on the bank itself."""
     provenance = archive.provenance
     instruments = {mark for mark in provenance.instruments if mark[0] is not bank}
     zones = {mark for mark in provenance.zones if mark[0] is not bank}
@@ -138,9 +131,7 @@ def _add(archive: "SoundArchive", kind: str, mark: object) -> None:
 
 def _set_zones(archive: "SoundArchive", bank: Bank, program: int, zones: Iterable[int]) -> None:
     provenance = archive.provenance
-    marks = {
-        mark for mark in provenance.zones if mark[0] is not bank or mark[1] != program
-    }
+    marks = {mark for mark in provenance.zones if mark[0] is not bank or mark[1] != program}
     marks |= {(bank, program, zone) for zone in zones}
     archive.history.set(provenance, "zones", frozenset(marks))
 

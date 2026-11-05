@@ -1,8 +1,7 @@
-"""Load NintendoWare archives into editable model objects.
+"""Load NintendoWare file tables and resolve their archive references.
 
-load() resolves item and file IDs, attaches embedded group data, and records
-layout exceptions for saving. Truncated archives retain file locations so
-external group files can supply the missing bytes.
+load() builds the editable model and records layout details needed for saving. Missing group bytes remain unresolved
+until companion attachment can supply them.
 """
 
 from collections import Counter
@@ -13,14 +12,7 @@ from pysar_core.errors import FormatError, UnsupportedError
 from pysar_core.formats import FileKind
 from pysar_core.formats.detection import detect
 from pysar_core.formats.nw import grp, sar
-from pysar_core.formats.nw.common import (
-    INVALID_ID,
-    NULL_TYPE,
-    ElementType,
-    FileHeader,
-    ItemType,
-    SizedReference,
-)
+from pysar_core.formats.nw.common import INVALID_ID, NULL_TYPE, ElementType, FileHeader, ItemType, SizedReference
 from pysar_core.formats.nw.grp import GroupItemInfoEx, LoadFlag
 from pysar_core.formats.nw.sar import (
     OPTION_STRING_ID,
@@ -33,13 +25,7 @@ from pysar_core.formats.nw.sar import (
     WaveArchiveInfo,
 )
 from pysar_core.model.files import SoundFile, WaveArchive
-from pysar_core.model.items import (
-    DEFAULT_STREAM_BUFFER_TIMES,
-    Group,
-    GroupItem,
-    GroupLoad,
-    PlayerLimits,
-)
+from pysar_core.model.items import DEFAULT_STREAM_BUFFER_TIMES, Group, GroupItem, GroupLoad, PlayerLimits
 from pysar_core.model.loaders import loaded_target, lookup
 from pysar_core.model.nw.common import (
     EMPTY_LOAD_IDS,
@@ -50,12 +36,7 @@ from pysar_core.model.nw.common import (
     unread_buffer_times,
 )
 from pysar_core.model.nw.layout import CutGroup, FileGroups, Layout, record_layout
-from pysar_core.model.nw.loading_items import (
-    NAME_ONLY,
-    WAVE_ARCHIVE_OPTIONS,
-    ItemLoader,
-    check_options,
-)
+from pysar_core.model.nw.loading_items import NAME_ONLY, WAVE_ARCHIVE_OPTIONS, ItemLoader, check_options
 from pysar_core.model.nw.versions import file_versions
 from pysar_core.versions import Version
 
@@ -64,6 +45,11 @@ if TYPE_CHECKING:
 
 
 def load(archive: "SoundArchive", data: Buffer) -> None:
+    """Populate an archive from encoded NintendoWare data.
+
+    The archive receives borrowed file views and the trailer after the declared archive size. Input buffers must remain
+    unchanged while those views are used.
+    """
     data = view_of(data).cast("B")
     loaded = sar.read(data)
     loader = _Loader(loaded)
@@ -86,17 +72,18 @@ class _Loader:
         self.loaded = loaded
         self.info = loaded.info
         self.file_data = view_of(loaded.file_data)
-        # Group-file IDs occupy None slots in the shared file table.
+
+        # Group files reserve table positions but have no StoredFile objects.
         self.files: list[SoundFile | WaveArchive | None] = []
         self.group_versions: Counter[Version] = Counter()
         self.cut = loaded.cut_file_block_size is not None
         self.cut_off: dict[int, SizedReference] = {}
         self.layout = Layout(prefetch_room=loaded.prefetch_room)
         self.group_files: dict[int, grp.Group] = {}
-        # Offsets are relative to the FILE body, indexed by group file ID.
-        # A linked item has no location.
+
+        # Locations use FILE-body byte offsets. Linked entries have no embedded location.
         self.item_places: dict[int, list[tuple[int, int] | None]] = {}
-        # First locations avoid comparing shared group data byte by byte.
+
         self.places: dict[int, tuple[int, int] | None] = {}
         self.embedded_located: dict[int, bool] = {}
         self.null_located: set[int] = set()
@@ -110,14 +97,11 @@ class _Loader:
         self.read_files()
         archive.files = [file for file in self.files if isinstance(file, SoundFile)]
         archive.wave_archives = [
-            items.stored(item.file_id, WaveArchive, "wave archive")
-            for item in info.wave_archives.items
+            items.stored(item.file_id, WaveArchive, "wave archive") for item in info.wave_archives.items
         ]
         archive.banks = [items.bank(bank, archive) for bank in info.banks.items]
         archive.sounds = [items.sound(sound, archive) for sound in info.sounds.items]
-        archive.sound_sets = [
-            items.sound_set(sound_set, archive) for sound_set in info.sound_groups.items
-        ]
+        archive.sound_sets = [items.sound_set(sound_set, archive) for sound_set in info.sound_groups.items]
         self.read_groups(archive)
 
         archive.limits = self.limits(info.player_info)
@@ -129,7 +113,7 @@ class _Loader:
 
     def limits(self, info: SoundArchivePlayerInfo) -> PlayerLimits:
         check_options(info.options, set(), "player info")
-        # Older games use the default regardless of the stored value.
+
         version = self.loaded.version
         buffer_times = DEFAULT_STREAM_BUFFER_TIMES
         if sar.STREAM_BUFFER_TIMES.available_in(version):
@@ -150,17 +134,15 @@ class _Loader:
 
     def read_files(self) -> None:
         info = self.info
-        # Read group order: a shared file is stored in its first group.
-        stored = [
-            group.file_id for group in info.groups.items if group.file_id != INVALID_ID
-        ]
+
+        # The first stored group supplies the shared file data.
+        stored = [group.file_id for group in info.groups.items if group.file_id != INVALID_ID]
         for file_id in stored:
             self.read_group_file(file_id)
 
         group_files = {*stored, *self.unstored_group_places()}
 
-        # Before 2.3, only embedded sequences have file-table locations. Other
-        # embedded data must be recovered from the groups.
+        # Versions before 2.3 omit locations for embedded resources other than sequences.
         embedded: dict[int, bytes | memoryview] = {}
         for group_file_id, contents in self.group_files.items():
             places = self.item_places[group_file_id]
@@ -189,17 +171,11 @@ class _Loader:
         placed = {id(file) for cut in cut_groups for file, _, _ in cut.files}
         for file_id in self.cut_off:
             if id(self.files[file_id]) not in placed:
-                raise UnsupportedError(
-                    f"file {file_id!r} lies after the archive, outside any group"
-                )
+                raise UnsupportedError(f"file {file_id!r} lies after the archive, outside any group")
 
     def record_files(self, archive: "SoundArchive") -> None:
         layout = self.layout
-        layout.null_locations = {
-            file
-            for file_id in self.null_located
-            if (file := self.files[file_id]) is not None
-        }
+        layout.null_locations = {file for file_id in self.null_located if (file := self.files[file_id]) is not None}
         layout.embedded_locations = {
             file: located
             for file_id, located in self.embedded_located.items()
@@ -242,11 +218,7 @@ class _Loader:
         return streamed == set(range(count - len(streamed), count))
 
     def unstored_group_places(self) -> list[int]:
-        """Unstored groups occupy null file-table slots after the previous
-        group.
-
-        An archive with no stored groups has no such slots.
-        """
+        # An unstored group keeps a null file slot after the preceding stored group.
         groups = self.info.groups.items
         if all(group.file_id == INVALID_ID for group in groups):
             return []
@@ -280,7 +252,6 @@ class _Loader:
         return located
 
     def make_up_names(self, archive: "SoundArchive") -> None:
-        """Keep stripped name slots using stable generated names."""
         info = self.info
         kinds: list[tuple[str, list[Any], list[Any]]] = [
             ("SOUND", archive.sounds, info.sounds.items),
@@ -331,14 +302,12 @@ class _Loader:
         )
 
     def internal_data(self, location: SizedReference, type_id: int) -> memoryview | None:
-        """Return None for data beyond the end of a truncated archive."""
         if location.is_null:
             raise UnsupportedError("cannot read file data from a null FILE location")
 
         if location.type_id != type_id:
             raise UnsupportedError(
-                f"file at offset {location.offset!r} has reference type "
-                f"{location.type_id!r}, expected {int(type_id)!r}"
+                f"file at offset {location.offset!r} has reference type {location.type_id!r}, expected {int(type_id)!r}"
             )
 
         if self.cut and location.offset >= len(self.file_data):
@@ -347,8 +316,7 @@ class _Loader:
         end = location.offset + location.size
         if location.offset < 0 or end > len(self.file_data):
             raise FormatError(
-                f"file range {location.offset!r}..{end!r} exceeds the "
-                f"{len(self.file_data)!r}-byte FILE body"
+                f"file range {location.offset!r}..{end!r} exceeds the {len(self.file_data)!r}-byte FILE body"
             )
 
         return self.file_data[location.offset : end]
@@ -361,8 +329,7 @@ class _Loader:
             self.group_files[file_id] = contents
             self.group_versions[contents.version] += 1
             self.item_places[file_id] = [
-                None if place is None else (location.offset + place[0], place[1])
-                for place in grp.embedded_files(data)
+                None if place is None else (location.offset + place[0], place[1]) for place in grp.embedded_files(data)
             ]
 
     def file_location(self, file_id: int) -> InternalFileInfo | ExternalFileInfo | None:
@@ -371,9 +338,7 @@ class _Loader:
     def group_location(self, file_id: int) -> SizedReference:
         location = self.file_location(file_id)
         if not isinstance(location, InternalFileInfo):
-            raise UnsupportedError(
-                f"group file {file_id!r} has no internal FILE location"
-            )
+            raise UnsupportedError(f"group file {file_id!r} has no internal FILE location")
 
         return location.location
 
@@ -409,13 +374,8 @@ class _Loader:
 
         return file
 
-    def holds(
-        self,
-        file: SoundFile | WaveArchive,
-        item: grp.GroupItem,
-        place: tuple[int, int] | None,
-    ) -> bool:
-        """Matching locations avoid comparing embedded files byte by byte."""
+    def holds(self, file: SoundFile | WaveArchive, item: grp.GroupItem, place: tuple[int, int] | None) -> bool:
+        # Shared offsets avoid scanning the same sample bytes for every group.
         if place is not None and self.places.get(item.file_id) == place:
             return True
 
@@ -429,8 +389,7 @@ class _Loader:
         layout = self.layout
         if self.empty_loads and load.item_id != layout.empty_load_id:
             raise UnsupportedError(
-                f"group loads encode an empty item in two ways: "
-                f"{load.item_id!r} and {layout.empty_load_id!r}"
+                f"group loads encode an empty item in two ways: {load.item_id!r} and {layout.empty_load_id!r}"
             )
 
         self.empty_loads = True

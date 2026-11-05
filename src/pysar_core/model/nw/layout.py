@@ -1,9 +1,7 @@
-"""Preserve game-specific NintendoWare archive layouts during editing.
+"""Retain NintendoWare layout details that version numbers cannot describe.
 
-Loading records differences from the version's usual layout here, and saving
-reuses them while the affected objects remain. Records live in a weak
-mapping so archives created from scratch use defaults and discarded archives
-release their layout metadata.
+Loading associates layout records with model identities. Saving reuses those records while the relevant objects remain.
+Weak references release records when their archives are discarded.
 """
 
 import weakref
@@ -21,31 +19,37 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True)
 class CutGroup:
-    """A truncated group with known file positions and unknown loads."""
+    """Record recoverable locations inside a truncated group.
+
+    Attributes:
+        files: Resource identities with byte offsets and sizes. Offsets start at the group header.
+    """
 
     group: Group
     size: int
-    # Offsets are relative to the group file, and sizes are in bytes.
+
     files: list[tuple[GroupFile, int, int]]
 
 
 @dataclass(slots=True)
 class FileGroups:
-    """Preserve the unused per-file group lists written by different SDK tools.
+    """Preserve SDK-specific file membership tables until actual membership changes.
 
-    Mario Kart 8 lists each group once, New Super Mario Bros. U repeats
-    groups per entry, and Splatoon omits wave-archive users. Keep the loaded
-    list until its group membership changes.
+    Mario Kart 8 lists distinct groups. New Super Mario Bros. U repeats groups per entry. Splatoon omits wave archive
+    memberships. The original list is retained while its groups remain unchanged.
+
+    Attributes:
+        users: Actual memberships at load time. Linked groups are included.
     """
 
     listed: list[Group]
-    # Membership at load time, including linked groups.
+
     users: list[Group]
 
 
 @dataclass(slots=True)
 class Layout:
-    """Overrides of the version defaults, tied to the loaded model objects."""
+    """Keep deviations from version defaults associated with the loaded resource identities."""
 
     cut_groups: list[CutGroup] = field(default_factory=list)
     embedded_locations: dict[GroupFile, bool] = field(default_factory=dict)
@@ -58,13 +62,11 @@ class Layout:
     stream_files_last: bool | None = None
 
 
-_layouts: "weakref.WeakKeyDictionary[SoundArchive, Layout]" = (
-    weakref.WeakKeyDictionary()
-)
+_layouts: "weakref.WeakKeyDictionary[SoundArchive, Layout]" = weakref.WeakKeyDictionary()
 
 
 def layout_of(archive: "SoundArchive") -> Layout:
-    """Return a fresh default layout for an archive without a loaded record."""
+    """Return the loaded record or a fresh default record when none was retained."""
     layout = _layouts.get(archive)
     return Layout() if layout is None else layout
 
@@ -74,6 +76,7 @@ def record_layout(archive: "SoundArchive", layout: Layout) -> None:
 
 
 def listed_groups(layout: Layout, file: StoredFile, users: list[Group], groups: list[Group]) -> list[Group]:
+    """Reuse the original membership list until the actual group users change."""
     loaded = layout.file_groups.get(file)
     if loaded is None or loaded.users != users:
         return users

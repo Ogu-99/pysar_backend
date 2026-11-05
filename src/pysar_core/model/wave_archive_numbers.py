@@ -1,3 +1,9 @@
+"""Resolve and update numeric wave archive references.
+
+renumber() adjusts references after the archive's wave list changes. Nintendo DS banks use local slots instead.
+The lookup functions inspect files without retaining a parse. Unreadable or unsupported files yield no references.
+"""
+
 import weakref
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
@@ -48,7 +54,7 @@ def renumber(archive: "SoundArchive", new_indices: Mapping[int, int]) -> None:
     if not new_indices or not capabilities_of(archive).wave_archive_items:
         return
 
-    # Group copies can share wave ID objects. Apply each mapping once.
+    # Copies may share the same WaveId object. Renumbering it twice could apply the mapping to an already changed ID.
     renumbered: set[int] = set()
     for file in archive.files_and_copies():
         if not new_indices.keys() & wave_archives_named_by(file):
@@ -83,9 +89,7 @@ def slot_files(archive: "SoundArchive", wave_archive: WaveArchive) -> list[Sound
 
     files: dict[int, SoundFile] = {}
     for bank in archive.banks:
-        if bank.file is not None and any(
-            each is wave_archive for each in bank.wave_archives
-        ):
+        if bank.file is not None and any(each is wave_archive for each in bank.wave_archives):
             files.setdefault(id(bank.file), bank.file)
 
     return list(files.values())

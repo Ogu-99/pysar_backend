@@ -1,8 +1,7 @@
-"""Lay out files and their waves in a Wii archive's FILE block.
+"""Build or reuse the FILE block of a Wii archive.
 
-Saving reuses the loaded block when file snapshots and group references
-still match. Otherwise build_layout() writes each group's files followed by
-its waves, sharing wave data within each group.
+Each group stores its files before its wave data. Shared waves occupy one span within a group. reuse_layout() keeps
+the original block only while the loaded references and file snapshots still match.
 """
 
 from dataclasses import dataclass
@@ -14,7 +13,7 @@ from pysar_core.formats.nw4r.file_layout import BLOCK_HEADER_SIZE
 from pysar_core.formats.nw4r.rsar import FILE_ALIGNMENT, FILE_PADDING, GroupInfo
 from pysar_core.model.files import Serialized, SoundFile, WaveArchive
 from pysar_core.model.items import Group, GroupItem, describe
-from pysar_core.model.nw4r.common import Source, hidden_group
+from pysar_core.model.nw4r.layout import Source, hidden_group
 
 if TYPE_CHECKING:
     from pysar_core.model.archive import SoundArchive
@@ -24,7 +23,7 @@ BlockData = bytes | bytearray | memoryview | Parts
 
 
 class Location(NamedTuple):
-    """A byte span relative to its containing block or group."""
+    """A byte offset and length relative to a containing block or group."""
 
     offset: int
     size: int
@@ -39,7 +38,7 @@ class _ItemLayout(NamedTuple):
 
 @dataclass(slots=True)
 class GroupLayout:
-    """FILE-relative group spans with item spans relative to those groups."""
+    """Group spans relative to FILE with individual item spans relative to their group."""
 
     offset: int
     size: int
@@ -49,10 +48,10 @@ class GroupLayout:
 
 
 def wave_archive_of(entry: GroupItem) -> WaveArchive | None:
-    """Return the waves stored beside a group's sound file.
+    """Resolve the wave data belonging to a group storage entry.
 
-    Raise WriteError for direct wave archive entries, which Wii groups
-    cannot store.
+    Raises:
+        WriteError: If the entry directly stores a wave archive instead of a Wii sound file.
     """
     stored = entry.copy_or_file
     if isinstance(stored, WaveArchive):
@@ -62,7 +61,7 @@ def wave_archive_of(entry: GroupItem) -> WaveArchive | None:
 
 
 def build_layout(groups: list[Group], serialized: Serialized) -> tuple[Parts, list[GroupLayout]]:
-    """Lay out group files, storing shared waves once per group."""
+    """Return FILE body parts and offsets. Shared waves are stored once per group."""
     block = _FileBlock()
     layouts = []
     for group in groups:
@@ -73,7 +72,7 @@ def build_layout(groups: list[Group], serialized: Serialized) -> tuple[Parts, li
             offset = block.add(data) - group_offset if data else 0
             files.append(Location(offset, len(data)))
 
-        # Shared wave archives occupy one span per group, as in NSMB Wii.
+        # NSMB Wii shares one wave-data span between files in the same group.
         wave_data_offset = block.position
         written: dict[int, Location] = {}
         items = []
@@ -109,7 +108,7 @@ class _FileBlock:
 
     @property
     def position(self) -> int:
-        # Stored offsets include the header omitted from this buffer.
+        # FILE offsets include the header that this body buffer omits.
         return BLOCK_HEADER_SIZE + self.data.pos
 
     def add(self, data: bytes | memoryview) -> int:
@@ -120,12 +119,13 @@ class _FileBlock:
 
 
 def reuse_layout(
-    archive: "SoundArchive",
-    source: Source,
-    hidden: list[SoundFile],
-    serialized: Serialized,
+    archive: "SoundArchive", source: Source, hidden: list[SoundFile], serialized: Serialized
 ) -> tuple[BlockData, list[GroupLayout]] | None:
-    """Reuse the loaded FILE block and offsets, or return None."""
+    """Return the original FILE body and offsets if all stored identities and data still match.
+
+    Returns:
+        None if the group structure or any file contents require a rebuilt layout.
+    """
     if source.hidden is None or len(archive.groups) != len(source.groups):
         return None
 
@@ -155,14 +155,11 @@ def reuse_layout(
 
 
 def _files_unchanged(source: Source, serialized: Serialized) -> bool:
-    return all(
-        stored.matches_snapshot(snapshot, serialized)
-        for stored, snapshot in source.snapshots.values()
-    )
+    return all(stored.matches_snapshot(snapshot, serialized) for stored, snapshot in source.snapshots.values())
 
 
 def unchanged_since_loading(archive: "SoundArchive", source: Source, serialized: Serialized) -> bool:
-    """Check that item numbers and the loaded FILE layout can be retained."""
+    """Check item numbering and file layout before retaining an opaque trailer."""
     for items, loaded in zip(item_lists(archive), source.item_lists, strict=True):
         if not same_objects(items, loaded):
             return False
@@ -171,20 +168,11 @@ def unchanged_since_loading(archive: "SoundArchive", source: Source, serialized:
 
 
 def item_lists(archive: "SoundArchive") -> list[list[object]]:
-    return [
-        list(archive.sounds),
-        list(archive.banks),
-        list(archive.players),
-        list(archive.groups),
-        list(archive.files),
-    ]
+    return [list(archive.sounds), list(archive.banks), list(archive.players), list(archive.groups), list(archive.files)]
 
 
 def _loaded_layout(group: GroupInfo) -> GroupLayout:
-    items = [
-        _ItemLayout(item.offset, item.size, item.wave_data_offset, item.wave_data_size)
-        for item in group.items
-    ]
+    items = [_ItemLayout(item.offset, item.size, item.wave_data_offset, item.wave_data_size) for item in group.items]
     return GroupLayout(
         offset=group.offset,
         size=group.size,

@@ -1,3 +1,9 @@
+"""Keep Wii bank and wave-sound files paired with their samples.
+
+Early formats describe raw sample data inside the owning file. Later formats reference a separate wave archive.
+Replacement reuses an exclusively owned archive when its storage type remains compatible.
+"""
+
 from typing import TYPE_CHECKING
 
 from pysar_core.binary import Buffer
@@ -10,10 +16,7 @@ from pysar_core.model.files import RawWaveData, SoundFile, WaveArchive
 if TYPE_CHECKING:
     from pysar_core.model.archive import SoundArchive
 
-WAVE_ARCHIVE_FEATURES = {
-    FileKind.BANK: rbnk.WAVE_ARCHIVES,
-    FileKind.WAVE_SOUND: rwsd.WAVE_ARCHIVES,
-}
+WAVE_ARCHIVE_FEATURES = {FileKind.BANK: rbnk.WAVE_ARCHIVES, FileKind.WAVE_SOUND: rwsd.WAVE_ARCHIVES}
 
 
 def _has_own_waves(data: Buffer) -> bool:
@@ -27,6 +30,7 @@ def _has_own_waves(data: Buffer) -> bool:
 
 
 def waves_for(file_data: Buffer, waves: bytes | memoryview) -> WaveArchive:
+    """Choose raw samples or a wave archive from the owning file version."""
     if _has_own_waves(file_data):
         return RawWaveData(waves)
 
@@ -34,6 +38,10 @@ def waves_for(file_data: Buffer, waves: bytes | memoryview) -> WaveArchive:
 
 
 def replace_with_waves(archive: "SoundArchive", file: SoundFile, data: bytes, waves: bytes) -> None:
+    """Replace a file and its sample data in one undoable edit.
+
+    An exclusively used wave archive is reused when its storage type matches. Otherwise the file receives a new one.
+    """
     new_waves = waves_for(data, waves)
     with archive.history.edit("Replace a file and its waves"):
         archive.replace_file_data(file, data)

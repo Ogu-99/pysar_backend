@@ -1,3 +1,9 @@
+"""Interpret IBNK instruments with JAudio2 playback rules.
+
+bank_of() combines an IBNK with its WSYS sample data. JAudio1 supplies its own instrument reader in jaudio1_banks.
+Both readers use the wave containers and region-range functions defined here.
+"""
+
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
@@ -8,15 +14,7 @@ from pysar_core.codec.audio import Audio
 from pysar_core.errors import FormatError, RenderError
 from pysar_core.formats.jaudio import aw, ibnk, ibnk0, wsys
 from pysar_core.sequence.commands import FULL_VOLUME, PAN_CENTER
-from pysar_core.sounds.banks import (
-    ALL_VALUES,
-    Bank,
-    Instrument,
-    KeyRegion,
-    Program,
-    ProgramKind,
-    VelocityRegion,
-)
+from pysar_core.sounds.banks import ALL_VALUES, Bank, Instrument, KeyRegion, Program, ProgramKind, VelocityRegion
 from pysar_core.sounds.oscillators import (
     Effect,
     Oscillator,
@@ -156,9 +154,7 @@ class _Reading:
 
     def instrument(self, instrument: ibnk.Instrument | ibnk0.Instrument) -> Program:
         if isinstance(instrument, ibnk0.Instrument):
-            slots = tuple(
-                self.oscillator_0(each) for each in instrument.oscillators if each
-            )
+            slots = tuple(self.oscillator_0(each) for each in instrument.oscillators if each)
             found = [*instrument.rands, *instrument.senses]
             effects = tuple(_effect(effect) for effect in found if effect is not None)
         else:
@@ -166,9 +162,7 @@ class _Reading:
             effects = tuple(_effect(effect) for effect in instrument.effects)
 
         key_regions = []
-        for keys, region in region_spans(
-            (each.key, each) for each in instrument.key_regions
-        ):
+        for keys, region in region_spans((each.key, each) for each in instrument.key_regions):
             played = self.velocities(region.velocities, slots, effects, instrument)
             if played:
                 key_regions.append(KeyRegion(keys, played))
@@ -201,9 +195,7 @@ class _Reading:
         instrument: ibnk.Instrument | ibnk0.Instrument,
     ) -> tuple[VelocityRegion, ...]:
         played = []
-        for velocities, region in region_spans(
-            (each.velocity, each) for each in regions
-        ):
+        for velocities, region in region_spans((each.velocity, each) for each in regions):
             record = self._record(region.wave_id)
             if record is None:
                 continue
@@ -224,9 +216,7 @@ class _Reading:
                 continue
 
             volume = sound.volume * region.volume
-            shape = Oscillators(
-                (DRUM_OSCILLATOR,), volume, sound.pan, sound.release, effects
-            )
+            shape = Oscillators((DRUM_OSCILLATOR,), volume, sound.pan, sound.release, effects)
             # The wave plays at its own pitch, whatever the key
             made = _instrument(region, key, sound.pitch, shape, sound.stored_pan)
             played.append(VelocityRegion(velocities, made))
@@ -274,9 +264,7 @@ class _Reading:
 
         table = self._tables.get(id(envelope))
         if table is None:
-            table = tuple(
-                (point.mode, point.time, point.value) for point in envelope.points
-            )
+            table = tuple((point.mode, point.time, point.value) for point in envelope.points)
             self._tables[id(envelope)] = table
 
         return table
@@ -289,9 +277,7 @@ class _Reading:
             try:
                 points = bank.envelope(offset)
             except ValueError as error:
-                raise RenderError(
-                    f"Bank {self.bank.bank_id} has an invalid oscillator table: {error}"
-                ) from None
+                raise RenderError(f"Bank {self.bank.bank_id} has an invalid oscillator table: {error}") from None
 
             table = tuple((point.mode, point.time, point.value) for point in points)
             self._tables[offset] = table
@@ -319,15 +305,7 @@ class _Drum:
 def _drum_1(sound: ibnk.PercussionKey) -> _Drum:
     pan = sound.pan / DRUM_PAN_RANGE
     effects = tuple(sound.effects)
-    return _Drum(
-        sound.volume,
-        sound.pitch,
-        pan,
-        sound.pan,
-        sound.release,
-        effects,
-        sound.velocities,
-    )
+    return _Drum(sound.volume, sound.pitch, pan, sound.pan, sound.release, effects, sound.velocities)
 
 
 def _drum_0(drum_set: ibnk0.DrumSet, sound: ibnk0.PercussionKey, key: int) -> _Drum:
@@ -338,17 +316,11 @@ def _drum_0(drum_set: ibnk0.DrumSet, sound: ibnk0.PercussionKey, key: int) -> _D
         release = drum_set.releases[key]
 
     effects = tuple(rand for rand in sound.rands if rand is not None)
-    return _Drum(
-        sound.volume, sound.pitch, pan, stored_pan, release, effects, sound.velocities
-    )
+    return _Drum(sound.volume, sound.pitch, pan, stored_pan, release, effects, sound.velocities)
 
 
 def _instrument(
-    region: ibnk.VelocityRegion,
-    original_key: int,
-    pitch: float,
-    shape: Oscillators,
-    pan: int = PAN_CENTER,
+    region: ibnk.VelocityRegion, original_key: int, pitch: float, shape: Oscillators, pan: int = PAN_CENTER
 ) -> Instrument:
     first = shape.slots[0] if shape.slots else None
     attack = hold = decay = sustain = release = FULL_VOLUME
@@ -376,13 +348,7 @@ def _effect(effect: ibnk.Effect | ibnk0.Rand | ibnk0.Sense) -> Effect:
     if isinstance(effect, ibnk.Rand | ibnk0.Rand):
         return RandomEffect(effect.target, effect.base, effect.range)
 
-    return SenseEffect(
-        effect.target,
-        effect.sense_type,
-        effect.max_point,
-        effect.start_level,
-        effect.end_level,
-    )
+    return SenseEffect(effect.target, effect.sense_type, effect.max_point, effect.start_level, effect.end_level)
 
 
 def region_spans(regions: Iterable[tuple[int, Region]]) -> list[tuple[range, Region]]:

@@ -1,3 +1,9 @@
+"""Assign Nitro table numbers while retaining unused slots.
+
+Tables groups current model items by INFO table and resolves references by identity. SSAR entries follow archive sound
+order. Their original gaps remain attached to surviving entries.
+"""
+
 import math
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
@@ -11,7 +17,7 @@ if TYPE_CHECKING:
 
 
 class Tables:
-    """INFO tables with unused slots and numbers assigned by item identity."""
+    """Current INFO tables with original gaps and identity-based reference numbers."""
 
     def __init__(self, archive: "SoundArchive", layout: Layout | None = None) -> None:
         self.archive = archive
@@ -23,16 +29,10 @@ class Tables:
 
         sounds = archive.sounds
         self._positions = {id(sound): index for index, sound in enumerate(sounds)}
-        sequences = [
-            each
-            for each in sounds
-            if isinstance(each, SequenceSound) and id(each) not in self.sets
-        ]
+        sequences = [each for each in sounds if isinstance(each, SequenceSound) and id(each) not in self.sets]
         streams = [each for each in sounds if isinstance(each, StreamSound)]
         players = [each for each in archive.players if each.stream_channels is None]
-        stream_players = [
-            each for each in archive.players if each.stream_channels is not None
-        ]
+        stream_players = [each for each in archive.players if each.stream_channels is not None]
         self.tables: dict[str, list[object | None]] = {
             "sequences": self.table("sequences", sequences),
             "sequence_archives": self.table("sequence_archives", archive.sound_sets),
@@ -44,10 +44,7 @@ class Tables:
             "streams": self.table("streams", streams),
         }
         self.numbers: dict[int, int] = {
-            id(item): number
-            for table in self.tables.values()
-            for number, item in enumerate(table)
-            if item is not None
+            id(item): number for table in self.tables.values() for number, item in enumerate(table) if item is not None
         }
 
     def table(self, name: str, items: Sequence[object]) -> list[object | None]:
@@ -60,7 +57,7 @@ class Tables:
         return self.sets.get(id(sound))
 
     def number(self, item: object, user: object | None = None) -> int:
-        """Resolve a number or raise WriteError naming the referring user."""
+        """Resolve a table number or raise WriteError identifying the referring item."""
         number = self.numbers.get(id(item))
         if number is None:
             raise WriteError(
@@ -75,16 +72,15 @@ class Tables:
 
 
 def archived_sounds(sound_set: SoundSet, layout: Layout, positions: Mapping[int, int]) -> list[SequenceSound | None]:
-    """Order a set by archive sound positions, retaining unused slots."""
-    sounds = sorted(
-        sound_set.sounds, key=lambda each: positions.get(id(each), math.inf)
-    )
+    """Order sequence-archive entries by archive position and restore unused slots."""
+    sounds = sorted(sound_set.sounds, key=lambda each: positions.get(id(each), math.inf))
     gaps = layout.archive_gaps.get(sound_set)
     table = gaps.table(sounds) if gaps is not None else list(sounds)
     return [each if isinstance(each, SequenceSound) else None for each in table]
 
 
 def archive_index(archive: "SoundArchive", sound: Sound) -> int | None:
+    """Find a sound's SSAR entry number including preceding unused slots."""
     for sound_set in archive.sound_sets:
         if any(each is sound for each in sound_set.sounds):
             positions = {id(each): index for index, each in enumerate(archive.sounds)}
@@ -95,7 +91,7 @@ def archive_index(archive: "SoundArchive", sound: Sound) -> int | None:
 
 
 def archive_indexes(archive: "SoundArchive") -> dict[int, int]:
-    """Use the first set when an invalid model puts a sound in several."""
+    """Map sound identities to SSAR entry numbers. The first set wins in an invalid overlapping model."""
     positions = {id(each): index for index, each in enumerate(archive.sounds)}
     layout = layout_of(archive)
     indexes: dict[int, int] = {}

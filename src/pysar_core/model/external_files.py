@@ -1,9 +1,7 @@
 """Locate and write files named by paths stored in sound archives.
 
-ExternalFiles searches explicit choices before its ordered folders. Lookup
-accepts console path separators and ignores case when necessary. Writes
-preserve existing spelling and must stay inside the destination folder,
-while reads may follow parent paths used by extracted games.
+ExternalFiles searches chosen files before its ordered folders. Lookups accept console separators and ignore case.
+Writes preserve existing path spelling and stay inside the destination folder. Reads may follow parent paths from games.
 """
 
 import re
@@ -17,10 +15,10 @@ _DRIVE_LETTER = re.compile(r"[A-Za-z]:")
 
 
 class ExternalFiles:
-    """Where the external files of an archive are found on disk.
+    """Search chosen files before the archive's fallback folders.
 
-    The folders are searched in order, usually the archive's own folder first.
-    Files picked by hand for a stored path come before them all.
+    Args:
+        folders: Search order for paths without a usable entry in picked.
     """
 
     def __init__(self, *folders: StrPath) -> None:
@@ -28,7 +26,7 @@ class ExternalFiles:
         self.picked: dict[str, Path] = {}
 
     def find(self, stored_path: str) -> Path | None:
-        """Return the file a stored path refers to, or None if it's missing."""
+        """Return None when no chosen file or search folder contains the stored path."""
         picked = self.picked.get(stored_path)
         if picked is not None and picked.is_file():
             return picked
@@ -49,15 +47,11 @@ def external_files(where: ExternalFiles | StrPath | None) -> ExternalFiles | Non
 
 
 def path_parts(stored_path: str) -> list[str]:
-    """Return the folders and the name of a path relative to the archive.
+    """Interpret a game path relative to the extracted archive folder.
 
-    Absolute paths and ones with a drive letter count from the archive's
-    folder too, since the game's root folder is never the root of the file
-    system it was extracted to.
+    Console drive letters and leading separators do not refer to the host filesystem root. Parent components remain.
     """
-    parts = [
-        part for part in _PATH_SEPARATORS.split(stored_path) if part not in ("", ".")
-    ]
+    parts = [part for part in _PATH_SEPARATORS.split(stored_path) if part not in ("", ".")]
     if parts and _DRIVE_LETTER.fullmatch(parts[0]):
         parts = parts[1:]
 
@@ -65,7 +59,7 @@ def path_parts(stored_path: str) -> list[str]:
 
 
 def find_external_file(base_directory: Path, stored_path: str) -> Path | None:
-    """Find a file relative to the archive, ignoring case when necessary."""
+    """Try exact spelling before a case-insensitive search. Return None when the file is absent."""
     parts = path_parts(stored_path)
     if not parts:
         return None
@@ -79,15 +73,18 @@ def find_external_file(base_directory: Path, stored_path: str) -> Path | None:
 
 
 def find_external_directory(base_directory: Path, stored_path: str) -> Path | None:
-    """Use existing directory spelling, ignoring case when needed."""
+    """Resolve a directory without changing its spelling. Missing directories return None."""
     parts = path_parts(stored_path)
     return _search(base_directory.absolute(), parts, directory=True)
 
 
 def write_external_file(base_directory: Path, stored_path: str, data: bytes) -> Path:
-    """Preserve existing path casing and leave identical files untouched.
+    """Write inside the destination folder without replacing identical files.
 
-    Raise EditError if the destination resolves outside the archive folder.
+    Existing path casing is preserved. A successful write may create parent directories.
+
+    Raises:
+        EditError: If the stored path is empty or resolves outside base_directory.
     """
     parts = writable_parts(stored_path)
     path = find_external_file(base_directory, stored_path)
@@ -95,13 +92,9 @@ def write_external_file(base_directory: Path, stored_path: str, data: bytes) -> 
         path = _new_file_path(base_directory.absolute(), parts)
 
     if not path.resolve().is_relative_to(base_directory.resolve()):
-        raise EditError(f"External file {stored_path!r} leaves the archive folder.")
+        raise EditError(f"external path {stored_path!r} resolves outside archive folder {str(base_directory)!r}")
 
-    if (
-        path.is_file()
-        and path.stat().st_size == len(data)
-        and path.read_bytes() == data
-    ):
+    if path.is_file() and path.stat().st_size == len(data) and path.read_bytes() == data:
         return path
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -110,12 +103,12 @@ def write_external_file(base_directory: Path, stored_path: str, data: bytes) -> 
 
 
 def writable_parts(stored_path: str) -> list[str]:
-    """Reject empty paths and parent traversal before writing."""
+    """Split a stored output path. Raise EditError for empty paths or parent traversal."""
     parts = path_parts(stored_path)
     if not parts:
-        raise EditError(f"External file path {stored_path!r} has no filename.")
+        raise EditError(f"external path {stored_path!r} has no filename")
     if ".." in parts:
-        raise EditError(f"External file {stored_path!r} leaves the archive folder.")
+        raise EditError(f"external path {stored_path!r} contains a parent traversal")
 
     return parts
 

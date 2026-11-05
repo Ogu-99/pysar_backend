@@ -1,13 +1,11 @@
-"""Record archive edits as reversible transactions.
+"""Record model changes for undo and redo.
 
-History.edit() groups attribute and list changes into one undoable action.
-Failed blocks roll back including nested blocks whose exceptions the caller
-handles. Guards inspect each step and can reject the completed outer edit.
-Undo and redo restore previously accepted states without consulting the guard.
+History.edit() groups attribute and list changes into one action. Failed blocks roll back their changes.
+Nested blocks roll back even when the enclosing block catches the error. Guards can reject steps or the completed edit.
+Undo and redo restore accepted states without checking the guard again.
 
-State tokens and revision numbers identify committed states for caches. They
-stay unchanged during an edit, so caches must bypass them while editing is
-true. Only changes made through History are recorded.
+Pending edits keep the committed token and revision. Caches must bypass them while editing is true.
+Only changes made through History are recorded.
 """
 
 from collections.abc import Iterator
@@ -21,8 +19,6 @@ DEFAULT_LIMIT = 1000
 
 
 class Step(Protocol):
-    """A single recorded change."""
-
     def undo(self) -> None: ...
 
     def redo(self) -> None: ...
@@ -83,25 +79,23 @@ class ReplaceItem:
 
 
 class Guard(Protocol):
-    """Validate steps before mutation and accept or reject the outer edit."""
+    """Reject unsafe changes before mutation or before an outer edit commits."""
 
     def check(self, step: Step) -> None:
-        """Inspect a step before mutation, raising to reject it."""
+        """Raise to reject a step before it changes the model."""
         ...
 
     def finish(self) -> None:
-        """Validate the completed outer edit, raising to roll it back."""
+        """Raise to roll back the completed outer edit."""
         ...
 
     def abort(self) -> None:
-        """Discard validation state after an outer edit is rolled back."""
+        """Clear validation state after rollback."""
         ...
 
 
 @dataclass(slots=True)
 class Edit:
-    """One undoable action, as the user sees it."""
-
     description: str
     steps: list[Step] = field(default_factory=list)
     revision: int = 0
@@ -117,15 +111,17 @@ class Edit:
 
 
 class History:
-    """Keep reversible edits and track changes since mark_saved().
+    """Keep undo history and track unsaved changes.
 
-    The limit counts edits, not bytes. Recorded steps retain the values they
-    replaced until discarded. None keeps every edit and zero disables undo.
+    Recorded steps retain replaced values until those steps are discarded.
+
+    Args:
+        limit: Maximum number of edits to retain. None keeps all edits. Zero disables undo.
     """
 
     def __init__(self, limit: int | None = DEFAULT_LIMIT) -> None:
         if limit is not None and limit < 0:
-            raise ValueError("The history limit must be nonnegative or None.")
+            raise ValueError(f"history limit must be nonnegative or None, got {limit!r}")
 
         self.limit = limit
         self._undo: list[Edit] = []
@@ -140,13 +136,13 @@ class History:
 
     @property
     def guard(self) -> Guard | None:
-        """The validator for edits, or None to accept all changes."""
+        """Return the edit validator. None accepts every change."""
         return self._guard
 
     @guard.setter
     def guard(self, guard: Guard | None) -> None:
         if self._open is not None:
-            raise RuntimeError("Cannot change the guard during an active edit.")
+            raise RuntimeError("cannot change the guard during an active edit")
 
         self._guard = guard
 
@@ -160,55 +156,51 @@ class History:
 
     @property
     def undo_description(self) -> str | None:
-        """The description of the edit undo() would undo."""
         return self._undo[-1].description if self._undo else None
 
     @property
     def redo_description(self) -> str | None:
-        """The description of the edit redo() would redo."""
         return self._redo[-1].description if self._redo else None
 
     @property
     def is_modified(self) -> bool:
-        """Whether the edits differ from those when mark_saved() was called."""
+        """Include pending changes when checking for unsaved edits."""
         pending = self._open is not None and bool(self._open.steps)
         return pending or self.state is not self._saved
 
     def mark_saved(self) -> None:
-        """Take note that the archive was saved with the edits as they are."""
+        """Use the current committed state as the saved state."""
         if self.editing:
-            raise RuntimeError("Cannot mark history as saved during an active edit.")
+            raise RuntimeError("cannot mark history as saved during an active edit")
 
         self._saved = self.state
 
     @property
     def state(self) -> object:
-        """The committed state's identity token, restored by undo and redo.
+        """Return the committed state's token. Undo and redo restore earlier tokens.
 
-        Pending changes within an edit do not change the token.
+        Pending edits do not change this token.
         """
         last = self._last()
         return self._base if last is None else last.state
 
     @property
     def revision(self) -> int:
-        """A committed state's number, restored by undo and redo.
+        """Return the committed state's number. Undo and redo restore earlier numbers.
 
-        New edits receive distinct numbers. Pending changes within an edit
-        do not change the revision.
+        Each new edit gets a distinct number. Pending edits keep the previous revision.
         """
         last = self._last()
         return self._base_revision if last is None else last.revision
 
     @property
     def editing(self) -> bool:
-        """Whether an edit is in progress."""
         return self._open is not None
 
     def clear(self) -> None:
-        """Discard undo and redo without changing the unsaved status."""
+        """Discard recorded edits and retain the current unsaved status."""
         if self.editing:
-            raise RuntimeError("Cannot clear history during an active edit.")
+            raise RuntimeError("cannot clear history during an active edit")
 
         modified = self.is_modified
         self._undo.clear()
@@ -227,11 +219,10 @@ class History:
 
     @contextmanager
     def edit(self, description: str) -> Iterator[None]:
-        """Group everything recorded inside the block into one undoable edit.
+        """Record the block as one undoable edit.
 
-        Nested edits become part of the outermost one. If the block raises,
-        its steps are reverted, also when it's nested and the outer block goes
-        on.
+        Nested edits join the outermost edit. An exception rolls back the failing block's changes.
+        An enclosing block can catch that exception and continue editing.
         """
         if self._open is not None:
             yield from self._nested_edit(self._open)
@@ -298,12 +289,9 @@ class History:
             del self._undo[:discarded]
 
     def undo(self) -> str | None:
-        """Undo the last edit and return its description.
-
-        Returns None if there is nothing to undo.
-        """
+        """Undo the latest edit. Return its description or None if history is empty."""
         if self._open is not None:
-            raise RuntimeError("Cannot undo during an active edit.")
+            raise RuntimeError("cannot undo during an active edit")
 
         if not self._undo:
             return None
@@ -314,12 +302,9 @@ class History:
         return edit.description
 
     def redo(self) -> str | None:
-        """Redo the last undone edit and return its description.
-
-        Returns None if there is nothing to redo.
-        """
+        """Restore the last undone edit. Return its description or None if there is no redo."""
         if self._open is not None:
-            raise RuntimeError("Cannot redo during an active edit.")
+            raise RuntimeError("cannot redo during an active edit")
 
         if not self._redo:
             return None
@@ -330,12 +315,11 @@ class History:
         return edit.description
 
     def set(self, target: object, name: str, value: Any) -> None:
-        """Set an attribute that exists already.
+        """Change an existing attribute and record its previous value.
 
-        Setting the value an attribute has already records nothing, so it
-        doesn't cost the redo history.
+        Assigning an unchanged value records no edit and preserves redo history.
         """
-        # Reading first makes a typo raise instead of creating an attribute
+        # Read before writing to reject misspelled attribute names.
         old = getattr(target, name)
         if unchanged(old, value):
             return
@@ -344,21 +328,16 @@ class History:
         self._take(SetAttribute(target, name, old, value), description)
 
     def insert(self, items: list[Any], index: int, item: Any) -> None:
-        """Insert an item before index.
-
-        Unlike list.insert(), the index has to be between 0 and len(items).
-        """
+        """Insert before index. Accept positions from 0 through len(items)."""
         if not 0 <= index <= len(items):
-            raise IndexError(f"Cannot insert at index {index} of a list with {len(items)} items.")
+            raise IndexError(f"insertion index {index!r} is outside 0 through {len(items)}")
 
         self._take(InsertItem(items, index, item), "Add item")
 
     def append(self, items: list[Any], item: Any) -> None:
-        """Add an item to the end of a list."""
         self.insert(items, len(items), item)
 
     def replace(self, items: list[Any], index: int, item: Any) -> None:
-        """Replace the item at an index."""
         index = _positive_index(items, index)
         old = items[index]
         if old is item:
@@ -367,32 +346,26 @@ class History:
         self._take(ReplaceItem(items, index, old, item), "Replace item")
 
     def delete(self, items: list[Any], index: int) -> None:
-        """Remove the item at an index.
-
-        This is for lists whose items can't be told apart by identity, like
-        bytes. Otherwise, use remove().
-        """
+        """Remove by index. Use remove() when the item's identity matters."""
         index = _positive_index(items, index)
         self._take(RemoveItem(items, index, items[index]), "Remove item")
 
     def remove(self, items: list[Any], item: Any) -> int:
-        """Remove an item, compared by identity, and return its index."""
+        """Remove by identity and return the original index."""
         index = next((i for i, existing in enumerate(items) if existing is item), None)
         if index is None:
-            raise ValueError("Cannot remove an item that is not in the list.")
+            raise ValueError(f"item {item!r} is not in the list")
 
         self._take(RemoveItem(items, index, item), "Remove item")
         return index
 
 
-# Values of these types are interchangeable when they're equal. Everything
-# else, like items and parsed file contents, is compared by identity: two equal
-# sounds are still two sounds.
+# Model objects must retain their identities even when their fields match. These scalar values can be exchanged.
 _VALUE_TYPES = (str, int, float, bool, bytes, type(None))
 
 
 def unchanged(old: object, new: object) -> bool:
-    """Return whether setting new in place of old changes nothing."""
+    """Compare scalar values recursively. Compare model objects by identity."""
     if old is new:
         return True
 
@@ -412,5 +385,5 @@ def unchanged(old: object, new: object) -> bool:
 
 
 def _positive_index(items: list[Any], index: int) -> int:
-    # Undo needs the original position even if later steps change the length.
+    # Resolve negative indexes before later edits can change the list length.
     return range(len(items))[index]

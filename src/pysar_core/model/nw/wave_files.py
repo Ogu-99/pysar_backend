@@ -1,3 +1,9 @@
+"""Replace NintendoWare banks with their companion wave archives.
+
+Replacement reuses a wave archive only when no other resource depends on it. New wave archives join the bank's groups
+and all wave IDs are changed to name the chosen destination.
+"""
+
 from typing import TYPE_CHECKING
 
 from pysar_core.formats.nw.common import ItemType, make_item_id
@@ -12,6 +18,7 @@ if TYPE_CHECKING:
 
 
 def replace_with_waves(archive: "SoundArchive", file: SoundFile, data: bytes, waves: bytes) -> None:
+    """Replace a file and its wave data together as one undoable history edit."""
     named = wave_archives_named_by(file)
     old_waves = _own_wave_archive(archive, file)
     with archive.history.edit("Replace a file and its waves"):

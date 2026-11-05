@@ -2,7 +2,7 @@
 #define PYSAR_CORE_JAUDIO1_VOICE_H
 
 #include "jaudio/jaudio1_oscillator.h"
-#include "jaudio/jaudio_voice.h"
+#include "jaudio/jaudio_shared.h"
 
 #include <stdint.h>
 

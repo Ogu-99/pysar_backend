@@ -1,24 +1,22 @@
+"""Write JAudio1 banks by converting JAudio2 instrument records.
+
+write_bank() first builds the shared sample data through jaudio2_writing. to_version_0() converts the intermediate bank
+to JAudio1's instrument slots and records any settings that cannot be retained.
+"""
+
 from dataclasses import dataclass, field, replace
 from typing import TypeVar
 
 from pysar_core.errors import WriteError
 from pysar_core.formats.jaudio import ibnk, ibnk0
 from pysar_core.formats.support import Target
-from pysar_core.sounds import jaudio_writing
+from pysar_core.sounds import jaudio2_writing
 from pysar_core.sounds.banks import Bank, BankFiles, ProgramKind
 from pysar_core.sounds.waves import DSP_ADPCM
 
 
-def write_bank(
-    bank: Bank,
-    target: Target,
-    *,
-    sample_format: int = DSP_ADPCM,
-    closely: bool = False,
-) -> BankFiles:
-    files = jaudio_writing.write_bank(
-        _by_number(bank), sample_format=sample_format, closely=closely
-    )
+def write_bank(bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, closely: bool = False) -> BankFiles:
+    files = jaudio2_writing.write_bank(_by_number(bank), sample_format=sample_format, closely=closely)
     converted = to_version_0(ibnk.read(files.bank))
     warnings = [*files.warnings, *converted.warnings]
     return BankFiles(ibnk0.write(converted.bank), files.waves, warnings)
@@ -63,9 +61,7 @@ class _Converting:
                 if number in ibnk0.DRUM_SET_PROGRAMS:
                     programs[number] = self.drum_set(program)
                 else:
-                    self.warn(
-                        f"Drum set {number} is left out: JAudio1's are 0xE4 to 0xEF."
-                    )
+                    self.warn(f"Drum set {number} is left out: JAudio1's are 0xE4 to 0xEF.")
             elif number in ibnk0.INSTRUMENT_PROGRAMS:
                 programs[number] = self.instrument(program)
             else:
@@ -80,13 +76,9 @@ class _Converting:
     def instrument(self, old: ibnk.Instrument) -> ibnk0.Instrument:
         oscillators = [self.oscillator(each) for each in old.oscillators]
         rands = [self.rand(each) for each in old.effects if isinstance(each, ibnk.Rand)]
-        senses = [
-            self.sense(each) for each in old.effects if isinstance(each, ibnk.Sense)
-        ]
+        senses = [self.sense(each) for each in old.effects if isinstance(each, ibnk.Sense)]
         if max(len(oscillators), len(rands), len(senses)) > ibnk0.SLOTS:
-            self.warn(
-                "Instruments of JAudio1 have two oscillators and effects of each kind."
-            )
+            self.warn("Instruments of JAudio1 have two oscillators and effects of each kind.")
 
         return ibnk0.Instrument(
             volume=old.volume,
@@ -94,10 +86,7 @@ class _Converting:
             oscillators=_slots(oscillators),
             rands=_slots(rands),
             senses=_slots(senses),
-            key_regions=[
-                ibnk0.KeyRegion(each.key, list(each.velocities))
-                for each in old.key_regions
-            ],
+            key_regions=[ibnk0.KeyRegion(each.key, list(each.velocities)) for each in old.key_regions],
         )
 
     def drum_set(self, old: ibnk.DrumSet) -> ibnk0.DrumSet:
@@ -108,17 +97,12 @@ class _Converting:
             if key is None:
                 continue
 
-            rands = [
-                self.rand(each) for each in key.effects if isinstance(each, ibnk.Rand)
-            ]
+            rands = [self.rand(each) for each in key.effects if isinstance(each, ibnk.Rand)]
             if len(rands) != len(key.effects) or len(rands) > ibnk0.SLOTS:
                 self.warn("Drum keys of JAudio1 have two random effects and no others.")
 
             keys[number] = ibnk0.PercussionKey(
-                volume=key.volume,
-                pitch=key.pitch,
-                rands=_slots(rands),
-                velocities=list(key.velocities),
+                volume=key.volume, pitch=key.pitch, rands=_slots(rands), velocities=list(key.velocities)
             )
             pan_list[number], release_list[number] = key.pan, key.release
 
@@ -147,8 +131,7 @@ class _Converting:
                 points = self.old.envelope(offset)
             except ValueError as error:
                 raise WriteError(
-                    f"Cannot convert bank {self.old.bank_id}'s envelope "
-                    f"at 0x{offset:X}: {error}"
+                    f"Cannot convert bank {self.old.bank_id}'s envelope at 0x{offset:X}: {error}"
                 ) from None
 
             found = ibnk0.Envelope(list(points))

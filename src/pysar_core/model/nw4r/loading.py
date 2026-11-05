@@ -1,8 +1,7 @@
-"""Load Wii RSAR tables into editable archive objects.
+"""Resolve RSAR tables into editable Wii archive items.
 
-load() resolves numeric references and shared wave data, then records the
-original layout for saving. It also translates old stream channel masks and
-beta sequence track allocation into the model's settings.
+load() restores shared files and group overrides before retaining their original layout. Beta sequence allocation
+and older stream channel masks are translated into the common model settings.
 """
 
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -42,19 +41,8 @@ from pysar_core.model.items import (
     WaveSound,
 )
 from pysar_core.model.loaders import loaded_target, lookup
-from pysar_core.model.nw4r.common import (
-    ChannelMasks,
-    LoadedGroup,
-    Source,
-    hidden_group,
-    sources,
-)
-from pysar_core.model.nw4r.file_block import (
-    Location,
-    item_lists,
-    same_objects,
-    wave_archive_of,
-)
+from pysar_core.model.nw4r.file_block import Location, item_lists, same_objects, wave_archive_of
+from pysar_core.model.nw4r.layout import ChannelMasks, LoadedGroup, Source, hidden_group, sources
 from pysar_core.model.nw4r.sequences import starts_on_alloctrack, tracks_from_sequence
 from pysar_core.model.nw4r.trailer import provenance_of
 from pysar_core.model.nw4r.versions import file_versions
@@ -69,6 +57,10 @@ StoredT = TypeVar("StoredT", bound=StoredFile)
 
 
 def load(archive: "SoundArchive", data: Buffer) -> None:
+    """Populate a new archive from RSAR bytes.
+
+    Contiguous typed buffers are borrowed as byte views. Their contents must remain unchanged while the archive is open.
+    """
     data = view_of(data).cast("B")
     loaded = rsar.read(data)
     header = FileHeader.read(BinaryReader(data), rsar.MAGIC, rsar.VERSIONS)
@@ -78,28 +70,23 @@ def load(archive: "SoundArchive", data: Buffer) -> None:
 
     archive.players = [_load_player(loaded, player) for player in loaded.players]
     loader = _Loader(loaded, view_of(loaded.file_data))
-    archive.files = [
-        loader.load_file(file_id, info) for file_id, info in enumerate(loaded.files)
-    ]
+    archive.files = [loader.load_file(file_id, info) for file_id, info in enumerate(loaded.files)]
     archive.banks = [
-        Bank(loaded.name(bank.string_id), lookup(archive.files, bank.file_id, "file"))
-        for bank in loaded.banks
+        Bank(loaded.name(bank.string_id), lookup(archive.files, bank.file_id, "file")) for bank in loaded.banks
     ]
 
     channel_masks: ChannelMasks = {}
-    archive.sounds = [
-        _load_sound(loaded, info, archive, channel_masks) for info in loaded.sounds
-    ]
+    archive.sounds = [_load_sound(loaded, info, archive, channel_masks) for info in loaded.sounds]
     if starts_on_alloctrack(loaded.version):
         _take_tracks_from_sequences(archive)
 
     loaded_groups = _load_groups(loaded, loader, archive)
     archive.groups = [loaded_group.group for loaded_group in loaded_groups]
 
-    # Group copies can introduce wave archives absent from the primary files.
+    # Embedded overrides can introduce waves that no primary file references.
     archive.wave_archives = list(loader.wave_archives.values())
 
-    # Beta players derive allocation themselves. Keep model defaults for them.
+    # Beta readers allocate pools independently of the archive.
     if rsar.PLAYER_LIMITS.available_in(loaded.version):
         archive.limits = _load_limits(loaded.player_info)
 
@@ -122,26 +109,21 @@ class _Loader:
         self.file_data = file_data
         self.wave_archives: dict[Location, WaveArchive] = {}
         self.snapshots: dict[int, tuple[StoredFile, object]] = {}
-        # Identical spans need no byte comparison when resolving group copies.
+        # Shared spans avoid comparing large file payloads when resolving overrides.
         self.locations: dict[int, Location] = {}
         self.same_wave_archive = self._link_wave_locations()
 
     def load_file(self, file_id: int, info: FileInfo) -> SoundFile:
         if info.ext_file_path is not None:
-            return SoundFile(
-                external_path=info.ext_file_path, external_size=info.file_size
-            )
+            return SoundFile(external_path=info.ext_file_path, external_size=info.file_size)
 
         if not info.file_pos_table:
             if info.file_size:
-                raise UnsupportedError(
-                    f"file {file_id} declares {info.file_size} bytes "
-                    "but has no group position"
-                )
+                raise UnsupportedError(f"file {file_id} declares {info.file_size} bytes but has no group position")
 
             return self._remember(SoundFile(self.file_data[0:0]))
 
-        # The first position supplies the data used outside a specific group.
+        # The first stored position defines the file outside a specific group.
         group, item = self._first_position(file_id, info.file_pos_table)
         data = self._data(group, item)
         file = SoundFile(data, wave_archive=self._wave_archive(group, item))
@@ -167,16 +149,14 @@ class _Loader:
         item = lookup(group.items, position.index, "group item")
         if item.file_id != file_id:
             raise FormatError(
-                f"file {file_id} points to group {position.group_id} "
-                f"item {position.index}, "
-                f"which belongs to file {item.file_id}"
+                f"file {file_id!r} points to group {position.group_id!r} item {position.index!r} "
+                f"belonging to file {item.file_id!r}"
             )
 
         return group, item
 
     def _link_wave_locations(self) -> dict[Location, Location]:
-        # Merge repeated storage of one file's waves so edits reach every copy.
-        # Equal wave data belonging to unrelated files stays independent.
+        # Equal wave copies of one file must share edits. Unrelated files remain independent.
         places: dict[int, list[tuple[GroupInfo, GroupItemInfo]]] = {}
         for group in self.loaded.groups:
             for item in group.items:
@@ -195,9 +175,7 @@ class _Loader:
             if info.ext_file_path is not None or not info.file_pos_table:
                 continue
 
-            own = self._wave_location(
-                *self._first_position(file_id, info.file_pos_table)
-            )
+            own = self._wave_location(*self._first_position(file_id, info.file_pos_table))
             if own is None:
                 continue
 
@@ -206,12 +184,12 @@ class _Loader:
                 if location is None or first(location) == first(own):
                     continue
 
-                # Many files share large wave archives. Compare each span pair
-                # once, using bytes for the faster memcmp-based comparison.
+                # Cache span comparisons because multiple files can share large wave archives.
                 key = (own, location)
                 if key not in compared:
                     same = own.size == location.size
                     if same:
+                        # Byte equality uses memcmp instead of element-wise memoryview comparison.
                         same = bytes(self._slice(own)) == bytes(self._slice(location))
 
                     compared[key] = same
@@ -225,7 +203,7 @@ class _Loader:
         if not item.size:
             return self.file_data[0:0]
 
-        # Stored offsets include the FILE header, which file_data omits.
+        # Table offsets include the FILE header omitted by file_data.
         offset = group.offset + item.offset - BLOCK_HEADER_SIZE
         return self._slice(Location(offset, item.size))
 
@@ -254,8 +232,7 @@ class _Loader:
         offset, size = location
         if offset < 0 or offset + size > len(self.file_data):
             raise FormatError(
-                f"group data span ({offset}, {size}) is outside the FILE body "
-                f"of {len(self.file_data)} bytes"
+                f"group data span ({offset}, {size}) is outside the FILE body of {len(self.file_data)} bytes"
             )
 
         return self.file_data[offset : offset + size]
@@ -267,9 +244,7 @@ class _Loader:
 
 def _load_player(loaded: Rsar, player: PlayerInfo) -> Player:
     return Player(
-        loaded.name(player.string_id),
-        playable_sound_count=player.playable_sound_count,
-        heap_size=player.heap_size,
+        loaded.name(player.string_id), playable_sound_count=player.playable_sound_count, heap_size=player.heap_size
     )
 
 
@@ -292,12 +267,8 @@ def _load_groups(loaded: Rsar, loader: _Loader, archive: "SoundArchive") -> list
     loaded_groups = []
     for info in _named_groups(loaded):
         group = Group(loaded.name(info.string_id))
-        group.items = [
-            loader.load_group_item(info, item, archive.files) for item in info.items
-        ]
-        stored = [
-            (entry.file, entry.copy, wave_archive_of(entry)) for entry in group.items
-        ]
+        group.items = [loader.load_group_item(info, item, archive.files) for item in info.items]
+        stored = [(entry.file, entry.copy, wave_archive_of(entry)) for entry in group.items]
         loaded_groups.append(LoadedGroup(group, stored))
 
     return loaded_groups
@@ -334,12 +305,7 @@ def _read_trailer(archive: "SoundArchive", after_end: bytes) -> None:
         archive.trailer = after_end
 
 
-def _load_sound(
-    loaded: Rsar,
-    info: SoundCommonInfo,
-    archive: "SoundArchive",
-    channel_masks: ChannelMasks,
-) -> Sound:
+def _load_sound(loaded: Rsar, info: SoundCommonInfo, archive: "SoundArchive", channel_masks: ChannelMasks) -> Sound:
     common: dict[str, Any] = {
         "name": loaded.name(info.string_id),
         "file": lookup(archive.files, info.file_id, "file"),
@@ -390,10 +356,7 @@ def _load_3d(param: Sound3DParam | None) -> Sound3D | None:
 
 
 def _load_stream_sound(
-    details: StrmSoundInfo,
-    common: dict[str, Any],
-    version: Version,
-    channel_masks: ChannelMasks,
+    details: StrmSoundInfo, common: dict[str, Any], version: Version, channel_masks: ChannelMasks
 ) -> StreamSound:
     channel_count = details.alloc_channel_count
     mask = None

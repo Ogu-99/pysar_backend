@@ -1,3 +1,9 @@
+"""Resolve JAudio banks and samples through their wave system files.
+
+bank_systems() finds the systems used by a bank. stored_waves() slices AW sample bytes using WSYS metadata.
+JAudio1 bank regions can select several systems by ID. JAudio2 banks use the system assigned by their BAA command.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -14,7 +20,7 @@ from pysar_core.model.files import Serialized, SoundFile, WaveArchive
 from pysar_core.model.items import Bank, describe
 from pysar_core.platform import Family
 from pysar_core.sounds.jaudio1_banks import SystemGroup, WaveSystemsData
-from pysar_core.sounds.jaudio_banks import WaveSystemData, WaveSystemWaves
+from pysar_core.sounds.jaudio2_banks import WaveSystemData, WaveSystemWaves
 
 if TYPE_CHECKING:
     from pysar_core.model.archive import SoundArchive

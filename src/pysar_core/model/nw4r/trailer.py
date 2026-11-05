@@ -1,3 +1,9 @@
+"""Translate Wii provenance trailers between table indices and model identities.
+
+provenance_of() resolves marks against loaded items and readable file contents. marks_of() numbers additions that
+still exist. Invalid references are omitted so removed content does not retain an addition mark.
+"""
+
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -15,22 +21,18 @@ if TYPE_CHECKING:
 
 
 def provenance_of(archive: "SoundArchive", trailer: Trailer) -> Provenance:
-    """Resolve valid trailer marks to archive objects and content positions."""
+    """Resolve trailer indices to existing items and readable content positions."""
     marks = trailer.marks
     tables = _tables(archive)
     items: set[object] = set()
     for kind, table in tables.items():
-        items |= {
-            table[number] for (number,) in marks.get(kind, ()) if number < len(table)
-        }
+        items |= {table[number] for (number,) in marks.get(kind, ()) if number < len(table)}
 
     banks, files, groups = archive.banks, archive.files, archive.groups
     group_items = {
         (groups[group], files[file])
         for group, file in marks.get(Kind.GROUP_ITEM, ())
-        if group < len(groups)
-        and file < len(files)
-        and _stores(groups[group], files[file])
+        if group < len(groups) and file < len(files) and _stores(groups[group], files[file])
     }
     instruments = {
         (banks[bank], program)
@@ -64,14 +66,12 @@ def provenance_of(archive: "SoundArchive", trailer: Trailer) -> Provenance:
 
 
 def marks_of(archive: "SoundArchive") -> dict[Kind, set[tuple[int, ...]]]:
-    """Number surviving additions and omit marks for missing content."""
+    """Number surviving additions and omit references to removed content."""
     provenance = archive.provenance
     marks: dict[Kind, set[tuple[int, ...]]] = {}
     for kind, table in _tables(archive).items():
         numbers = {item: number for number, item in enumerate(table)}
-        found: set[tuple[int, ...]] = {
-            (numbers[item],) for item in provenance.items if item in numbers
-        }
+        found: set[tuple[int, ...]] = {(numbers[item],) for item in provenance.items if item in numbers}
         marks[kind] = found
 
     banks = {bank: number for number, bank in enumerate(archive.banks)}
@@ -93,9 +93,7 @@ def marks_of(archive: "SoundArchive") -> dict[Kind, set[tuple[int, ...]]]:
         if bank in banks and zone < _zone_count(_instrument(bank, program))
     }
     marks[Kind.WAVE] = {
-        (files[file], wave)
-        for file, wave in provenance.waves
-        if file in files and wave < _wave_count(file)
+        (files[file], wave) for file, wave in provenance.waves if file in files and wave < _wave_count(file)
     }
     marks[Kind.WAVE_SOUND_ENTRY] = {
         (files[file], entry)
@@ -136,7 +134,7 @@ def _wave_count(file: SoundFile) -> int:
     if wave_archive is None:
         return 0
 
-    # Old RBNK/RWSD files own the wave metadata
+    # Early bank and wave-sound files carry the metadata for their raw samples.
     owner = file if isinstance(wave_archive, RawWaveData) else wave_archive
     waves = getattr(_contents(owner), "waves", None)
     return len(waves) if waves is not None else 0

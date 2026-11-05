@@ -13,7 +13,7 @@ from pysar_core.binary import Buffer, Parts
 from pysar_core.errors import UnsupportedError
 from pysar_core.formats import FileKind
 from pysar_core.formats.support import platform_named, platform_support
-from pysar_core.model import alto, jaudio, jaudio1, nitro, nw, nw4r
+from pysar_core.model import alto, jaudio1, jaudio2, nitro, nw, nw4r
 from pysar_core.model.capabilities import capabilities_of
 from pysar_core.model.files import SoundFile, StoredFile
 from pysar_core.model.items import Group, GroupFile, SequenceSound, StreamSound
@@ -88,7 +88,7 @@ ARCHIVE_FORMATS: Mapping[Family, ArchiveFormat] = {
     Family.CTR: nw,
     Family.CAFE: nw,
     Family.JAUDIO1: jaudio1,
-    Family.JAUDIO2: jaudio,
+    Family.JAUDIO2: jaudio2,
 }
 
 
@@ -110,7 +110,7 @@ def attach_companions(archive: "SoundArchive") -> None:
 # JAudio sequences share companion containers. Saving each external file separately would break their layout.
 COMPANION_WRITERS: Mapping[Family, Callable[["SoundArchive", Path], None]] = {
     Family.JAUDIO1: jaudio1.write_companions,
-    Family.JAUDIO2: jaudio.write_companions,
+    Family.JAUDIO2: jaudio2.write_companions,
 }
 
 

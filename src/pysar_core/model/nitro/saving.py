@@ -1,9 +1,8 @@
-"""Serialize model items as an SDAT while preserving its loaded layout.
+"""Write editable Nitro items into an SDAT while retaining original layout details.
 
-save_parts() validates the archive and writes its tables, names and files.
-Unchanged embedded files retain their bytes. Layout metadata preserves
-unused table entries, nonstandard FAT order, alignment and padded sizes.
-The memory estimator uses saved() to inspect sizes before byte layout.
+save_parts() validates the model and appends its preserved trailer. Unchanged embedded files keep their bytes.
+Unused INFO slots and SYMB metadata survive alongside FAT order and alignment. saved() exposes the rebuilt tables for
+memory-growth analysis without serializing the complete archive.
 """
 
 from dataclasses import dataclass
@@ -30,21 +29,9 @@ from pysar_core.formats.nitro.sdat import (
     WaveArcInfo,
 )
 from pysar_core.model.files import Serialized, StoredFile, WaveArchive
-from pysar_core.model.items import (
-    Bank,
-    Group,
-    Player,
-    SequenceSound,
-    SoundSet,
-    StreamSound,
-    describe,
-)
+from pysar_core.model.items import Bank, Group, Player, SequenceSound, SoundSet, StreamSound, describe
 from pysar_core.model.nitro.groups import group_item_of
-from pysar_core.model.nitro.sequences import (
-    archive_file,
-    sequence_archive,
-    sequence_param,
-)
+from pysar_core.model.nitro.sequences import archive_file, sequence_archive, sequence_param
 from pysar_core.model.nitro.storing import CHANNELS, WAVE_ARCHIVE_SLOTS, unstorable
 from pysar_core.model.nitro.tables import Tables
 from pysar_core.model.wave_archive_numbers import bank_slots
@@ -55,18 +42,30 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Saved:
+    """Rebuilt SDAT with the model-to-file mapping used by memory diagnostics.
+
+    Attributes:
+        file_ids: Keys are identities of StoredFiles or empty sound sets without their own file.
+    """
+
     sdat: sdat.Sdat
-    # Keys identify StoredFiles or fileless sequence-archive SoundSets.
+
     file_ids: dict[int, int]
     tables: Tables
 
 
 def save_parts(archive: "SoundArchive", *, reuse_file_block: bool = True) -> Parts:
+    """Build SDAT data and append the archive trailer.
+
+    Args:
+        reuse_file_block: Accepted by the family interface. Nitro always rebuilds its FILE block layout.
+    """
     stored = saved(archive).sdat
     return Parts([*sdat.write_parts(stored).parts, archive.trailer])
 
 
 def saved(archive: "SoundArchive") -> Saved:
+    """Validate the archive and build its binary tables without writing output files."""
     archive.check_storable()
     problem = next(unstorable(archive), None)
     if problem is not None:
@@ -85,6 +84,7 @@ class _Saver:
         self.serialized = Serialized()
         self.file_ids: dict[int, int] = {}
         self.files: list[bytes | memoryview] = []
+        self.wave_variants: dict[int, list[int]] = {}
         self.archive_sets: dict[int, list[SoundSet]] = {}
         for sound_set in archive.sound_sets:
             file = archive_file(sound_set) or sound_set
@@ -95,16 +95,12 @@ class _Saver:
         tables = self.tables.tables
         return sdat.Sdat(
             sequences=[self.sequence(each) for each in tables["sequences"]],
-            sequence_archives=[
-                self.sequence_archive(each) for each in tables["sequence_archives"]
-            ],
+            sequence_archives=[self.sequence_archive(each) for each in tables["sequence_archives"]],
             banks=[self.bank(each) for each in tables["banks"]],
             wave_archives=[self.wave_archive(each) for each in tables["wave_archives"]],
             players=[self.player(each) for each in tables["players"]],
             groups=[self.group(each) for each in tables["groups"]],
-            stream_players=[
-                self.stream_player(each) for each in tables["stream_players"]
-            ],
+            stream_players=[self.stream_player(each) for each in tables["stream_players"]],
             streams=[self.stream(each) for each in tables["streams"]],
             files=self.files,
             symbols=None if self.archive.names_left_out else self.symbols(),
@@ -115,42 +111,41 @@ class _Saver:
 
     def lay_out_files(self) -> None:
         tables = self.tables.tables
-        first_used: list[object] = [
-            each.file for each in tables["sequences"] if isinstance(each, SequenceSound)
-        ]
-        first_used += [
-            archive_file(each) or each
-            for each in tables["sequence_archives"]
-            if isinstance(each, SoundSet)
-        ]
+        first_used: list[object] = [each.file for each in tables["sequences"] if isinstance(each, SequenceSound)]
+        first_used += [archive_file(each) or each for each in tables["sequence_archives"] if isinstance(each, SoundSet)]
         first_used += [each.file for each in tables["banks"] if isinstance(each, Bank)]
         first_used += [each for each in tables["wave_archives"] if each is not None]
-        first_used += [
-            each.file for each in tables["streams"] if isinstance(each, StreamSound)
-        ]
+        first_used += [each.file for each in tables["streams"] if isinstance(each, StreamSound)]
 
         order = self.layout.file_order or []
         present = {id(each) for each in [*self.archive.files, *first_used]}
-        for each in [
-            *(file for file in order if id(file) in present),
-            *first_used,
-            *self.archive.files,
-        ]:
+        for each in [*(file for file in order if id(file) in present), *first_used, *self.archive.files]:
             if each is not None and id(each) not in self.file_ids:
-                self.file_ids[id(each)] = len(self.files)
-                self.files.append(self.file_data(each))
+                self.store_file(each)
+
+    def store_file(self, file: object) -> None:
+        data = self.file_data(file)
+        original = self.layout.wave_file_ids.get(file) if isinstance(file, WaveArchive) else None
+        if original is not None:
+            # Only items sharing an original FAT entry may share output bytes. Edited aliases remain independent.
+            for number in self.wave_variants.get(original, ()):
+                if data == self.files[number]:
+                    self.file_ids[id(file)] = number
+                    return
+
+        number = len(self.files)
+        self.file_ids[id(file)] = number
+        self.files.append(data)
+        if original is not None:
+            self.wave_variants.setdefault(original, []).append(number)
 
     def file_data(self, file: object) -> bytes | memoryview:
         sets = self.archive_sets.get(id(file))
         if sets:
-            data = [
-                sequence_archive(self.archive, each, self.tables, self.serialized)
-                for each in sets
-            ]
+            data = [sequence_archive(self.archive, each, self.tables, self.serialized) for each in sets]
             if any(bytes(each) != bytes(data[0]) for each in data[1:]):
                 raise WriteError(
-                    f"cannot save {describe(file)}: its sound sets produce "
-                    "different sequence-archive data"
+                    f"cannot save {describe(file)}: its sound sets produce different sequence-archive data"
                 )
 
             return data[0]
@@ -210,9 +205,7 @@ class _Saver:
             return None
 
         return PlayerInfo(
-            seq_max=player.playable_sound_count,
-            alloc_ch_bit_flag=player.channel_flags,
-            heap_size=player.heap_size,
+            seq_max=player.playable_sound_count, alloc_ch_bit_flag=player.channel_flags, heap_size=player.heap_size
         )
 
     def stream_player(self, player: object) -> StrmPlayerInfo | None:
@@ -258,16 +251,14 @@ class _Saver:
             if loaded is not None and loaded[:2] == (load.item, load.parts):
                 raw = loaded[2]
                 index = raw.index if number is None else number
-                item: GroupItem | None = GroupItem(
-                    type=raw.type, load_flag=raw.load_flag, index=index
-                )
+                item: GroupItem | None = GroupItem(type=raw.type, load_flag=raw.load_flag, index=index)
             else:
                 item = None if number is None else group_item_of(load, number)
 
             if item is None:
                 raise WriteError(
                     f"cannot save {describe(group)}: unsupported load of "
-                    f"{describe(load.item)} with flags {int(load.parts):#x}"
+                    f"{describe(load.item)} with flags {int(load.parts)!r}"
                 )
 
             items.append(item)
@@ -280,11 +271,13 @@ class _Saver:
         archive_names = names["sequence_archives"]
         archive_table = tables["sequence_archives"]
         sequence_names = [self.sequence_names(each) for each in archive_table]
+        gaps = self.layout.gaps.get("sequence_archives")
+        if gaps is not None:
+            present = [item for item in archive_table if item is not None]
+            for position, original in gaps.gap_positions(present).items():
+                sequence_names[position] = self.layout.unused_sequence_names.get(original)
         sequence_names += self.layout.extra_sequence_names
-        sequence_archives = [
-            SeqArcSymbol(name, sequence_names[index])
-            for index, name in enumerate(archive_names)
-        ]
+        sequence_archives = [SeqArcSymbol(name, sequence_names[index]) for index, name in enumerate(archive_names)]
         return Symbols(
             sequences=names["sequences"],
             sequence_archives=sequence_archives,
@@ -296,9 +289,16 @@ class _Saver:
             streams=names["streams"],
         )
 
-    def names(self, key: object, items: list[object | None]) -> list[str | None]:
+    def names(self, key: str | SoundSet, items: list[object | None]) -> list[str | None]:
         names = [self.name(item) for item in items]
         recorded = self.layout.names.get(key)
+        if recorded is not None:
+            gaps = self.layout.archive_gaps.get(key) if isinstance(key, SoundSet) else self.layout.gaps.get(key)
+            if gaps is not None:
+                present = [item for item in items if item is not None]
+                for position, original in gaps.gap_positions(present).items():
+                    if original < len(recorded.names):
+                        names[position] = recorded.names[original]
         return names if recorded is None else recorded.stored(names)
 
     def sequence_names(self, sound_set: object) -> list[str | None] | None:
@@ -311,8 +311,12 @@ class _Saver:
         return None if unnamed and not any(names) else names
 
     def name(self, item: object) -> str | None:
-        name: str | None = getattr(item, "name", None)
-        if item is None or self.layout.made_up_names.get(item) == name:
+        if item is None:
             return None
+
+        name: str | None = getattr(item, "name", None)
+        generated = self.layout.generated_names.get(item)
+        if generated is not None and generated[0] == name:
+            return generated[1]
 
         return name

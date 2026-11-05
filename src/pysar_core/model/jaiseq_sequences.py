@@ -1,3 +1,11 @@
+"""Edit individual JAudio sequences and sound-effect entry points.
+
+Music replacement writes a standalone sequence. Sound-effect replacement preserves the surrounding shared engine or
+collection. An unreferenced tail can be reused when the same effect is edited again.
+
+own_listing() extracts editable code for one sound. played_with() builds an unsaved engine for preview playback.
+"""
+
 import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
@@ -13,11 +21,7 @@ from pysar_core.model.items import SequenceSound, describe
 from pysar_core.platform import Family
 from pysar_core.sequence import jaiseq
 from pysar_core.sequence.commands import Command, Data
-from pysar_core.sequence.jaiseq.bytecode import (
-    kept_positions,
-    known_layout,
-    references_of,
-)
+from pysar_core.sequence.jaiseq.bytecode import kept_positions, known_layout, references_of
 from pysar_core.sequence.jaiseq.commands import Instruction, Item, JumpTable
 from pysar_core.sequence.jaiseq.mml import START_LABEL, part_listing, part_of
 from pysar_core.sequence.mml import Listing
@@ -27,14 +31,15 @@ if TYPE_CHECKING:
 
 
 def replace_jaiseq(archive: "SoundArchive", sound: SequenceSound, sequence: jaiseq.Sequence, label: str) -> None:
+    """Replace a sound's own code while preserving other entries in its shared engine."""
     if label not in sequence.labels:
-        raise EditError(f"The sequence has no label {label}")
+        raise EditError(f"sequence has no label {label!r}")
 
     if shares_code(archive, sound):
         _check_own(archive, sound, sequence)
 
     if archive.family is Family.JAUDIO2 and _is_collection(sound.file):
-        from pysar_core.model.jaudio.effects import set_effect_code
+        from pysar_core.model.jaudio2.effects import set_effect_code
 
         at = _own_effect_tail(archive, sound)
         set_effect_code(archive, sound, sequence, label, at=at)
@@ -47,6 +52,7 @@ def replace_jaiseq(archive: "SoundArchive", sound: SequenceSound, sequence: jais
 
 
 def own_listing(archive: "SoundArchive", sound: SequenceSound) -> Listing:
+    """List only the code reachable from a shared sound-effect entry. Music uses its complete sequence."""
     sequence, start, _ = sources.own_code_of(archive, sound)
     if isinstance(sequence, jaiseq.Sequence) and shares_code(archive, sound):
         positions = kept_positions(sequence)
@@ -58,14 +64,13 @@ def own_listing(archive: "SoundArchive", sound: SequenceSound) -> Listing:
 
 
 def own_entry(archive: "SoundArchive", sound: SequenceSound) -> str | None:
+    """Return a label accepted by the sound's editable listing or None when no entry can be identified."""
     sequence, start, _ = sources.own_code_of(archive, sound)
     if not isinstance(sequence, jaiseq.Sequence):
         return None
 
     names = [
-        f"::{name}" if name.startswith("_") else name
-        for name, command in sequence.labels.items()
-        if command is start
+        f"::{name}" if name.startswith("_") else name for name, command in sequence.labels.items() if command is start
     ]
 
     if not names and shares_code(archive, sound):
@@ -86,11 +91,7 @@ def own_entry(archive: "SoundArchive", sound: SequenceSound) -> str | None:
     if own in names:
         return own
 
-    stored = [
-        name.removeprefix("::")
-        for name in names
-        if not name.startswith("_") or name.startswith("::")
-    ]
+    stored = [name.removeprefix("::") for name in names if not name.startswith("_") or name.startswith("::")]
     return stored[0] if stored else names[0]
 
 
@@ -128,6 +129,7 @@ def _names_before(text: str, lines: list[int], sequence: jaiseq.Sequence, start:
 
 
 def shares_code(archive: "SoundArchive", sound: SequenceSound) -> bool:
+    """Identify effects whose code lives inside a shared JAudio engine or collection."""
     if archive.family is Family.JAUDIO2:
         return _is_collection(sound.file)
 
@@ -146,14 +148,12 @@ def _check_own(archive: "SoundArchive", sound: SequenceSound, code: jaiseq.Seque
     table = _category_table(archive, sound)
     if table is not None and len(table.targets) > 1:
         size = len(table.targets)
-        whole = whole or any(
-            isinstance(item, JumpTable) and len(item.targets) == size
-            for item in code.commands
-        )
+        whole = whole or any(isinstance(item, JumpTable) and len(item.targets) == size for item in code.commands)
 
     if whole:
         raise EditError(
-            f"The code of {describe(sound)} is that of its whole file. Give it its own code, as shown in its text.")
+            f"cannot replace {describe(sound)} with its whole shared file. Supply only the sound's own code"
+        )
 
 
 def _category_table(archive: "SoundArchive", sound: SequenceSound) -> JumpTable | None:
@@ -205,22 +205,16 @@ def _own_effect_tail(archive: "SoundArchive", sound: SequenceSound) -> int | Non
     after = places[-1] + 1
     last = offsets[after] if after < len(offsets) else len(stored.data)
     inside = range(places[0], after)
-    if (
-        first < align_up(first_end, bsc.PLACE_ALIGNMENT)
-        or end - last >= bsc.PLACE_ALIGNMENT
-    ):
+    if first < align_up(first_end, bsc.PLACE_ALIGNMENT) or end - last >= bsc.PLACE_ALIGNMENT:
         return None
 
-    # Nothing else in the tail and nothing else starts in it or points into it
     if any(sequence.commands[place] not in part for place in inside):
         return None
 
     others = (
         each
         for each in archive.sounds
-        if each is not sound
-        and isinstance(each, SequenceSound)
-        and each.file is collection
+        if each is not sound and isinstance(each, SequenceSound) and each.file is collection
     )
     if any(first <= each.start_offset < end for each in others):
         return None
@@ -233,7 +227,7 @@ def _own_effect_tail(archive: "SoundArchive", sound: SequenceSound) -> int | Non
 
 
 def _opened_collection(archive: "SoundArchive", collection: object) -> bytes | None:
-    from pysar_core.model.jaudio.layout import layout_of
+    from pysar_core.model.jaudio2.layout import layout_of
 
     layout = layout_of(archive)
     found = (
@@ -249,31 +243,21 @@ def _is_collection(file: object) -> bool:
     return isinstance(file, SoundFile) and file.kind is FileKind.SEQUENCE_COLLECTION
 
 
-#
-# Music
-#
-
-
 def _replace_music(archive: "SoundArchive", sound: SequenceSound, sequence: jaiseq.Sequence, label: str) -> None:
     file = sound.file
     if not isinstance(file, SoundFile):
-        raise EditError(f"{describe(sound)} has no sequence file")
+        raise EditError(f"cannot replace the code of {describe(sound)} without a sequence file")
 
     if not sequence.commands or sequence.commands[0] is not sequence.labels[label]:
-        raise EditError(
-            f"{describe(sound)} plays its sequence from its first byte. Put {label} "
-            f"before the first item."
-        )
+        raise EditError(f"cannot play {describe(sound)} from label {label!r}: the label must precede the first item")
 
     data = _encoded(sequence, sound)
     shared = any(
-        other is not sound and other.file is file
-        for other in archive.sounds
-        if isinstance(other, SequenceSound)
+        other is not sound and other.file is file for other in archive.sounds if isinstance(other, SequenceSound)
     )
     with archive.history.edit(f"Replace the sequence of {describe(sound)}"):
         if shared and archive.family is Family.JAUDIO2:
-            from pysar_core.model.jaudio.sequence_archive import new_sequence_file
+            from pysar_core.model.jaudio2.sequence_archive import new_sequence_file
 
             new = new_sequence_file(archive, data, _free_name(archive, sound))
             archive.add(new)
@@ -303,21 +287,12 @@ def _encoded(sequence: jaiseq.Sequence, sound: SequenceSound) -> bytes:
     try:
         data, _ = jaiseq.encode(sequence)
     except WriteError as error:
-        raise EditError(
-            f"The code of {describe(sound)} can't be laid out: {error}"
-        ) from None
+        raise EditError(f"cannot encode replacement code for {describe(sound)}") from error
 
     return data
 
 
-#
-# Sound effects of JAudio1
-#
-
-
-def _replace_effect(
-    archive: "SoundArchive", sound: SequenceSound, sequence: jaiseq.Sequence, label: str
-) -> bool:
+def _replace_effect(archive: "SoundArchive", sound: SequenceSound, sequence: jaiseq.Sequence, label: str) -> bool:
     grown = _engine_with(archive, sound, sequence, label)
     if grown is None:
         return False
@@ -331,25 +306,28 @@ def _replace_effect(
 
 
 class Played(NamedTuple):
+    """An unsaved sequence prepared for playback.
+
+    Attributes:
+        first: Position of the replacement code within the combined command list.
+    """
+
     sequence: jaiseq.Sequence
     start: str
     first: int
 
 
 def played_with(archive: "SoundArchive", sound: SequenceSound, code: jaiseq.Sequence, label: str) -> Played:
-    grown = (
-        _engine_with(archive, sound, code, label)
-        if archive.family is Family.JAUDIO1
-        else None
-    )
+    """Build preview code without changing the archive. JAudio1 effects retain their engine dispatcher."""
+    grown = _engine_with(archive, sound, code, label) if archive.family is Family.JAUDIO1 else None
     if grown is None:
         return Played(code, label, 0)
 
-    _, start = sources.code_of(archive, sound)
-    found = (name for name, command in grown.labels.items() if command is start)
+    original, start = sources.code_of(archive, sound)
+    found = (name for name, command in original.labels.items() if command is start and name in grown.labels)
     name = next(found, None)
     if name is None:
-        raise EditError(f"{describe(sound)} doesn't start at a label of its engine")
+        raise EditError(f"cannot preview {describe(sound)}: its engine start has no label")
 
     return Played(grown, name, len(grown.commands) - len(code.commands))
 
@@ -369,43 +347,34 @@ def _engine_with(
     try:
         engine = se_engine(archive, layout, sound)
     except PysarCoreError as error:
-        raise EditError(
-            f"The SE engine of {describe(sound)} cannot be read: {error}"
-        ) from None
+        raise EditError(f"cannot read the SE engine for {describe(sound)}") from error
 
     tables = engine.tables
     table = tables[found.category] if found.category < len(tables) else None
     if table is None or not 0 <= found.index < len(table.targets):
-        raise EditError(f"The SE engine has no entry for {describe(sound)}")
+        raise EditError(f"cannot find an SE engine entry for {describe(sound)}")
 
     return with_effect_code(engine.sequence, table, found.index, code, label)
 
 
 def with_effect_code(
-    engine: jaiseq.Sequence,
-    table: JumpTable,
-    index: int,
-    code: jaiseq.Sequence,
-    label: str,
+    engine: jaiseq.Sequence, table: JumpTable, index: int, code: jaiseq.Sequence, label: str
 ) -> jaiseq.Sequence:
+    """Replace one engine-table entry without mutating the original sequence.
+
+    Reference-bearing commands are cloned before remapping targets. This preserves cycles and shared dispatcher targets.
+    An unreferenced tail belonging to the replaced entry is removed before the new code is appended.
+    """
     items = list(engine.commands)
     old = _own_tail(engine, table, index)
     if old:
         del items[-len(old) :]
 
-    # References can form cycles, so every copied carrier needs an identity
-    # before any of its targets can be remapped.
-    moved: dict[Item, Item] = {
-        item: replace(item)
-        for item in items
-        if isinstance(item, Instruction | JumpTable)
-    }
+    moved: dict[Item, Item] = {item: replace(item) for item in items if isinstance(item, Instruction | JumpTable)}
     for copied in moved.values():
         if isinstance(copied, Instruction):
             copied.operands = tuple(
-                moved.get(operand, operand)
-                if isinstance(operand, Command | Data | JumpTable)
-                else operand
+                moved.get(operand, operand) if isinstance(operand, Command | Data | JumpTable) else operand
                 for operand in copied.operands
             )
         elif isinstance(copied, JumpTable):
@@ -428,9 +397,7 @@ def _moved(command: Command, moved: dict[Item, Item]) -> Command:
 
 def _own_tail(engine: jaiseq.Sequence, table: JumpTable, index: int) -> list[Item]:
     entry = table.targets[index]
-    if any(
-        target is entry for place, target in enumerate(table.targets) if place != index
-    ):
+    if any(target is entry for place, target in enumerate(table.targets) if place != index):
         return []
 
     part = part_of(engine, entry)

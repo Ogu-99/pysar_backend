@@ -2,7 +2,7 @@
 #define PYSAR_CORE_RENDER_H
 
 #include "render/envelope.h"
-#include "jaudio/table_envelope.h"
+#include "jaudio/oscillator_data.h"
 
 #include <stddef.h>
 #include <stdint.h>

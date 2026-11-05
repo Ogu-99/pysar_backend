@@ -1,17 +1,10 @@
-"""Load and save NintendoWare sound archives as editable model objects.
+"""Adapt NintendoWare sound archives to the editable model.
 
-The family adapter resolves numeric IDs to model references and rebuilds
-them when saving. Game-specific layout records preserve archives that split
-their data across the archive and external group files. Unsupported metadata
-is rejected when it cannot survive a load/save cycle.
+The family registry imports this package for loading and saving. Numeric file and item IDs become model references.
+Separate group files can supply data omitted from the main archive.
 """
 
-from pysar_core.model.loaders import (
-    attach_companions,
-    player_settings,
-    root_in,
-    stream_pans,
-)
+from pysar_core.model.loaders import attach_companions, player_settings, root_in, stream_pans
 from pysar_core.model.nw.attached_groups import (
     attach_group_file,
     files_cut_off,

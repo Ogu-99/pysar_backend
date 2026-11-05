@@ -1,3 +1,9 @@
+"""Adapt JAudio1 resources to playable sounds and editable banks.
+
+The sound registry selects this adapter for Family.JAUDIO1. Sequences use the JAudio1 dialect and streams use AFC files.
+The AW wave readers are shared with jaudio2 because both generations use the same sample container.
+"""
+
 from collections.abc import Sequence
 from typing import Any
 
@@ -12,37 +18,23 @@ from pysar_core.sequence.jaiseq.jaudio1.dialect import JAUDIO1
 from pysar_core.sequence.languages import AnySequence
 from pysar_core.sounds import jaudio1_banks, jaudio1_writing
 from pysar_core.sounds.banks import Area, Bank, BankFiles, Program, ProgramKind
-
-# The waves are JAudio2's, so they're found and read as there
-from pysar_core.sounds.jaudio import archive_waves as archive_waves
-from pysar_core.sounds.jaudio import archived_wave as archived_wave
-from pysar_core.sounds.jaudio import named_wave_archive as named_wave_archive
-from pysar_core.sounds.jaudio import wave_audio as wave_audio
-from pysar_core.sounds.jaudio import wave_encoding as wave_encoding
-from pysar_core.sounds.jaudio import wave_file as wave_file
-from pysar_core.sounds.jaudio import wave_platform as wave_platform
-from pysar_core.sounds.jaudio import wave_references as wave_references
-from pysar_core.sounds.jaudio import wave_timing as wave_timing
-from pysar_core.sounds.jaudio import wave_with_loop as wave_with_loop
 from pysar_core.sounds.jaudio1_banks import NumberedWaves, WaveSystemsData
-from pysar_core.sounds.streams import (
-    Stream,
-    StreamLayout,
-    StreamTiming,
-    StreamTrack,
-    stereo_pairs,
-)
+from pysar_core.sounds.jaudio2 import archive_waves as archive_waves
+from pysar_core.sounds.jaudio2 import archived_wave as archived_wave
+from pysar_core.sounds.jaudio2 import named_wave_archive as named_wave_archive
+from pysar_core.sounds.jaudio2 import wave_audio as wave_audio
+from pysar_core.sounds.jaudio2 import wave_encoding as wave_encoding
+from pysar_core.sounds.jaudio2 import wave_file as wave_file
+from pysar_core.sounds.jaudio2 import wave_platform as wave_platform
+from pysar_core.sounds.jaudio2 import wave_references as wave_references
+from pysar_core.sounds.jaudio2 import wave_timing as wave_timing
+from pysar_core.sounds.jaudio2 import wave_with_loop as wave_with_loop
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData
 from pysar_core.sounds.waves import DSP_ADPCM, Waves
 
-NO_BANK_WRITING = (
-    "Individual JAudio1 programs cannot be edited yet. "
-    "Import a SoundFont into the bank instead."
-)
-NO_NEW_WAVE_ARCHIVES = (
-    "Creating JAudio1 wave archives requires their wave systems "
-    "and is not supported yet."
-)
+NO_BANK_WRITING = "Individual JAudio1 programs cannot be edited yet. Import a SoundFont into the bank instead."
+NO_NEW_WAVE_ARCHIVES = "Creating JAudio1 wave archives requires their wave systems and is not supported yet."
 NOT_SEQUENCES = "Only BMS files hold JAudio1's sequences."
 NO_WAVE_SOUNDS = "JAudio1 has no wave sounds."
 # The label of a BMS file's start.
@@ -72,12 +64,7 @@ def bank_of(bank: Any, waves: Waves) -> Bank:
     return jaudio1_banks.bank_of(bank, waves)
 
 
-def stored_region(
-    program: Program | None,
-    bank: Any,
-    contents: Any,
-    kind: ProgramKind | None = None,
-) -> Any:
+def stored_region(program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None) -> Any:
     raise UnsupportedError(NO_BANK_WRITING)
 
 
@@ -93,7 +80,7 @@ def zone_areas(contents: Any, number: int) -> list[Area]:
 
 
 #
-# Waves, which are JAudio2's
+# Waves
 #
 
 
@@ -105,16 +92,8 @@ def empty_wave_archive(target: Target) -> bytes:
     raise UnsupportedError(NO_NEW_WAVE_ARCHIVES)
 
 
-def write_bank(
-    bank: Bank,
-    target: Target,
-    *,
-    sample_format: int = DSP_ADPCM,
-    closely: bool = False,
-) -> BankFiles:
-    return jaudio1_writing.write_bank(
-        bank, target, sample_format=sample_format, closely=closely
-    )
+def write_bank(bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, closely: bool = False) -> BankFiles:
+    return jaudio1_writing.write_bank(bank, target, sample_format=sample_format, closely=closely)
 
 
 #
@@ -168,9 +147,7 @@ def wave_sound_data_of(data: Any, waves: Waves) -> WaveSoundData:
 
 def stream_layout(data: Buffer) -> StreamLayout:
     stream = afc.read(data)
-    return StreamLayout(
-        Family.JAUDIO1, Platform.GAMECUBE, afc.CHANNELS, stream_tracks(stream)
-    )
+    return StreamLayout(Family.JAUDIO1, Platform.GAMECUBE, afc.CHANNELS, stream_tracks(stream))
 
 
 def stream_of(stream: afc.AfcStream) -> Stream:

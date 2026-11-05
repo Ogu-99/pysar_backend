@@ -6,7 +6,7 @@
 #include "render/biquad.h"
 #include "render/envelope.h"
 #include "jaudio/jaudio1_voice.h"
-#include "jaudio/jaudio_voice.h"
+#include "jaudio/jaudio2_voice.h"
 #include "render/lfo.h"
 #include "render/low_pass.h"
 #include "render/voice_input.h"
@@ -59,7 +59,7 @@ typedef struct {
     LowPass low_pass;
     Biquad biquad;
     union {
-        JaudioVoice jaudio;
+        Jaudio2Voice jaudio2;
         Jaudio1Voice jaudio1;
     };
 } Voice;
@@ -70,7 +70,7 @@ struct RenderEngine {
     Voice voices[RENDER_MAX_VOICES];
     Track tracks[RENDER_MAX_TRACKS];
     int track_count;
-    JaudioSystem jaudio;
+    Jaudio2System jaudio2;
     Jaudio1System jaudio1;
     int sounding;
     float sound_volume;

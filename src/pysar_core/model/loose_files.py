@@ -1,3 +1,9 @@
+"""Keep a standalone sound file with the format needed to save it.
+
+Opening returns LooseFile when the data has no archive around it. Callers edit contents and use save() to write a file.
+Loose files have no archive history or reference validation.
+"""
+
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,5 +31,6 @@ class LooseFile:
         return file_format.write(self.contents)
 
     def save(self, path: StrPath) -> None:
+        """Write the current contents and remember the destination after a successful save."""
         save_file(path, self.to_bytes())
         self.path = Path(path)

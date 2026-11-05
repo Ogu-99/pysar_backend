@@ -1,17 +1,10 @@
-"""Adapt Wii RSAR archives to the editable model.
+"""Connect Wii archive adapters to the model family registry.
 
-The family registry uses load() and save_parts() to resolve item references
-and serialize them back to table positions. Version rules also drive
-validation and retargeting. Unchanged FILE layouts are retained for exact
-round trips.
+Loading resolves RSAR table indices into item references. Saving reverses that mapping and can retain unchanged
+FILE blocks. The exported version hooks also support validation and target conversion.
 """
 
-from pysar_core.model.loaders import (
-    attach_companions,
-    player_settings,
-    root_in,
-    stream_pans,
-)
+from pysar_core.model.loaders import attach_companions, player_settings, root_in, stream_pans
 from pysar_core.model.nw4r.attached_groups import (
     attach_group_file,
     files_after_cut,

@@ -1,9 +1,7 @@
 """Share reference lookup and target selection between archive loaders.
 
-lookup() validates file-table references and loaded_target() chooses the
-versions used for new files from those already present. The remaining
-functions supply family defaults for archives without companion files or
-game-specific playback settings.
+Family adapters use lookup() for stored references and loaded_target() to choose versions for newly created files.
+The default hooks cover families without companion files or game-specific playback settings.
 """
 
 from collections import Counter, defaultdict
@@ -24,17 +22,15 @@ T = TypeVar("T")
 
 
 def lookup(items: Sequence[T], index: int, what: str) -> T:
-    """Resolve a stored index, raising FormatError for a missing item."""
+    """Resolve a zero-based table index. Raise FormatError if it lies outside the table."""
     if not 0 <= index < len(items):
-        raise FormatError(f"Cannot resolve {what} {index} in a table with {len(items)} entries.")
+        raise FormatError(f"cannot resolve {what} index {index!r} in a table with {len(items)} entries")
 
     return items[index]
 
 
 def loaded_target(
-    archive: "SoundArchive",
-    version: Version,
-    readable: Mapping[FileKind, VersionRange | None],
+    archive: "SoundArchive", version: Version, readable: Mapping[FileKind, VersionRange | None]
 ) -> Target:
     found: defaultdict[FileKind, Counter[Version]] = defaultdict(Counter)
     for file in [*archive.files, *archive.wave_archives]:
@@ -63,5 +59,4 @@ def player_settings(archive: "SoundArchive", sound: "SequenceSound") -> dict[str
     return {}
 
 
-def attach_companions(archive: "SoundArchive") -> None:
-    ...
+def attach_companions(archive: "SoundArchive") -> None: ...

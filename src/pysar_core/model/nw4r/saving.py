@@ -1,3 +1,9 @@
+"""Serialize editable Wii archive items as RSAR tables.
+
+save_parts() resolves item identities to table indices and writes group storage spans. Original FILE data can be
+reused without joining it into one buffer. Trailer handling preserves valid provenance and discards unsafe opaque data.
+"""
+
 from typing import TYPE_CHECKING
 
 from pysar_core.binary import Parts
@@ -39,14 +45,8 @@ from pysar_core.model.items import (
     WaveSound,
     describe,
 )
-from pysar_core.model.nw4r.common import ChannelMasks, Source, hidden_group, sources
-from pysar_core.model.nw4r.file_block import (
-    BlockData,
-    GroupLayout,
-    build_layout,
-    reuse_layout,
-    unchanged_since_loading,
-)
+from pysar_core.model.nw4r.file_block import BlockData, GroupLayout, build_layout, reuse_layout, unchanged_since_loading
+from pysar_core.model.nw4r.layout import ChannelMasks, Source, hidden_group, sources
 from pysar_core.model.nw4r.trailer import marks_of
 from pysar_core.platform import Family
 from pysar_core.versions import Version
@@ -56,15 +56,13 @@ if TYPE_CHECKING:
 
 USER_PARAM_COUNT = CAPABILITIES[Family.NW4R].user_params
 
-# Retail archives use -1 for entry counts, which the game ignores.
+# Games ignore these counts and retail files conventionally store -1.
 ENTRY_NUM = -1
 
 
 class _Ids:
     def __init__(self, archive: "SoundArchive") -> None:
-        self.players = {
-            id(player): index for index, player in enumerate(archive.players)
-        }
+        self.players = {id(player): index for index, player in enumerate(archive.players)}
         self.banks = {id(bank): index for index, bank in enumerate(archive.banks)}
         self.files = {id(file): index for index, file in enumerate(archive.files)}
 
@@ -84,10 +82,7 @@ def _find_id(ids: dict[int, int], item: object, what: str, owner: object) -> int
 
     index = ids.get(id(item))
     if index is None:
-        raise WriteError(
-            f"{what} {describe(item)} referenced by {describe(owner)} "
-            "is not in the archive"
-        )
+        raise WriteError(f"{what} {describe(item)} referenced by {describe(owner)} is not in the archive")
 
     return index
 
@@ -105,6 +100,11 @@ class _Strings:
 
 
 def save_parts(archive: "SoundArchive", *, reuse_file_block: bool = True) -> Parts:
+    """Serialize the root archive and its provenance trailer.
+
+    Args:
+        reuse_file_block: Retain loaded FILE spans when unchanged. False also discards opaque trailers.
+    """
     archive.check_storable()
     hidden = hidden_group(archive)
     groups = _stored_groups(archive, hidden)
@@ -120,21 +120,12 @@ def save_parts(archive: "SoundArchive", *, reuse_file_block: bool = True) -> Par
     group_names = [*(add(group.name) for group in archive.groups), NO_STRING]
     banks = [_save_bank(bank, add(bank.name), ids) for bank in archive.banks]
     channel_masks = source.channel_masks if source is not None else {}
-    sounds = [
-        _save_sound(archive, sound, add(sound.name), ids, channel_masks)
-        for sound in archive.sounds
-    ]
+    sounds = [_save_sound(archive, sound, add(sound.name), ids, channel_masks) for sound in archive.sounds]
 
     positions = _file_positions(groups, group_layouts)
-    files = [
-        _save_file(file, positions.get(id(file), []), serialized)
-        for file in archive.files
-    ]
+    files = [_save_file(file, positions.get(id(file), []), serialized) for file in archive.files]
     stored = zip(groups, group_names, group_layouts, strict=True)
-    group_infos = [
-        _save_group(group, string_id, group_layout, ids)
-        for group, string_id, group_layout in stored
-    ]
+    group_infos = [_save_group(group, string_id, group_layout, ids) for group, string_id, group_layout in stored]
     result = Rsar(
         version=archive.version,
         strings=strings.strings,
@@ -161,11 +152,7 @@ def _stored_groups(archive: "SoundArchive", hidden: list[SoundFile]) -> list[Gro
 
 
 def _file_block(
-    archive: "SoundArchive",
-    groups: list[Group],
-    hidden: list[SoundFile],
-    source: Source | None,
-    serialized: Serialized,
+    archive: "SoundArchive", groups: list[Group], hidden: list[SoundFile], source: Source | None, serialized: Serialized
 ) -> tuple[BlockData, list[GroupLayout]]:
     layout = None
     if source is not None:
@@ -178,11 +165,7 @@ def _file_block(
 
 
 def _save_player(player: Player, string_id: int) -> PlayerInfo:
-    return PlayerInfo(
-        string_id=string_id,
-        playable_sound_count=player.playable_sound_count,
-        heap_size=player.heap_size,
-    )
+    return PlayerInfo(string_id=string_id, playable_sound_count=player.playable_sound_count, heap_size=player.heap_size)
 
 
 def _save_bank(bank: Bank, string_id: int, ids: _Ids) -> BankInfo:
@@ -202,7 +185,7 @@ def _save_limits(limits: PlayerLimits) -> SoundArchivePlayerInfo:
 
 
 def _trailer(archive: "SoundArchive", source: Source | None, serialized: Serialized) -> bytes:
-    # Opaque trailers may refer to item numbers or stored file positions.
+    # Opaque trailers may contain offsets or IDs invalidated by a rebuilt layout.
     trailer = pysar_trailer.write(marks_of(archive))
     if not trailer and archive.trailer and source is not None:
         unchanged = unchanged_since_loading(archive, source, serialized)
@@ -212,17 +195,12 @@ def _trailer(archive: "SoundArchive", source: Source | None, serialized: Seriali
 
 
 def _save_sound(
-    archive: "SoundArchive",
-    sound: Sound,
-    string_id: int,
-    ids: _Ids,
-    channel_masks: ChannelMasks,
+    archive: "SoundArchive", sound: Sound, string_id: int, ids: _Ids, channel_masks: ChannelMasks
 ) -> SoundCommonInfo:
     count = len(sound.user_params)
     if count > USER_PARAM_COUNT:
         raise WriteError(
-            f"too many user parameters for {describe(sound)}: "
-            f"got {count}, Wii archives store {USER_PARAM_COUNT}"
+            f"too many user parameters for {describe(sound)}: got {count}, Wii archives store {USER_PARAM_COUNT}"
         )
 
     user_params = [*sound.user_params, *[0] * (USER_PARAM_COUNT - count)]
@@ -245,7 +223,7 @@ def _save_sound(
 
 def _save_3d(sound_3d: Sound3D | None, version: Version) -> Sound3DParam | None:
     stored = rsar.SOUND_3D_PARAMS.available_in(version)
-    # Beta layouts require a 3D record for every sound.
+    # Beta layouts require a 3D record even when the sound uses default settings.
     if sound_3d is None and stored and not rsar.SDK_LAYOUT.available_in(version):
         sound_3d = Sound3D()
 
@@ -260,18 +238,11 @@ def _save_3d(sound_3d: Sound3D | None, version: Version) -> Sound3DParam | None:
     )
 
 
-def _save_details(
-    archive: "SoundArchive",
-    sound: Sound,
-    ids: _Ids,
-    channel_masks: ChannelMasks,
-) -> SoundInfo:
+def _save_details(archive: "SoundArchive", sound: Sound, ids: _Ids, channel_masks: ChannelMasks) -> SoundInfo:
     if isinstance(sound, SequenceSound):
         banks = sound.banks
         if len(banks) != 1 or banks[0] is None:
-            raise WriteError(
-                f"expected one bank for Wii sequence {sound.name!r}, got {banks!r}"
-            )
+            raise WriteError(f"expected one bank for Wii sequence {sound.name!r}, got {banks!r}")
 
         return SeqSoundInfo(
             data_offset=sound.start_offset,
@@ -287,9 +258,7 @@ def _save_details(
             channels = _channel_mask(sound, channel_masks)
 
         return StrmSoundInfo(
-            start_position=sound.start_position,
-            alloc_channel_count=channels,
-            alloc_track_flag=sound.track_flags,
+            start_position=sound.start_position, alloc_channel_count=channels, alloc_track_flag=sound.track_flags
         )
 
     if isinstance(sound, WaveSound):
@@ -304,7 +273,7 @@ def _save_details(
 
 
 def _channel_mask(sound: StreamSound, channel_masks: ChannelMasks) -> int:
-    # Preserve noncontiguous selections while the loaded count is unchanged.
+    # A channel count alone cannot reproduce an original noncontiguous selection.
     loaded = channel_masks.get(id(sound))
     if loaded is not None:
         _, count, mask = loaded
@@ -313,8 +282,7 @@ def _channel_mask(sound: StreamSound, channel_masks: ChannelMasks) -> int:
 
     if not 0 <= sound.channel_count <= 16:
         raise WriteError(
-            f"channel count {sound.channel_count!r} for {describe(sound)} "
-            "cannot fit a 16-bit channel mask"
+            f"channel count {sound.channel_count!r} for {describe(sound)} cannot fit a 16-bit channel mask"
         )
 
     return (1 << sound.channel_count) - 1
@@ -323,19 +291,13 @@ def _channel_mask(sound: StreamSound, channel_masks: ChannelMasks) -> int:
 def _save_file(file: SoundFile, positions: list[FilePos], serialized: Serialized) -> FileInfo:
     if file.is_external:
         return FileInfo(
-            file_size=file.external_size,
-            entry_num=ENTRY_NUM,
-            ext_file_path=file.external_path,
-            file_pos_table=[],
+            file_size=file.external_size, entry_num=ENTRY_NUM, ext_file_path=file.external_path, file_pos_table=[]
         )
 
     wave_archive = file.wave_archive
     wave_size = serialized.size(wave_archive) if wave_archive is not None else 0
     return FileInfo(
-        file_size=serialized.size(file),
-        wave_data_file_size=wave_size,
-        entry_num=ENTRY_NUM,
-        file_pos_table=positions,
+        file_size=serialized.size(file), wave_data_file_size=wave_size, entry_num=ENTRY_NUM, file_pos_table=positions
     )
 
 
@@ -360,7 +322,7 @@ def _file_positions(groups: list[Group], layouts: list[GroupLayout]) -> dict[int
     copies: dict[int, list[FilePos]] = {}
     for group_id, (group, layout) in enumerate(zip(groups, layouts, strict=True)):
         for index, (entry, item) in enumerate(zip(group.items, layout.items, strict=True)):
-            # Retail placeholders have no file-position entry.
+            # Empty retail placeholders have no stored file positions.
             if not item.size:
                 continue
 
@@ -368,7 +330,7 @@ def _file_positions(groups: list[Group], layouts: list[GroupLayout]) -> dict[int
             position = FilePos(group_id=group_id, index=index)
             positions.setdefault(id(entry.file), []).append(position)
 
-    # The game uses the primary file's sizes, so its data must come first.
+    # Primary data precedes overrides because the reader takes its file size from that entry.
     for file_id, entries in copies.items():
         primary.setdefault(file_id, []).extend(entries)
 

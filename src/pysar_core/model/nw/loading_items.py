@@ -1,8 +1,7 @@
-"""Resolve NintendoWare players, banks, sounds and sound sets.
+"""Translate NintendoWare information records into editable archive items.
 
-ItemLoader translates format records into model references after files have
-been loaded. It rejects optional metadata that saving would discard or
-reconstruct differently.
+ItemLoader resolves file and item references after the shared file table is built. Unsupported optional fields are
+rejected before saving can silently discard their values.
 """
 
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -52,12 +51,7 @@ from pysar_core.model.items import (
     WaveSound,
 )
 from pysar_core.model.loaders import lookup
-from pysar_core.model.nw.common import (
-    index_of,
-    is_wave_sound_set,
-    item_of,
-    optional_item_of,
-)
+from pysar_core.model.nw.common import index_of, is_wave_sound_set, item_of, optional_item_of
 from pysar_core.platform import Platform
 
 if TYPE_CHECKING:
@@ -75,29 +69,26 @@ SOUND_OPTIONS = {
 }
 SEQUENCE_OPTIONS = {SEQUENCE_OPTION_START_OFFSET, SEQUENCE_OPTION_PRIORITY}
 WAVE_SOUND_OPTIONS = {WAVE_SOUND_OPTION_PRIORITY, WAVE_SOUND_OPTION_SENDS}
-STREAM_SOUND_OPTIONS = {
-    STREAM_SOUND_OPTION_TYPE,
-    STREAM_SOUND_OPTION_LOOP_START,
-    STREAM_SOUND_OPTION_LOOP_END,
-}
+STREAM_SOUND_OPTIONS = {STREAM_SOUND_OPTION_TYPE, STREAM_SOUND_OPTION_LOOP_START, STREAM_SOUND_OPTION_LOOP_END}
 WAVE_ARCHIVE_OPTIONS = {OPTION_STRING_ID, WAVE_ARCHIVE_OPTION_WAVE_COUNT}
 PLAYER_OPTIONS = {OPTION_STRING_ID, PLAYER_OPTION_HEAP_SIZE}
 NAME_ONLY = {OPTION_STRING_ID}
 
 
 class ItemLoader:
+    """Resolve parsed records against the shared file table and already loaded archive items."""
+
     def __init__(self, loaded: sar.SoundArchive, files: list[SoundFile | WaveArchive | None]) -> None:
         self.loaded = loaded
         self.info = loaded.info
-        # Group-file IDs occupy None slots in this shared file table.
+
         self.files = files
 
     def stored(self, file_id: int, kind: type[T], what: str) -> T:
         file = lookup(self.files, file_id, "file")
         if not isinstance(file, kind):
             raise FormatError(
-                f"{what} refers to file {file_id!r} of type {type(file).__name__!r}, "
-                f"expected {kind.__name__!r}"
+                f"{what} refers to file {file_id!r} of type {type(file).__name__!r}, expected {kind.__name__!r}"
             )
 
         return file
@@ -115,18 +106,13 @@ class ItemLoader:
         return Bank(
             self.loaded.name(info.options),
             self.stored(info.file_id, SoundFile, "bank"),
-            [
-                item_of(archive.wave_archives, item_id, ItemType.WAVE_ARCHIVE)
-                for item_id in info.wave_archives.ids
-            ],
+            [item_of(archive.wave_archives, item_id, ItemType.WAVE_ARCHIVE) for item_id in info.wave_archives.ids],
         )
 
     def sound(self, info: SoundInfo, archive: "SoundArchive") -> Sound:
         options = info.options
         check_options(options, SOUND_OPTIONS, "a sound")
-        pan_mode, pan_curve = _packed_pair(
-            options.get(SOUND_OPTION_PAN, 0), "sound pan"
-        )
+        pan_mode, pan_curve = _packed_pair(options.get(SOUND_OPTION_PAN, 0), "sound pan")
         player = options.get(SOUND_OPTION_PLAYER)
         player_priority, actor_player_id = DEFAULT_PRIORITY, 0
         if player is not None:
@@ -164,15 +150,17 @@ class ItemLoader:
     def stream_sound(self, info: StreamSoundInfo, common: dict[str, Any]) -> StreamSound:
         options = info.options
         check_options(options, STREAM_SOUND_OPTIONS, "a stream sound")
-        sound = StreamSound(
-            **common,
-            channel_count=info.allocate_channel_count,
-            track_flags=info.allocate_track_flags,
-        )
+        sound = StreamSound(**common, channel_count=info.allocate_channel_count, track_flags=info.allocate_track_flags)
         version = self.loaded.version
         platform = self.loaded.platform
         if sar.STREAM_SOUND_TRACKS.available_in(version):
             sound.tracks = [_track(track, platform) for track in info.tracks.tracks]
+
+        loop_options = {STREAM_SOUND_OPTION_LOOP_START, STREAM_SOUND_OPTION_LOOP_END} & options.keys()
+        if loop_options and STREAM_SOUND_OPTION_TYPE not in options:
+            raise UnsupportedError(
+                f"stream {sound.name!r} has loop options {sorted(loop_options)!r} without a file-type option"
+            )
 
         if STREAM_SOUND_OPTION_TYPE in options:
             start = options.get(STREAM_SOUND_OPTION_LOOP_START)
@@ -193,8 +181,7 @@ class ItemLoader:
         if info.prefetch_file_id != INVALID_ID:
             if not sar.PREFETCH_STREAMS.available_in(version):
                 raise UnsupportedError(
-                    f"prefetch file {info.prefetch_file_id!r} is ignored by "
-                    f"archive version {str(version)!r}"
+                    f"prefetch file {info.prefetch_file_id!r} is ignored by archive version {str(version)!r}"
                 )
 
             sound.prefetch = self.stored(info.prefetch_file_id, SoundFile, "sound")
@@ -204,17 +191,14 @@ class ItemLoader:
     def sequence_sound(self, info: SequenceSoundInfo, common: dict[str, Any], archive: "SoundArchive") -> SequenceSound:
         options = info.options
         check_options(options, SEQUENCE_OPTIONS, "a sequence sound")
-        # An absent sequence priority fixes release priority and uses the SDK
-        # default, not zero.
+
+        # Missing priority fields select the SDK priority with fixed release priority.
         priority = options.get(SEQUENCE_OPTION_PRIORITY)
         channel_priority, release_priority_fix = _priority(priority, fixed=True)
         return SequenceSound(
             **common,
             start_offset=options.get(SEQUENCE_OPTION_START_OFFSET, 0),
-            banks=[
-                optional_item_of(archive.banks, item_id, ItemType.BANK)
-                for item_id in info.banks.ids
-            ],
+            banks=[optional_item_of(archive.banks, item_id, ItemType.BANK) for item_id in info.banks.ids],
             track_flags=info.allocate_track_flags,
             channel_priority=channel_priority,
             release_priority_fix=release_priority_fix,
@@ -243,8 +227,7 @@ class ItemLoader:
         indices = range(0)
         if (info.start_id == INVALID_ID) != (info.end_id == INVALID_ID):
             raise FormatError(
-                f"sound set {sound_set.name!r} has an incomplete range "
-                f"{info.start_id!r}..{info.end_id!r}"
+                f"sound set {sound_set.name!r} has an incomplete range {info.start_id!r}..{info.end_id!r}"
             )
 
         if info.start_id != INVALID_ID:
@@ -252,8 +235,7 @@ class ItemLoader:
             last = index_of(archive.sounds, info.end_id, ItemType.SOUND)
             if first > last:
                 raise FormatError(
-                    f"sound set {sound_set.name!r} starts at sound {first!r} "
-                    f"after its last sound {last!r}"
+                    f"sound set {sound_set.name!r} starts at sound {first!r} after its last sound {last!r}"
                 )
 
             indices = range(first, last + 1)
@@ -270,7 +252,7 @@ class ItemLoader:
                 for item_id in wave_sounds.wave_archives.ids
             ]
 
-        # Saving derives these fields, so inconsistent metadata would be lost.
+        # Saving derives these tables from the sounds and would discard inconsistent source values.
         sounds = self.info.sounds.items
         files = dict.fromkeys(sounds[index].file_id for index in indices)
         if sound_set.file is not None:
@@ -280,21 +262,17 @@ class ItemLoader:
         same_kind = is_wave_sound_set(sound_set) == (wave_sounds is not None)
         if not same_files or not same_kind:
             raise UnsupportedError(
-                f"sound set {sound_set.name!r} has file IDs {info.files.ids!r} "
-                "or a kind inconsistent with its sounds"
+                f"sound set {sound_set.name!r} has file IDs {info.files.ids!r} or a kind inconsistent with its sounds"
             )
 
         return sound_set
 
 
 def check_options(options: dict[int, int], known: set[int], what: str) -> None:
-    """Reject optional values that saving cannot preserve."""
+    """Reject optional values absent from the model's supported field set."""
     unknown = sorted(set(options) - known)
     if unknown:
-        raise UnsupportedError(
-            f"unsupported optional value {unknown[0]!r} in {what}: "
-            f"{options[unknown[0]]!r}"
-        )
+        raise UnsupportedError(f"unsupported optional value {unknown[0]!r} in {what}: {options[unknown[0]]!r}")
 
 
 def _track(info: StreamTrackInfo, platform: Platform) -> StreamSoundTrack:
@@ -355,10 +333,7 @@ def _sound_3d(info: Sound3DInfo | None) -> Sound3D | None:
 
     check_options(info.options, set(), "3D sound info")
     return Sound3D(
-        flags=info.flags,
-        decay_curve=info.decay_curve,
-        decay_ratio=info.decay_ratio,
-        doppler_factor=info.doppler_factor,
+        flags=info.flags, decay_curve=info.decay_curve, decay_ratio=info.decay_ratio, doppler_factor=info.doppler_factor
     )
 
 

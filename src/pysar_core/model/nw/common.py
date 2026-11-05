@@ -1,8 +1,7 @@
-"""Resolve NintendoWare item IDs and file-table positions.
+"""Translate NintendoWare IDs and preserve shared file ordering.
 
-Loading, saving and external group attachment share the same file order. Ids
-captures that order for a save, while the lookup functions validate
-references read from an archive.
+Ids captures model identities for one save operation. Loaders use the checked lookup functions to resolve stored IDs.
+File order also determines IDs in external group files.
 """
 
 from collections.abc import Sequence
@@ -10,12 +9,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
 from pysar_core.formats.nw import grp, sar
-from pysar_core.formats.nw.common import (
-    INVALID_ID,
-    ItemType,
-    make_item_id,
-    split_item_id,
-)
+from pysar_core.formats.nw.common import INVALID_ID, ItemType, make_item_id, split_item_id
 from pysar_core.model.files import SoundFile, WaveArchive
 from pysar_core.model.items import (
     DEFAULT_STREAM_BUFFER_TIMES,
@@ -35,12 +29,20 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-# New Super Mario Bros. U uses 0 instead of INVALID_ID for an empty load.
+
+# New Super Mario Bros. U encodes empty group loads as zero rather than INVALID_ID.
 EMPTY_LOAD_IDS = (INVALID_ID, 0)
 
 
 def loaded_item(archive: "SoundArchive", item_id: int) -> Loadable | None:
-    """Return None for the invalid ID rejecting item kinds that groups cannot load"""
+    """Resolve a group-load ID to its model object.
+
+    Returns:
+        None for INVALID_ID.
+
+    Raises:
+        UnsupportedError: If the encoded item kind cannot be loaded by a group.
+    """
     lists: dict[ItemType, Sequence[Loadable]] = {
         ItemType.SOUND: archive.sounds,
         ItemType.SOUND_GROUP: archive.sound_sets,
@@ -61,7 +63,7 @@ def loaded_item(archive: "SoundArchive", item_id: int) -> Loadable | None:
 
 
 def is_wave_sound_set(sound_set: SoundSet) -> bool:
-    """An empty set is a wave-sound set only when it names a file."""
+    """Classify a set by its sounds. An empty set requires a file to represent wave sounds."""
     sounds = sound_set.sounds
     if not sounds:
         return sound_set.file is not None
@@ -70,7 +72,10 @@ def is_wave_sound_set(sound_set: SoundSet) -> bool:
 
 
 class Ids:
-    """Assign IDs by object identity and reject foreign references."""
+    """Assign item and file IDs for one save operation.
+
+    The archive must remain unchanged while this mapping is used. Foreign references raise WriteError.
+    """
 
     def __init__(self, archive: "SoundArchive") -> None:
         kinds: list[tuple[ItemType, list[Any]]] = [
@@ -82,9 +87,7 @@ class Ids:
             (ItemType.GROUP, archive.groups),
         ]
         self.items = {
-            id(item): make_item_id(item_type, index)
-            for item_type, items in kinds
-            for index, item in enumerate(items)
+            id(item): make_item_id(item_type, index) for item_type, items in kinds for index, item in enumerate(items)
         }
         self.file_table = file_table(archive)
         self.files = {id(entry): index for index, entry in enumerate(self.file_table)}
@@ -93,7 +96,7 @@ class Ids:
         return _find_id(self.items, item, owner)
 
     def optional_item(self, item: object, owner: object) -> int:
-        """Encode None as the invalid item ID."""
+        """Return INVALID_ID for None and otherwise resolve the object identity."""
         return INVALID_ID if item is None else self.item(item, owner)
 
     def file(self, file: object, owner: object) -> int:
@@ -106,20 +109,16 @@ def _find_id(ids: dict[int, int], item: object, owner: object) -> int:
 
     found = ids.get(id(item))
     if found is None:
-        raise WriteError(
-            f"cannot save {describe(owner)}: "
-            f"{describe(item)} is not part of the archive"
-        )
+        raise WriteError(f"cannot save {describe(owner)}: {describe(item)} is not part of the archive")
 
     return found
 
 
 def file_table(archive: "SoundArchive") -> list[SoundFile | WaveArchive | Group]:
-    """Order files as Nintendo's tools do, including unstored group slots.
+    """Return resources in the file order required by the loaded archive.
 
-    Named wave archives precede groups and unnamed wave archives follow
-    them. Stream files move to the end when the loaded layout or version
-    requires it.
+    Named wave archives precede group slots. Unnamed wave archives follow them. Stream placement uses the saved layout
+    or the target version when no loaded order exists.
     """
     named = [each for each in archive.wave_archives if each.name is not None]
     unnamed = [each for each in archive.wave_archives if each.name is None]
@@ -150,7 +149,7 @@ def _stream_files(archive: "SoundArchive") -> list[SoundFile]:
 
 
 def group_is_linked(contents: grp.Group) -> bool:
-    """Reject groups that mix embedded files and links."""
+    """Return whether the group contains links. Mixed links and embedded bytes raise UnsupportedError."""
     linked = {item.file is None for item in contents.items}
     if len(linked) > 1:
         raise UnsupportedError("group file mixes embedded files and links")
@@ -159,7 +158,7 @@ def group_is_linked(contents: grp.Group) -> bool:
 
 
 def unread_buffer_times(version: Version) -> int:
-    """Return the stored value for versions whose games ignore buffer sizes."""
+    """Return the SDK field value for versions that ignore the stored buffer count."""
     if sar.UNREAD_BUFFER_TIMES.available_in(version):
         return DEFAULT_STREAM_BUFFER_TIMES
 
@@ -167,7 +166,7 @@ def unread_buffer_times(version: Version) -> int:
 
 
 def groups_using_files(archive: "SoundArchive") -> dict[int, list[Group]]:
-    """List each group that uses a file once"""
+    """Map file identities to distinct groups in archive order."""
     users: dict[int, list[Group]] = {}
     for group in archive.groups:
         for file in {id(entry.file) for entry in group.items}:
@@ -191,7 +190,7 @@ def item_of(items: list[T], item_id: int, item_type: ItemType) -> T:
 
 
 def optional_item_of(items: list[T], item_id: int, item_type: ItemType) -> T | None:
-    """Decode the invalid item ID as None."""
+    """Resolve an optional typed ID. INVALID_ID returns None."""
     if item_id == INVALID_ID:
         return None
 

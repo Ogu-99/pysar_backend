@@ -1,12 +1,9 @@
-// The voices of JAudio2, see jaudio_voice.h.
-//
-// The library keeps its values in single precision and the DSP its volumes in 16 bits, and so does this. The
-// sines of the mix lines and of the vibrato come from tables in the game. Here they use the platform math
-// library, which can differ in the last bits.
+// JAudio2 stores library values in single precision and DSP volumes in 16 bits.
+// Computed mix-line and vibrato sines can differ from the game's tables in the last bits.
 
-#include "jaudio/jaudio_voice.h"
+#include "jaudio/jaudio2_voice.h"
 
-#include "jaudio/jaudio_tables.h"
+#include "jaudio/jaudio2_tables.h"
 #include "common/integers.h"
 #include "render/render.h"
 
@@ -15,8 +12,6 @@
 
 #define PI 3.14159265358979323846
 
-#define FIXED_ONE 65536.0f
-static const uint16_t DEFAULT_MIX[JAUDIO_MIX_LINES] = {0x0150, 0x0210, 0x0352, 0x0412, 0x0000, 0x0000};
 #define LINE_BUS_SHIFT    8
 #define LINE_PART_SHIFT   4
 #define LINE_PART_MASK    0xF
@@ -36,7 +31,6 @@ static const uint16_t DEFAULT_MIX[JAUDIO_MIX_LINES] = {0x0150, 0x0210, 0x0352, 0
 #define BUS_STEREO_BACK 11
 
 #define CHANNEL_LEVEL   0x2EE0
-#define LEVEL_TO_OUTPUT 8.0f
 
 #define AUTO_MIXER_STEPS 127.5f
 #define AUTO_MIXER_LAST  0x7F
@@ -46,99 +40,15 @@ static const uint16_t DEFAULT_MIX[JAUDIO_MIX_LINES] = {0x0150, 0x0210, 0x0352, 0
 #define DSP_PITCH_MAX     0x7FFF
 #define DSP_PITCH_TO_16   4
 #define RATIO_16_ONE      65536.0f
-#define VOLUME_STEP_SHIFT 16
 
 #define LFO_STEPS_PER_CYCLE  72.0f
 #define SEMITONES_PER_OCTAVE 12.0f
 
 //
-// Tracks
-//
-
-void jaudio_track_reset(JaudioTrack *track)
-{
-    memset(track, 0, sizeof(*track));
-    track->volume = 1.0f;
-    track->pan = 0.5f;
-    track->vibrato_rate = 1.0f;
-    track->tremolo_rate = 1.0f;
-    track->iir_cutoff = -1;
-    memcpy(track->mix, DEFAULT_MIX, sizeof(DEFAULT_MIX));
-}
-
-void jaudio_track_set(JaudioTrack *track, JaudioTrackParameter parameter, int line, int value)
-{
-    float fixed = (float)value / FIXED_ONE;
-    switch (parameter) {
-        case JAUDIO_VOLUME:
-            track->volume = fixed;
-            break;
-
-        case JAUDIO_PITCH:
-            track->pitch = fixed;
-            break;
-
-        case JAUDIO_PAN:
-            track->pan = fixed;
-            break;
-
-        case JAUDIO_FX_MIX:
-            track->fx_mix = fixed;
-            break;
-
-        case JAUDIO_DOLBY:
-            track->dolby = fixed;
-            break;
-
-        case JAUDIO_DIST_FILTER:
-            track->dist_filter = fixed;
-            break;
-
-        case JAUDIO_VIBRATO_DEPTH:
-            track->vibrato_depth = fixed;
-            break;
-
-        case JAUDIO_VIBRATO_RATE:
-            track->vibrato_rate = fixed;
-            break;
-
-        case JAUDIO_VIBRATO_DELAY:
-            track->vibrato_delay = value < 0 ? 0 : value;
-            break;
-
-        case JAUDIO_TREMOLO_DEPTH:
-            track->tremolo_depth = fixed;
-            break;
-
-        case JAUDIO_TREMOLO_RATE:
-            track->tremolo_rate = fixed;
-            break;
-
-        case JAUDIO_TREMOLO_DELAY:
-            track->tremolo_delay = value < 0 ? 0 : value;
-            break;
-
-        case JAUDIO_IIR_CUTOFF:
-            track->iir_cutoff = value;
-            break;
-
-        case JAUDIO_MIX:
-            if (line >= 0 && line < JAUDIO_MIX_LINES) {
-                track->mix[line] = (uint16_t)value;
-            }
-
-            break;
-
-        default:
-            break;
-    }
-}
-
-//
 // Voices
 //
 
-void jaudio_voice_start(JaudioVoice *voice, const JaudioNote *note, const JaudioTrack *track)
+void jaudio2_voice_start(Jaudio2Voice *voice, const JaudioNote *note, const JaudioTrack *track)
 {
     memset(voice, 0, sizeof(*voice));
     voice->note = *note;
@@ -151,11 +61,11 @@ void jaudio_voice_start(JaudioVoice *voice, const JaudioNote *note, const Jaudio
     }
 }
 
-void jaudio_voice_set_oscillators(JaudioVoice *voice, const TableOscillatorData *oscillators, int count,
+void jaudio2_voice_set_oscillators(Jaudio2Voice *voice, const TableOscillatorData *oscillators, int count,
                                   uint16_t direct_release, uint16_t stop_release)
 {
     for (int i = 0; i < JAUDIO_OSCILLATORS; i++) {
-        table_envelope_start(&voice->oscillators[i], i < count ? &oscillators[i] : NULL);
+        jaudio2_oscillator_start(&voice->oscillators[i], i < count ? &oscillators[i] : NULL);
         voice->oscillators[i].stop_release = stop_release;
     }
 
@@ -163,7 +73,7 @@ void jaudio_voice_set_oscillators(JaudioVoice *voice, const TableOscillatorData 
     voice->has_oscillators = count > 0;
 }
 
-void jaudio_voice_release(JaudioVoice *voice, const JaudioTrack *track, uint16_t direct_release)
+void jaudio2_voice_release(Jaudio2Voice *voice, const JaudioTrack *track, uint16_t direct_release)
 {
     if (!voice->detached) {
         voice->released_track = *track;
@@ -179,11 +89,11 @@ void jaudio_voice_release(JaudioVoice *voice, const JaudioTrack *track, uint16_t
     }
 
     for (int i = 0; i < JAUDIO_OSCILLATORS; i++) {
-        table_envelope_release(&voice->oscillators[i]);
+        jaudio2_oscillator_release(&voice->oscillators[i]);
     }
 }
 
-const JaudioTrack *jaudio_voice_track(const JaudioVoice *voice, const JaudioTrack *track)
+const JaudioTrack *jaudio2_voice_track(const Jaudio2Voice *voice, const JaudioTrack *track)
 {
     return voice->detached ? &voice->released_track : track;
 }
@@ -194,9 +104,9 @@ static void default_effects(float effects[TABLE_TARGETS])
     memcpy(effects, DEFAULTS, sizeof(DEFAULTS));
 }
 
-static void apply_oscillator(const TableEnvelope *oscillator, float effects[TABLE_TARGETS])
+static void apply_oscillator(const Jaudio2Oscillator *oscillator, float effects[TABLE_TARGETS])
 {
-    float value = table_envelope_value(oscillator);
+    float value = jaudio2_oscillator_value(oscillator);
     int target = oscillator->data.target;
     switch (target) {
         case TABLE_TARGET_VOLUME:
@@ -220,7 +130,7 @@ static void apply_oscillator(const TableEnvelope *oscillator, float effects[TABL
     }
 }
 
-static void lfo_advance(JaudioLfo *lfo, float steps, float rate)
+static void lfo_advance(Jaudio2Lfo *lfo, float steps, float rate)
 {
     if (lfo->delay > 0) {
         lfo->delay--;
@@ -233,7 +143,7 @@ static void lfo_advance(JaudioLfo *lfo, float steps, float rate)
     }
 }
 
-static float lfo_value(const JaudioLfo *lfo, float depth)
+static float lfo_value(const Jaudio2Lfo *lfo, float depth)
 {
     if (lfo->delay > 0 || depth == 0.0f) {
         return 0.0f;
@@ -308,9 +218,9 @@ static int line_volume(uint16_t mix, float volume, const float factors[2])
     return (int)(uint16_t)(clamp01(volume) * (float)CHANNEL_LEVEL);
 }
 
-static void set_volumes(JaudioVoice *voice, float volume, float pan, float fx_mix, float dolby)
+static void set_volumes(Jaudio2Voice *voice, float volume, float pan, float fx_mix, float dolby)
 {
-    if (voice->mix[0] == JAUDIO_AUTO_MIXER) {
+    if (voice->mix[0] == JAUDIO2_AUTO_MIXER) {
         voice->auto_target = (int)(uint16_t)(clamp01(volume) * (float)CHANNEL_LEVEL);
         voice->auto_pan = (int)(uint8_t)(pan * AUTO_MIXER_STEPS);
         voice->auto_dolby = (int)(uint8_t)(dolby * AUTO_MIXER_STEPS);
@@ -340,7 +250,7 @@ static void set_volumes(JaudioVoice *voice, float volume, float pan, float fx_mi
     }
 }
 
-static uint32_t pitch_ratio(const JaudioSystem *system, float pitch)
+static uint32_t pitch_ratio(const Jaudio2System *system, float pitch)
 {
     float scaled = pitch * DSP_PITCH_ONE;
     if (!(scaled > 0.0f)) {
@@ -358,7 +268,7 @@ static uint32_t pitch_ratio(const JaudioSystem *system, float pitch)
     return (uint32_t)(pitch * RATIO_16_ONE);
 }
 
-int jaudio_voice_update(JaudioVoice *voice, const JaudioTrack *track, const JaudioSystem *system, float pitch,
+int jaudio2_voice_update(Jaudio2Voice *voice, const JaudioTrack *track, const Jaudio2System *system, float pitch,
                         float semitones, float envelope, JaudioFrame *frame)
 {
     float effects[TABLE_TARGETS];
@@ -369,19 +279,19 @@ int jaudio_voice_update(JaudioVoice *voice, const JaudioTrack *track, const Jaud
     }
 
     for (int i = 0; voice->has_oscillators && i < JAUDIO_OSCILLATORS; i++) {
-        TableEnvelope *oscillator = &voice->oscillators[i];
+        Jaudio2Oscillator *oscillator = &voice->oscillators[i];
         if (!oscillator->valid) {
             continue;
         }
 
         if (voice->started) {
-            table_envelope_advance(oscillator, system->oscillator_ticks);
+            jaudio2_oscillator_advance(oscillator, system->oscillator_ticks);
         } else {
-            table_envelope_update(oscillator);
+            jaudio2_oscillator_update(oscillator);
         }
 
         apply_oscillator(oscillator, effects);
-        if (i == 0 && table_envelope_stopped(oscillator)) {
+        if (i == 0 && jaudio2_oscillator_stopped(oscillator)) {
             return 0;
         }
     }
@@ -401,7 +311,7 @@ int jaudio_voice_update(JaudioVoice *voice, const JaudioTrack *track, const Jaud
     float vibrato = lfo_value(&voice->vibrato, track->vibrato_depth);
     float exponent =
         track->pitch + semitones / SEMITONES_PER_OCTAVE + effects[TABLE_TARGET_VIBRATO] * vibrato;
-    frame->ratio = pitch_ratio(system, effects[TABLE_TARGET_PITCH] * jaudio_pow2(exponent) * pitch);
+    frame->ratio = pitch_ratio(system, effects[TABLE_TARGET_PITCH] * jaudio2_pow2(exponent) * pitch);
     voice->started = 1;
     return 1;
 }
@@ -410,54 +320,12 @@ int jaudio_voice_update(JaudioVoice *voice, const JaudioTrack *track, const Jaud
 // Mixing
 //
 
-static int64_t ramp_into(int dsp, float scale, const float *samples, const int64_t *whole, int count,
-                         int64_t start, int64_t step, float *out)
-{
-    int64_t volume = start;
-    if (volume == 0 && step == 0) {
-        return volume;
-    }
-
-    if (dsp) {
-        for (int i = 0; i < count; i++) {
-            int64_t product = shift_right_bounded(volume, VOLUME_STEP_SHIFT) * whole[i];
-            float mixed = (float)shift_right_bounded(product, VOLUME_STEP_SHIFT);
-            out[2 * i] += mixed * scale;
-            volume += step;
-        }
-
-        return volume;
-    }
-
-    for (int i = 0; i < count; i++) {
-        float mixed = (float)volume / (RATIO_16_ONE * RATIO_16_ONE) * samples[i];
-        out[2 * i] += mixed * scale;
-        volume += step;
-    }
-
-    return volume;
-}
-
-static int64_t ramp_side(int dsp, float scale, const float *samples, const int64_t *whole, int count,
-                         int current, int delta, float *out)
-{
-    int64_t step = delta * (int64_t)RATIO_16_ONE / count;
-    return ramp_into(dsp, scale, samples, whole, count, current * (int64_t)RATIO_16_ONE, step, out);
-}
-
-static void whole_samples(int dsp, const float *samples, int count, int64_t *whole)
-{
-    for (int i = 0; dsp && i < count; i++) {
-        whole[i] = (int64_t)samples[i];
-    }
-}
-
-static void mix_auto(JaudioVoice *voice, const JaudioSystem *system, const float *samples, int count,
+static void mix_auto(Jaudio2Voice *voice, const Jaudio2System *system, const float *samples, int count,
                      float *out)
 {
     int64_t whole[RENDER_MAX_FRAME_SAMPLES];
-    whole_samples(system->dsp, samples, count, whole);
-    const int16_t *sine = jaudio_tables()->sine;
+    jaudio_whole_samples(system->dsp, samples, count, whole);
+    const int16_t *sine = jaudio2_tables()->sine;
     int pan = voice->auto_pan & AUTO_MIXER_LAST;
     int front = sine[(voice->auto_dolby & AUTO_MIXER_LAST) ^ AUTO_MIXER_LAST];
     int sides[2] = {sine[pan ^ AUTO_MIXER_LAST], sine[pan]};
@@ -466,16 +334,16 @@ static void mix_auto(JaudioVoice *voice, const JaudioSystem *system, const float
         int quadrant = (int16_t)((sides[side] * front) >> AUTO_MIXER_SHIFT);
         int step = (int16_t)shift_right_bounded((int64_t)quadrant * delta, AUTO_MIXER_SHIFT);
         int volume = (int16_t)((quadrant * voice->auto_current) >> AUTO_MIXER_SHIFT);
-        ramp_side(system->dsp, system->output_scale, samples, whole, count, volume, step, out + side);
+        jaudio_ramp_side(system->dsp, system->output_scale, samples, whole, count, volume, step, out + side);
     }
 
     voice->auto_current = voice->auto_target;
 }
 
-void jaudio_voice_mix(JaudioVoice *voice, const JaudioSystem *system, const float *samples, int count,
+void jaudio2_voice_mix(Jaudio2Voice *voice, const Jaudio2System *system, const float *samples, int count,
                       float *out)
 {
-    if (voice->mix[0] == JAUDIO_AUTO_MIXER) {
+    if (voice->mix[0] == JAUDIO2_AUTO_MIXER) {
         mix_auto(voice, system, samples, count, out);
         return;
     }
@@ -483,30 +351,7 @@ void jaudio_voice_mix(JaudioVoice *voice, const JaudioSystem *system, const floa
     jaudio_mix_lines(voice->lines, system->dsp, system->output_scale, samples, count, out);
 }
 
-void jaudio_mix_lines(JaudioLine lines[JAUDIO_MIX_LINES], int dsp, float scale, const float *samples,
-                      int count, float *out)
-{
-    int64_t whole[RENDER_MAX_FRAME_SAMPLES];
-    whole_samples(dsp, samples, count, whole);
-    for (int line = 0; line < JAUDIO_MIX_LINES; line++) {
-        JaudioLine *mixed = &lines[line];
-        float *side = mixed->bus == BUS_FRONT_LEFT ? out : mixed->bus == BUS_FRONT_RIGHT ? out + 1 : NULL;
-        if (side == NULL) {
-            continue;
-        }
-
-        int delta = (int16_t)(mixed->target - mixed->current);
-        int64_t end = ramp_side(dsp, scale, samples, whole, count, mixed->current, delta, side);
-        mixed->current = (uint16_t)shift_right_bounded(end, VOLUME_STEP_SHIFT);
-    }
-}
-
-float jaudio_output_scale(float scale, float output_gain)
-{
-    return (float)(uint16_t)(scale * output_gain) * LEVEL_TO_OUTPUT;
-}
-
-float jaudio_pow2(float x)
+float jaudio2_pow2(float x)
 {
     static const float SHIFTS[2] = {0.0f, 0.5f};
     static const float SCALES[2] = {1.0f, 0.70710677f};

@@ -1,9 +1,9 @@
-"""Load an SDAT into archive items and resolve its numbered references.
+"""Load Nitro archive items and resolve their numbered references.
 
-load() fills a new SoundArchive and records its original layout. Sequence
-archives become sound sets, while stream players retain their own channel
-lists. Sequence starts move past an initial alloctrack command in the model
-and move back when saved.
+load() fills a new SoundArchive and records the metadata needed for faithful saves. Sequence archives become sound sets.
+The model skips an initial track-allocation command and stores its mask on the sound. Saving restores the binary start.
+
+Bank wave-archive slots retain their hardware slot numbers even when preceding slots are empty.
 """
 
 from collections.abc import Callable, Sequence
@@ -26,16 +26,7 @@ from pysar_core.formats.nitro.sdat import (
 )
 from pysar_core.model.capabilities import CAPABILITIES
 from pysar_core.model.files import SoundFile, StoredFile, WaveArchive
-from pysar_core.model.items import (
-    Bank,
-    Group,
-    GroupLoad,
-    Player,
-    SequenceSound,
-    Sound,
-    SoundSet,
-    StreamSound,
-)
+from pysar_core.model.items import Bank, Group, GroupLoad, Player, SequenceSound, Sound, SoundSet, StreamSound
 from pysar_core.model.loaders import loaded_target, lookup
 from pysar_core.model.nitro.groups import group_item_of, load_of
 from pysar_core.model.nitro.layout import Gaps, Layout, Names, record_layout
@@ -52,7 +43,7 @@ if TYPE_CHECKING:
 
 ItemT = TypeVar("ItemT")
 
-MADE_UP_NAMES = {
+GENERATED_NAME_PREFIXES = {
     "sequences": "SEQ",
     "sequence_archives": "SEQARC",
     "banks": "BANK",
@@ -62,11 +53,15 @@ MADE_UP_NAMES = {
     "stream_players": "STRM_PLAYER",
     "streams": "STRM",
 }
-MADE_UP_ARCHIVED_NAME = "SEQARC_{}_SEQ_{}"
+ARCHIVED_NAME_PATTERN = "SEQARC_{}_SEQ_{}"
 
 
 def load(archive: "SoundArchive", data: Buffer) -> None:
-    """Fill a new archive, borrowing embedded file buffers from data."""
+    """Populate an archive while borrowing embedded file buffers.
+
+    Args:
+        data: Keep the buffer unchanged for the archive's lifetime. Contiguous typed views are read as bytes.
+    """
     data = view_of(data).cast("B")
     loaded = sdat.read(data)
     layout = Layout()
@@ -85,9 +80,7 @@ class _Loader:
         self.archive = archive
         self.layout = layout
         self.names = _Names(loaded.symbols, layout)
-        self.wave_archive_ids = {
-            info.file_id for info in loaded.wave_archives if info is not None
-        }
+        self.wave_archive_ids = {info.file_id for info in loaded.wave_archives if info is not None}
         self.files: dict[int, SoundFile] = {}
         self.wave_archives: list[WaveArchive | None] = []
         self.banks: list[Bank | None] = []
@@ -134,7 +127,7 @@ class _Loader:
         if gaps is not None:
             self.layout.gaps[name] = gaps
 
-        self.names.check_count(name, len(infos))
+        self.names.record_table(name, infos)
         return items
 
     def wave_archive(self, number: int) -> WaveArchive | None:
@@ -145,6 +138,7 @@ class _Loader:
         data = lookup(self.loaded.files, info.file_id, "file")
         single = bool(info.flags & WAVE_ARC_SINGLE_LOAD)
         wave_archive = WaveArchive(data, load_individually=single)
+        self.layout.wave_file_ids[wave_archive] = info.file_id
         wave_archive.name = self.names.of("wave_archives", number, wave_archive)
         unknown = info.flags & ~WAVE_ARC_SINGLE_LOAD
         if unknown:
@@ -157,8 +151,7 @@ class _Loader:
         if info is None:
             return None
 
-        # Banks address slots, not positions in the nonempty archive list.
-        # New Super Mario Bros. minigame banks can start with two empty slots.
+        # Some New Super Mario Bros. minigame banks leave their first two hardware slots empty.
         wave_archives = []
         slots = []
         for slot, archive_number in enumerate(info.wave_arc_no):
@@ -167,7 +160,7 @@ class _Loader:
 
             wave_archive = lookup(self.wave_archives, archive_number, "wave archive")
             if wave_archive is None:
-                raise FormatError(f"bank {number} references unused wave archive {archive_number}")
+                raise FormatError(f"bank {number!r} references unused wave archive {archive_number!r}")
 
             wave_archives.append(wave_archive)
             slots.append(slot)
@@ -194,9 +187,7 @@ class _Loader:
 
         count = info.num_channels
         if count > CHANNELS:
-            raise UnsupportedError(
-                f"stream player {number} has {count} channels, DS supports {CHANNELS}"
-            )
+            raise UnsupportedError(f"stream player {number!r} has {count!r} channels, expected at most {CHANNELS}")
 
         player = Player(None, stream_channels=list(info.ch_no_list[:count]))
         player.name = self.names.of("stream_players", number, player)
@@ -237,7 +228,8 @@ class _Loader:
         present = _present(sounds)
         sound_set = SoundSet(None, list(present))
         sound_set.name = self.names.of("sequence_archives", number, sound_set)
-        # An empty sequence archive has no sound that can retain its file.
+
+        # With no sounds to retain the SSAR, the set must own its file directly.
         if not present:
             sound_set.file = self.file(info.file_id)
 
@@ -317,7 +309,7 @@ class _Loader:
     def file(self, file_id: int) -> SoundFile:
         file = self.files.get(file_id)
         if file is None:
-            raise FormatError(f"file ID {file_id} does not refer to a sound file")
+            raise FormatError(f"file ID {file_id!r} does not refer to a sound file")
 
         return file
 
@@ -352,16 +344,15 @@ class _Loader:
         if list(order) == list(range(len(loaded.files))):
             return None
 
-        wave_archives = {
-            info.file_id: wave_archive
-            for info, wave_archive in zip(
-                loaded.wave_archives, self.wave_archives, strict=True
-            )
-            if info is not None and wave_archive is not None
-        }
+        wave_archives: dict[int, list[WaveArchive]] = {}
+        for info, wave_archive in zip(loaded.wave_archives, self.wave_archives, strict=True):
+            if info is not None and wave_archive is not None:
+                wave_archives.setdefault(info.file_id, []).append(wave_archive)
+
         return [
-            wave_archives.get(file_id) or self.files[file_id]
+            file
             for file_id in range(len(loaded.files))
+            for file in (wave_archives[file_id] if file_id in wave_archives else [self.files[file_id]])
         ]
 
 
@@ -378,14 +369,9 @@ class _Names:
             names = getattr(self.symbols, table)
 
         name = names[number] if number < len(names) else None
-        return name or self.made_up(item, f"{MADE_UP_NAMES[table]}_{number}")
+        return name or self.generated_name(item, f"{GENERATED_NAME_PREFIXES[table]}_{number}", name)
 
-    def name_archived(
-        self,
-        archive_number: int,
-        sound_set: SoundSet,
-        sounds: list[SequenceSound | None],
-    ) -> None:
+    def name_archived(self, archive_number: int, sound_set: SoundSet, sounds: list[SequenceSound | None]) -> None:
         symbols = self.symbols
         archives = symbols.sequence_archives if symbols is not None else []
         names: list[str | None] | None = []
@@ -395,34 +381,37 @@ class _Names:
         if names is None:
             self.layout.unnamed_sequences.add(sound_set)
             names = []
-        elif symbols is not None and len(names) != len(sounds):
+        elif symbols is not None:
             self.layout.names[sound_set] = Names(len(sounds), list(names))
 
         for index, sound in enumerate(sounds):
             if sound is not None:
                 name = names[index] if index < len(names) else None
-                made_up = MADE_UP_ARCHIVED_NAME.format(archive_number, index)
-                sound.name = name or self.made_up(sound, made_up)
+                generated = ARCHIVED_NAME_PATTERN.format(archive_number, index)
+                sound.name = name or self.generated_name(sound, generated, name)
 
-    def check_count(self, table: str, entries: int) -> None:
+    def record_table(self, table: str, infos: Sequence[object]) -> None:
         if self.symbols is None:
             return
 
+        entries = len(infos)
         names: list[str | None]
         if table == "sequence_archives":
             names = [each.name for each in self.symbols.sequence_archives]
-            self.layout.extra_sequence_names = [
-                each.sequences for each in self.symbols.sequence_archives[entries:]
-            ]
+            self.layout.unused_sequence_names = {
+                number: symbol.sequences
+                for number, symbol in enumerate(self.symbols.sequence_archives[:entries])
+                if infos[number] is None
+            }
+            self.layout.extra_sequence_names = [each.sequences for each in self.symbols.sequence_archives[entries:]]
         else:
             names = getattr(self.symbols, table)
 
-        if len(names) != entries:
-            self.layout.names[table] = Names(entries, list(names))
+        self.layout.names[table] = Names(entries, list(names))
 
-    def made_up(self, item: object, name: str) -> str:
+    def generated_name(self, item: object, name: str, original: str | None) -> str:
         if self.symbols is not None:
-            self.layout.made_up_names[item] = name
+            self.layout.generated_names[item] = (name, original)
 
         return name
 
@@ -433,8 +422,4 @@ def _present(items: Sequence[ItemT | None]) -> list[ItemT]:
 
 def _unstored(kind: type) -> dict[str, Any]:
     unstored = CAPABILITIES[Family.NITRO].unstored
-    return {
-        name: copy(value)
-        for (owner, name), value in unstored.items()
-        if issubclass(kind, owner)
-    }
+    return {name: copy(value) for (owner, name), value in unstored.items() if issubclass(kind, owner)}

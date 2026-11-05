@@ -7,7 +7,7 @@ from pysar_core.errors import UnsupportedError
 from pysar_core.formats.support import Target, platform_named, platform_support
 from pysar_core.platform import Family, Platform
 from pysar_core.sequence.languages import AnySequence
-from pysar_core.sounds import alto, jaudio, jaudio1, nitro, nw, nw4r
+from pysar_core.sounds import alto, jaudio1, jaudio2, nitro, nw, nw4r
 from pysar_core.sounds.banks import (
     ALL_VALUES,
     Area,
@@ -22,13 +22,7 @@ from pysar_core.sounds.banks import (
 )
 from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack
 from pysar_core.sounds.wave_sounds import WaveSoundData, WaveSoundEntry
-from pysar_core.sounds.waves import (
-    DSP_ADPCM,
-    DecodedWaves,
-    WaveReference,
-    Waves,
-    WaveSummary,
-)
+from pysar_core.sounds.waves import DSP_ADPCM, DecodedWaves, WaveReference, Waves, WaveSummary
 
 
 class SoundFormats(Protocol):
@@ -43,11 +37,7 @@ class SoundFormats(Protocol):
     def bank_of(self, bank: Any, waves: Waves) -> Bank: ...
 
     def stored_region(
-        self,
-        program: Program | None,
-        bank: Any,
-        contents: Any,
-        kind: ProgramKind | None = None,
+        self, program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None
     ) -> Any: ...
 
     def program_kind(self, contents: Any, number: int) -> ProgramKind | None: ...
@@ -66,9 +56,7 @@ class SoundFormats(Protocol):
 
     def archive_waves(self, wave_archive: Any) -> Waves: ...
 
-    def wave_archive_files(
-        self, contents: object
-    ) -> list[bytes | memoryview] | None: ...
+    def wave_archive_files(self, contents: object) -> list[bytes | memoryview] | None: ...
 
     def wave_file(self, stored: Buffer) -> bytes: ...
 
@@ -102,12 +90,7 @@ class SoundFormats(Protocol):
     def stream_timing(self, stream: Any) -> StreamTiming: ...
 
     def write_bank(
-        self,
-        bank: Bank,
-        target: Target,
-        *,
-        sample_format: int = DSP_ADPCM,
-        closely: bool = False,
+        self, bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, closely: bool = False
     ) -> BankFiles: ...
 
 
@@ -118,16 +101,14 @@ SOUND_FORMATS: Mapping[Family, SoundFormats] = {
     Family.CTR: nw,
     Family.CAFE: nw,
     Family.JAUDIO1: jaudio1,
-    Family.JAUDIO2: jaudio,
+    Family.JAUDIO2: jaudio2,
 }
 
 
 def sound_formats(family: Family, platform: Platform) -> SoundFormats:
     module = SOUND_FORMATS.get(family)
     if module is None or not platform_support(family, platform).versions:
-        raise UnsupportedError(
-            f"{platform_named(family, platform)} sounds aren't supported yet."
-        )
+        raise UnsupportedError(f"{platform_named(family, platform)} sounds aren't supported yet.")
 
     return module
 

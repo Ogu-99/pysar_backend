@@ -2,8 +2,8 @@
 
 #include "jaudio/jaudio1_tables.h"
 #include "jaudio/jaudio1_voice.h"
-#include "jaudio/jaudio_tables.h"
-#include "jaudio/jaudio_voice.h"
+#include "jaudio/jaudio2_tables.h"
+#include "jaudio/jaudio2_voice.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -227,13 +227,13 @@ PyObject *render_module_end_track(PyObject *module, PyObject *args)
     return render_module_leave(self, Py_NewRef(Py_None));
 }
 
-PyObject *render_module_jaudio_tables(PyObject *module, PyObject *unused)
+PyObject *render_module_jaudio2_tables(PyObject *module, PyObject *unused)
 {
     (void)module;
     (void)unused;
 
     render_build_tables();
-    const JaudioTables *tables = jaudio_tables();
+    const Jaudio2Tables *tables = jaudio2_tables();
     return Py_BuildValue("(y#y#y#)", (const char *)tables->curves, (Py_ssize_t)sizeof(tables->curves),
                          (const char *)tables->resampling, (Py_ssize_t)sizeof(tables->resampling),
                          (const char *)tables->sine, (Py_ssize_t)sizeof(tables->sine));

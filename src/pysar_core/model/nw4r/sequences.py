@@ -1,3 +1,9 @@
+"""Translate sequence track allocation between Wii archive versions.
+
+Beta archives read an alloctrack command at the sequence entry. Later versions store track flags in RSAR metadata.
+Retargeting adjusts entry offsets through history while leaving the shared sequence code unchanged.
+"""
+
 from pysar_core.errors import PysarCoreError
 from pysar_core.formats.nw4r import rsar
 from pysar_core.formats.nw4r.rseq import Rseq
@@ -10,7 +16,7 @@ from pysar_core.versions import Version
 
 
 def starts_on_alloctrack(version: Version) -> bool:
-    """Whether this version reads the track mask from sequence code."""
+    """Whether this archive version obtains reserved tracks from an entry command."""
     return not rsar.TRACK_ALLOCATION.available_in(version)
 
 
@@ -28,6 +34,7 @@ def _sequence_of(sound: SequenceSound) -> Rseq | None:
 
 
 def tracks_from_sequence(sound: SequenceSound) -> int | None:
+    """Read the entry track mask without retaining parsed contents. Return None for unreadable data."""
     sequence = _sequence_of(sound)
     if sequence is None:
         return None
@@ -46,6 +53,10 @@ def reserves_other_tracks(sound: SequenceSound) -> bool:
 
 
 def start_after_alloctrack(history: History, sound: SequenceSound) -> None:
+    """Move past an entry allocation command and store its tracks through history.
+
+    Unreadable sequence data leaves the sound unchanged.
+    """
     sequence = _sequence_of(sound)
     if sequence is None:
         return
@@ -65,6 +76,7 @@ def start_after_alloctrack(history: History, sound: SequenceSound) -> None:
 
 
 def start_on_alloctrack(history: History, sound: SequenceSound) -> None:
+    """Move back to a labeled allocation command ending at the current entry offset."""
     sequence = _sequence_of(sound)
     if sequence is None:
         return

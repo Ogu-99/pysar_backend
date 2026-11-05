@@ -1,3 +1,9 @@
+"""Write JAudio2 banks with their wave systems and samples.
+
+write_bank() builds IBNK data from playable instruments. JAudio1 writing uses this output as an intermediate before
+converting its instrument records. split_waves() unpacks the shared WSYS and AW bundle used by both model adapters.
+"""
+
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -11,16 +17,8 @@ from pysar_core.formats.jaudio import afc as afc_stream
 from pysar_core.formats.jaudio import aw, ibnk, wsys
 from pysar_core.sequence.commands import FULL_VOLUME, PAN_CENTER
 from pysar_core.sounds import envelope
-from pysar_core.sounds.banks import (
-    ALL_VALUES,
-    Bank,
-    BankFiles,
-    Instrument,
-    KeyRegion,
-    Program,
-    ProgramKind,
-)
-from pysar_core.sounds.jaudio_banks import DRUM_PAN_RANGE, PROGRAMS
+from pysar_core.sounds.banks import ALL_VALUES, Bank, BankFiles, Instrument, KeyRegion, Program, ProgramKind
+from pysar_core.sounds.jaudio2_banks import DRUM_PAN_RANGE, PROGRAMS
 from pysar_core.sounds.oscillators import (
     LEVEL_ONE,
     MODE_HOLD,
@@ -106,9 +104,7 @@ class IbnkBuilder:
     wave_of: WaveOf
     warnings: list[str] = field(default_factory=list)
     _tables: dict[Table, int] = field(default_factory=dict)
-    _oscillators: dict[tuple[object, ...], ibnk.Oscillator] = field(
-        default_factory=dict
-    )
+    _oscillators: dict[tuple[object, ...], ibnk.Oscillator] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for oscillator in self.bank.oscillators:
@@ -133,11 +129,7 @@ class IbnkBuilder:
         return self.instrument(program)
 
     def instrument(self, program: Program) -> ibnk.Instrument:
-        regions = [
-            region.instrument
-            for key_region in program
-            for region in key_region.velocities
-        ]
+        regions = [region.instrument for key_region in program for region in key_region.velocities]
         first = regions[0]
         shape = first.oscillators or Oscillators((adsr_oscillator(first),))
         if any(_shape(each) != _shape(first) for each in regions[1:]):
@@ -174,10 +166,7 @@ class IbnkBuilder:
             shifted = SEMITONE ** (wave.base_key - instrument.original_key)
             made.append(
                 ibnk.VelocityRegion(
-                    top,
-                    wave_id=wave.wave_id,
-                    volume=_volume(instrument),
-                    pitch=instrument.tune * shifted,
+                    top, wave_id=wave.wave_id, volume=_volume(instrument), pitch=instrument.tune * shifted
                 )
             )
 
@@ -200,9 +189,7 @@ class IbnkBuilder:
         sound = ibnk.PercussionKey(
             pan=max(0, min(DRUM_PAN_RANGE, round(first.pan))),
             release=0 if shape is None else shape.direct_release,
-            effects=[]
-            if shape is None
-            else [self.effect(each) for each in shape.effects],
+            effects=[] if shape is None else [self.effect(each) for each in shape.effects],
         )
         spans = _spans([(each.velocities, each) for each in key_region.velocities])
         for velocities, region in spans:
@@ -216,10 +203,7 @@ class IbnkBuilder:
             shifted = SEMITONE ** (key - instrument.original_key)
             sound.velocities.append(
                 ibnk.VelocityRegion(
-                    top,
-                    wave_id=wave.wave_id,
-                    volume=_volume(instrument),
-                    pitch=instrument.tune * shifted,
+                    top, wave_id=wave.wave_id, volume=_volume(instrument), pitch=instrument.tune * shifted
                 )
             )
 
@@ -255,8 +239,7 @@ class IbnkBuilder:
 
         offset = len(self.bank.envelope_points) * size_of(ibnk.EnvelopePoint)
         self.bank.envelope_points += [
-            ibnk.EnvelopePoint(mode=mode, time=time, value=value)
-            for mode, time, value in points
+            ibnk.EnvelopePoint(mode=mode, time=time, value=value) for mode, time, value in points
         ]
         self._tables[points] = offset
         return offset
@@ -292,13 +275,7 @@ def _record_key(oscillator: ibnk.Oscillator) -> tuple[object, ...]:
 def _shape(instrument: Instrument) -> object:
     shape = instrument.oscillators
     if shape is None:
-        return (
-            instrument.attack,
-            instrument.hold,
-            instrument.decay,
-            instrument.sustain,
-            instrument.release,
-        )
+        return (instrument.attack, instrument.hold, instrument.decay, instrument.sustain, instrument.release)
 
     return shape.slots, shape.effects
 
@@ -363,14 +340,11 @@ def write_bank(bank: Bank, *, sample_format: int | None = None, closely: bool = 
     ]
     data, offsets = aw.pack([wave_data for _, wave_data in encoded])
     records = [
-        _placed(record, offset, len(wave_data))
-        for (record, wave_data), offset in zip(encoded, offsets, strict=True)
+        _placed(record, offset, len(wave_data)) for (record, wave_data), offset in zip(encoded, offsets, strict=True)
     ]
     scene = wsys.Scene([wsys.WaveId(0, wave_id) for wave_id in range(len(records))])
     system = wsys.Wsys(groups=[wsys.WaveGroup("", records)], scenes=[scene])
-    return BankFiles(
-        ibnk.write(builder.bank), wsys.write(system) + data, builder.warnings
-    )
+    return BankFiles(ibnk.write(builder.bank), wsys.write(system) + data, builder.warnings)
 
 
 def _encoded_wave(audio: Audio, base_key: int, wave_format: int, closely: bool) -> tuple[wsys.Wave, bytes]:
@@ -379,17 +353,13 @@ def _encoded_wave(audio: Audio, base_key: int, wave_format: int, closely: bool) 
     if not count:
         raise WriteError("A wave of the bank has no samples.")
 
-    samples = (
-        audio.channels[0] if audio.channel_count == 1 else pcm.mix_down(audio.channels)
-    )
+    samples = audio.channels[0] if audio.channel_count == 1 else pcm.mix_down(audio.channels)
     loop = audio.loop
     if loop is not None:
         samples = samples[: loop[1]]
 
     loop_start = None if loop is None else loop[0]
-    encoded = afc.encode_wave(
-        samples, wave_format, loop_start=loop_start, closely=closely
-    )
+    encoded = afc.encode_wave(samples, wave_format, loop_start=loop_start, closely=closely)
     record = wsys.Wave(
         RECORD_UNKNOWN,
         wave_format=wave_format,
@@ -417,9 +387,6 @@ def split_waves(waves: bytes) -> tuple[bytes, bytes]:
 
     size = int.from_bytes(waves[4:8], "big")
     if not wsys.HEADER_SIZE <= size <= len(waves):
-        raise WriteError(
-            f"The bank's wave system declares {size} bytes, "
-            f"outside its {len(waves)} bytes of wave data."
-        )
+        raise WriteError(f"The bank's wave system declares {size} bytes, outside its {len(waves)} bytes of wave data.")
 
     return waves[:size], waves[size:]

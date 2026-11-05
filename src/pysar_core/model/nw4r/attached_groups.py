@@ -1,3 +1,9 @@
+"""Provide the family hooks for unsupported external Wii groups.
+
+Wii groups embed their files in the archive. Discovery hooks return empty results because this adapter cannot attach
+standalone group files. Exporting an external group raises UnsupportedError.
+"""
+
 from typing import TYPE_CHECKING
 
 from pysar_core.binary import Buffer

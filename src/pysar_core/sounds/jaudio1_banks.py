@@ -1,3 +1,9 @@
+"""Interpret version-0 IBNK instruments with JAudio1 playback rules.
+
+bank_of() resolves each instrument's wave system ID through NumberedWaves. Shared sample containers and region-range
+functions come from jaudio2_banks. Instrument behavior remains specific to JAudio1.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -7,21 +13,8 @@ from pysar_core.codec.audio import Audio
 from pysar_core.errors import FormatError, RenderError
 from pysar_core.formats.jaudio import aw, ibnk, ibnk0, wsys
 from pysar_core.sequence.commands import FULL_VOLUME, PAN_CENTER
-from pysar_core.sounds.banks import (
-    ALL_VALUES,
-    Bank,
-    Instrument,
-    KeyRegion,
-    Program,
-    ProgramKind,
-    VelocityRegion,
-)
-from pysar_core.sounds.jaudio_banks import (
-    NO_WAVE,
-    WaveSystemWaves,
-    region_spans,
-    wave_summary,
-)
+from pysar_core.sounds.banks import ALL_VALUES, Bank, Instrument, KeyRegion, Program, ProgramKind, VelocityRegion
+from pysar_core.sounds.jaudio2_banks import NO_WAVE, WaveSystemWaves, region_spans, wave_summary
 from pysar_core.sounds.oscillators import (
     Effect,
     Oscillator,
@@ -61,12 +54,8 @@ class WaveSystemsData:
 class NumberedWaves(WaveSystemWaves):
     def __init__(self, data: WaveSystemsData) -> None:
         groups = data.groups
-        first = next(
-            (group.system for group in groups if group is not None), wsys.Wsys()
-        )
-        super().__init__(
-            first, [None if group is None else group.data for group in groups]
-        )
+        first = next((group.system for group in groups if group is not None), wsys.Wsys())
+        super().__init__(first, [None if group is None else group.data for group in groups])
         self._records: dict[int, wsys.Wave] = {}
         self._names: dict[int, str] = {}
         self._places = {}
@@ -128,9 +117,7 @@ def _systems_of(groups: Sequence[SystemGroup | None]) -> list[wsys.Wsys]:
     return systems
 
 
-def _place_of(
-    groups: Sequence[SystemGroup | None], system: wsys.Wsys, group: int
-) -> int | None:
+def _place_of(groups: Sequence[SystemGroup | None], system: wsys.Wsys, group: int) -> int | None:
     for place, each in enumerate(groups):
         if each is not None and each.system is system and each.group == group:
             return place
@@ -192,14 +179,10 @@ class _Reading:
         self._oscillators: dict[int, Oscillator] = {}
 
     def instrument(self, instrument: ibnk0.Instrument) -> Program:
-        slots = tuple(
-            self.oscillator(each) for each in instrument.oscillators if each is not None
-        )
+        slots = tuple(self.oscillator(each) for each in instrument.oscillators if each is not None)
         effects = _effects(instrument.rands, instrument.senses)
         key_regions = []
-        for keys, region in region_spans(
-            (each.key, each) for each in instrument.key_regions
-        ):
+        for keys, region in region_spans((each.key, each) for each in instrument.key_regions):
             played = self.velocities(region.velocities, slots, effects, instrument)
             if played:
                 key_regions.append(KeyRegion(keys, played))
@@ -214,9 +197,7 @@ class _Reading:
         instrument: ibnk0.Instrument,
     ) -> tuple[VelocityRegion, ...]:
         played = []
-        for velocities, region in region_spans(
-            (each.velocity, each) for each in regions
-        ):
+        for velocities, region in region_spans((each.velocity, each) for each in regions):
             number = self._number(region)
             if number is None:
                 continue
@@ -256,9 +237,7 @@ class _Reading:
                 continue
 
             volume = sound.volume * region.volume
-            shape = Oscillators(
-                (DRUM_OSCILLATOR,), volume, pan / DRUM_PAN_RANGE, release, effects
-            )
+            shape = Oscillators((DRUM_OSCILLATOR,), volume, pan / DRUM_PAN_RANGE, release, effects)
 
             made = _instrument(number, key, sound.pitch * region.pitch, shape, pan)
             played.append(VelocityRegion(velocities, made))
@@ -301,13 +280,7 @@ class _Reading:
         return self.waves.number(region.wsys_id, region.wave_id)
 
 
-def _instrument(
-    wave: int,
-    original_key: int,
-    pitch: float,
-    shape: Oscillators,
-    pan: int = PAN_CENTER,
-) -> Instrument:
+def _instrument(wave: int, original_key: int, pitch: float, shape: Oscillators, pan: int = PAN_CENTER) -> Instrument:
     first = shape.slots[0] if shape.slots else None
     attack = hold = decay = sustain = release = FULL_VOLUME
     if first is not None and first.target == 0:
@@ -330,22 +303,14 @@ def _instrument(
     )
 
 
-def _effects(
-    rands: Sequence[ibnk0.Rand | None], senses: Sequence[ibnk0.Sense | None]
-) -> tuple[Effect, ...]:
+def _effects(rands: Sequence[ibnk0.Rand | None], senses: Sequence[ibnk0.Sense | None]) -> tuple[Effect, ...]:
     effects: list[Effect] = []
     for slot in range(ibnk0.SLOTS):
         sense = senses[slot] if slot < len(senses) else None
         rand = rands[slot] if slot < len(rands) else None
         if sense is not None:
             effects.append(
-                SenseEffect(
-                    sense.target,
-                    sense.sense_type,
-                    sense.max_point,
-                    sense.start_level,
-                    sense.end_level,
-                )
+                SenseEffect(sense.target, sense.sense_type, sense.max_point, sense.start_level, sense.end_level)
             )
 
         if rand is not None:

@@ -1,8 +1,7 @@
-"""Translate SDAT group entries into model load records.
+"""Translate Nitro group load requests between binary records and model references.
 
-load_of() resolves numbered references and maps the flags meaningful for
-each item kind. group_item_of() performs the reverse mapping. Loading keeps
-unrecognized flags separately in Layout so unchanged entries can retain them.
+load_of() resolves item numbers and recognized load flags. group_item_of() writes those fields back. Unknown fields are
+kept separately in the archive layout so unchanged requests retain their original representation.
 """
 
 from collections.abc import Callable
@@ -34,13 +33,9 @@ KINDS: dict[type, int] = {
     Bank: GROUP_ITEM_BANK,
     WaveArchive: GROUP_ITEM_WAVE_ARC,
 }
-# Flags outside this mapping are ignored by the game but retained in Layout.
+
 PARTS = {
-    GROUP_ITEM_SEQ: {
-        LOAD_SEQ: LoadFlag.SEQ,
-        LOAD_BANK: LoadFlag.BANK,
-        LOAD_WAVE: LoadFlag.WARC,
-    },
+    GROUP_ITEM_SEQ: {LOAD_SEQ: LoadFlag.SEQ, LOAD_BANK: LoadFlag.BANK, LOAD_WAVE: LoadFlag.WARC},
     GROUP_ITEM_SEQ_ARC: {LOAD_SEQ_ARC: LoadFlag.SEQ},
     GROUP_ITEM_BANK: {LOAD_BANK: LoadFlag.BANK, LOAD_WAVE: LoadFlag.WARC},
     GROUP_ITEM_WAVE_ARC: {LOAD_WAVE: LoadFlag.WARC},
@@ -50,7 +45,7 @@ ItemLookup = Callable[[str, int], object | None]
 
 
 def load_of(item: GroupItem, lookup_item: ItemLookup) -> GroupLoad:
-    """Resolve an entry, leaving unsupported item kinds as empty loads."""
+    """Resolve a group record. Unknown item kinds remain empty loads for preservation in the layout."""
     table = TABLES.get(item.type)
     found = None if table is None else lookup_item(table, item.index)
     parts = LoadFlag(0)
@@ -74,7 +69,7 @@ def kind_of(item: object) -> int | None:
 
 
 def group_item_of(load: GroupLoad, number: int) -> GroupItem | None:
-    """Return None for loads whose item kind has no SDAT group entry."""
+    """Encode recognized flags or return None when the item has no Nitro group representation."""
     kind = kind_of(load.item)
     if kind is None:
         return None
