@@ -59,15 +59,19 @@ explicit_package_bases = true
 mypy_path = "$MYPY_CONFIG_FILE_DIR/src"
 
 [tool.ruff]
-line-length = 88
+line-length = 120
 target-version = "py311"
+
+[tool.ruff.format]
+skip-magic-trailing-comma = true
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "C4", "PERF", "W505"]
 ignore = ["SIM108"]
 
 [tool.ruff.lint.pycodestyle]
-max-doc-length = 79
+max-doc-length = 120
 
 [tool.ruff.lint.isort]
 known-first-party = ["pysar_core"]
+split-on-trailing-comma = false
