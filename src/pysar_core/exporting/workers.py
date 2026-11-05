@@ -8,19 +8,16 @@ an if __name__ == "__main__" guard. WorkerError includes a remote traceback as a
 """
 
 import multiprocessing
-import multiprocessing.queues
 import queue
 import traceback
 from collections.abc import Callable, Iterator, Sequence
+from multiprocessing.queues import Queue
 from types import TracebackType
 from typing import Any, Generic, Self, TypeVar
 
 State = TypeVar("State")
 Task = TypeVar("Task")
 Result = TypeVar("Result")
-
-Tasks = multiprocessing.queues.Queue[tuple[int, Task] | None]
-Results = multiprocessing.queues.Queue[tuple[int, bool, Any]]
 
 POLL_SECONDS = 0.1
 SETUP_FAILED = -1
@@ -41,8 +38,8 @@ class WorkerPool(Generic[State, Task, Result]):
 
         context = multiprocessing.get_context("spawn")
         self._has_run = False
-        self._tasks: Tasks[Task] = context.Queue()
-        self._results: Results = context.Queue()
+        self._tasks: Queue[tuple[int, Task] | None] = context.Queue()
+        self._results: Queue[tuple[int, bool, Any]] = context.Queue()
         args = (setup, setup_args, run, self._tasks, self._results)
         self._processes = [context.Process(target=_serve, args=args, daemon=True) for _ in range(count)]
 
@@ -134,8 +131,8 @@ def _serve(
     setup: Callable[..., State],
     setup_args: tuple[Any, ...],
     run: Callable[[State, Task], Result],
-    tasks: Tasks[Task],
-    results: Results,
+    tasks: "Queue[tuple[int, Task] | None]",
+    results: "Queue[tuple[int, bool, Any]]",
 ) -> None:
     try:
         state = setup(*setup_args)
