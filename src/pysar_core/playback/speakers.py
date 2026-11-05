@@ -10,8 +10,8 @@ from types import ModuleType
 from typing import Any, Protocol
 
 from pysar_core.codec.audio import Audio, SampleArray
-from pysar_core.convert.wav import write_wav
 from pysar_core.errors import UnsupportedError
+from pysar_core.formats.wav import write_wav
 
 # The players that play a WAV file from the command line
 PLAYERS = ("afplay", "pw-play", "paplay", "aplay")

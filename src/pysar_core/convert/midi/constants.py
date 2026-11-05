@@ -1,0 +1,59 @@
+"""Define MIDI values shared by sequence and instrument-bank conversion.
+
+Controller numbers and scaling constants keep SEQ and JaiSeq conversions consistent.
+CONTROLLER_OPCODES maps supported controllers to SEQ commands.
+"""
+
+from pysar_core.sequence.commands import Opcode
+
+DEFAULT_LABEL = "SEQ"
+MICROSECONDS_PER_MINUTE = 60_000_000
+TEMPO_SIZE = 3
+MAX_TEMPO_VALUE = 0xFFFFFF
+MAX_TIMEBASE = 0xFF
+MIN_DIVIDED_TIMEBASE = (MAX_TIMEBASE + 1) // 2
+DATA_BITS = 7
+MAX_DATA = 0x7F
+BEND_CENTER = 8192
+BEND_STEP = 64
+MAX_BEND = 0x3FFF
+JAI_BEND_RANGE = 24
+SEMITONES_PER_OCTAVE = 12
+PAN_STEPS = 128
+PROGRAMS_PER_BANK = 128
+NOTE_OFF_VELOCITY = 64
+MIDI_CHANNELS = 16
+DRUM_CHANNEL = 9
+CHANNEL_ORDER = [*range(DRUM_CHANNEL), *range(DRUM_CHANNEL + 1, MIDI_CHANNELS), DRUM_CHANNEL]
+CC_BANK_SELECT = 0
+CC_MODULATION = 1
+CC_DATA_ENTRY = 6
+CC_VOLUME = 7
+CC_PAN = 10
+CC_EXPRESSION = 11
+CC_DATA_ENTRY_FINE = 38
+CC_DAMPER = 64
+CC_BRIGHTNESS = 74
+CC_NRPN_FINE = 98
+CC_NRPN = 99
+CC_RPN_FINE = 100
+CC_RPN = 101
+CC_RPG_MAKER_LOOP = 111
+CONTROLLER_OPCODES = {
+    CC_VOLUME: Opcode.VOLUME,
+    CC_EXPRESSION: Opcode.VOLUME2,
+    CC_PAN: Opcode.PAN,
+    CC_MODULATION: Opcode.MOD_DEPTH,
+    CC_BRIGHTNESS: Opcode.LPF_CUTOFF,
+    CC_DAMPER: Opcode.DAMPER,
+}
+RPN_CONTROLLERS = (CC_RPN, CC_RPN_FINE)
+RPN_BEND_RANGE = (0, 0)
+RPN_NONE = (0x7F, 0x7F)
+MASTER_VOLUME = bytes([0x7F, 0x7F, 0x04, 0x01])
+MASTER_VOLUME_LEVEL_SIZE = 2
+MASTER_VOLUME_MAX = 0x3FFF
+LOOP_START_MARKERS = {"loopstart", "loop_start", "loop start", "["}
+LOOP_END_MARKERS = {"loopend", "loop_end", "loop end", "]"}
+LOOP_START = "loopStart"
+LOOP_END = "loopEnd"

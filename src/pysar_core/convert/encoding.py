@@ -1,3 +1,9 @@
+"""Encode audio as standalone Nintendo streams and waves.
+
+Use encode() to write a WAV source or decoded Audio to a path. encode_file() returns bytes for an explicit target.
+Extensions select the format family. The target selects platform-specific versions and sample formats.
+"""
+
 import enum
 import os
 from pathlib import Path
@@ -8,7 +14,6 @@ from pysar_core.codec import nitro as ds_audio
 from pysar_core.codec import nw as nw_audio
 from pysar_core.codec import nw4r as wii_audio
 from pysar_core.codec.audio import Audio
-from pysar_core.convert.wav import read_wav
 from pysar_core.errors import UnsupportedError
 from pysar_core.filesystem import StrPath, save_file
 from pysar_core.formats import FileKind
@@ -20,31 +25,18 @@ from pysar_core.formats.nw import stm, wav
 from pysar_core.formats.nw4r import rstm, rwav
 from pysar_core.formats.nw4r.rwav import FORMAT_ADPCM, FORMAT_PCM8, FORMAT_PCM16
 from pysar_core.formats.support import Target, platform_named
+from pysar_core.formats.wav import read_wav
 from pysar_core.platform import Family, Platform
 from pysar_core.quality import Quality
 from pysar_core.versions import Version
 
-# The kinds of files encode() write
 KINDS = (FileKind.STREAM, FileKind.WAVE)
 
 VERSIONS: dict[tuple[Family, Platform], dict[FileKind, Version]] = {
-    (Family.NITRO, Platform.DS): {
-        FileKind.STREAM: strm.VERSIONS.newest,
-        FileKind.WAVE: swav.VERSIONS.newest,
-    },
-    (Family.NW4R, Platform.WII): {
-        FileKind.STREAM: rstm.VERSIONS.newest,
-        FileKind.WAVE: rwav.VERSIONS.newest,
-    },
-    (Family.CTR, Platform.THREE_DS): {
-        FileKind.STREAM: stm.VERSIONS[Family.CTR].oldest,
-        FileKind.WAVE: Version(2, 1),
-    },
-    (Family.CAFE, Platform.WII_U): {
-        FileKind.STREAM: Version(0, 3),
-        FileKind.WAVE: Version(0, 1, 1),
-    },
-
+    (Family.NITRO, Platform.DS): {FileKind.STREAM: strm.VERSIONS.newest, FileKind.WAVE: swav.VERSIONS.newest},
+    (Family.NW4R, Platform.WII): {FileKind.STREAM: rstm.VERSIONS.newest, FileKind.WAVE: rwav.VERSIONS.newest},
+    (Family.CTR, Platform.THREE_DS): {FileKind.STREAM: stm.VERSIONS[Family.CTR].oldest, FileKind.WAVE: Version(2, 1)},
+    (Family.CAFE, Platform.WII_U): {FileKind.STREAM: Version(0, 3), FileKind.WAVE: Version(0, 1, 1)},
     (Family.JAUDIO2, Platform.WII): {FileKind.STREAM: JAUDIO_VERSION},
     (Family.JAUDIO2, Platform.GAMECUBE): {FileKind.STREAM: JAUDIO_VERSION},
     (Family.JAUDIO1, Platform.GAMECUBE): {FileKind.STREAM: JAUDIO_VERSION},
@@ -59,18 +51,12 @@ PLATFORMS = {
     Family.JAUDIO1: Platform.GAMECUBE,
 }
 EXTENSIONS = {
-    kind.extension(family): (kind, family)
-    for kind in KINDS
-    for family in PLATFORMS
-    if family.letter is not None
+    kind.extension(family): (kind, family) for kind in KINDS for family in PLATFORMS if family.letter is not None
 }
 
 for _family in (Family.JAUDIO2, Family.JAUDIO1):
     EXTENSIONS[FileKind.STREAM.extension(_family)] = (FileKind.STREAM, _family)
 
-# How a loop is picked:
-#     True  => keeps the loop of the source
-#     False => plays it once and picks a start and an end
 Loop = tuple[int, int] | bool
 
 AudioSource = Audio | StrPath | Buffer
@@ -96,7 +82,6 @@ _SAMPLE_FORMAT_CODES = {
     SampleFormat.AFC_ADPCM: afc_stream.FORMAT_ADPCM,
 }
 
-# How messages name the sample formats.
 _NAMES = {
     SampleFormat.DSP_ADPCM: "DSP-ADPCM",
     SampleFormat.IMA_ADPCM: "IMA-ADPCM",
@@ -105,17 +90,14 @@ _NAMES = {
     SampleFormat.AFC_ADPCM: "AFC ADPCM4",
 }
 
-# The sample formats of the files of each family
 _NINTENDOWARE_FORMATS = (SampleFormat.DSP_ADPCM, SampleFormat.PCM16, SampleFormat.PCM8)
 _FAMILY_FORMATS = {
     Family.NITRO: (SampleFormat.IMA_ADPCM, SampleFormat.PCM16, SampleFormat.PCM8),
     Family.NW4R: _NINTENDOWARE_FORMATS,
     Family.CTR: _NINTENDOWARE_FORMATS,
     Family.CAFE: _NINTENDOWARE_FORMATS,
-    # Pysar writes JAudio2's streams in PCM16 by default
-    # like Super Mario Galaxy 2's
+    # Match the PCM16 default used by Super Mario Galaxy 2.
     Family.JAUDIO2: (SampleFormat.PCM16, SampleFormat.AFC_ADPCM),
-    # and JAudio1 in ADPCM4 like Luigi's Mansion
     Family.JAUDIO1: (SampleFormat.AFC_ADPCM,),
 }
 
@@ -123,7 +105,7 @@ _FAMILY_FORMATS = {
 def sample_formats(family: Family, kind: FileKind | None = None) -> tuple[SampleFormat, ...]:
     formats = _FAMILY_FORMATS.get(family)
     if formats is None:
-        raise UnsupportedError(f"Audio can't be written as {family.display_name} files yet")
+        raise UnsupportedError(f"cannot encode audio for family {family.display_name!r}")
 
     if family is Family.NW4R and kind is FileKind.STREAM:
         return (SampleFormat.DSP_ADPCM,)
@@ -150,11 +132,9 @@ def sample_format_code(sample_format: SampleFormat | int | None, target: Target 
 
     formats = sample_formats(target.family)
     if sample_format not in formats:
-        names = [_NAMES[each] for each in formats]
-        known = ", ".join(names)
         raise UnsupportedError(
-            f"{target.platform.value} files have no {_NAMES[sample_format]}, only "
-            f"{known}."
+            f"sample format {_NAMES[sample_format]!r} is unavailable for {target.platform.value!r}. "
+            f"Expected {' or '.join(_NAMES[each] for each in formats)}"
         )
 
     return sample_format.code
@@ -170,11 +150,14 @@ def encode(
     quality: Quality = Quality.CONSOLE,
     target: Target | None = None,
 ) -> Path:
+    """Encode audio and replace the destination file.
+
+    Args:
+        loop: True preserves the source loop. False disables it. A pair supplies exclusive sample endpoints.
+    """
     path = Path(to)
     audio = audio_of(source, loop, quality)
-    data = encode_audio(
-        audio, path.suffix, sample_format, version, quality, target=target
-    )
+    data = encode_audio(audio, path.suffix, sample_format, version, quality, target=target)
     save_file(path, data)
     return path
 
@@ -194,18 +177,9 @@ def encode_audio(
     elif target.family is family:
         version = version or target.versions.get(kind)
     else:
-        raise UnsupportedError(
-            f"{target.platform.value} files aren't {extension} files"
-        )
+        raise UnsupportedError(f"extension {extension!r} does not match target platform {target.platform.value!r}")
 
-    return encode_file(
-        audio,
-        kind,
-        target,
-        sample_format=sample_format,
-        version=version,
-        quality=quality,
-    )
+    return encode_file(audio, kind, target, sample_format=sample_format, version=version, quality=quality)
 
 
 def encode_file(
@@ -227,13 +201,15 @@ def encode_file(
     platform = target.platform
     versions = VERSIONS.get((target.family, platform))
     if versions is None:
-        raise UnsupportedError(f"Audio can't be written as {platform_named(target.family, platform)} files yet")
+        raise UnsupportedError(f"cannot encode audio for platform {platform_named(target.family, platform)!r}")
 
     if kind not in versions:
         if kind not in KINDS:
-            raise UnsupportedError(f"Cannot encode audio as {kind.name.lower()} files.")
+            raise UnsupportedError(f"cannot encode audio as file kind {kind.name.lower()!r}")
 
-        raise UnsupportedError(f"{platform_named(target.family, platform)} has no {kind.name.lower()} files.")
+        raise UnsupportedError(
+            f"file kind {kind.name.lower()!r} is unavailable for {platform_named(target.family, platform)!r}"
+        )
 
     version = version or versions[kind]
 
@@ -242,7 +218,7 @@ def encode_file(
         return _nitro_file(audio, kind, code, version, closely)
 
     if target.family is Family.JAUDIO2:
-        return _jaudio_file(audio, code, closely)
+        return _jaudio2_file(audio, code, closely)
 
     if target.family is Family.JAUDIO1:
         return _jaudio1_file(audio, code, closely)
@@ -256,17 +232,13 @@ def encode_file(
         return rwav.write(wave)
 
     if code != FORMAT_ADPCM:
-        raise UnsupportedError("Wii streams are written in DSP-ADPCM only")
+        raise UnsupportedError(f"wii streams require DSP-ADPCM, got sample format code {code!r}")
 
     stream = wii_audio.encode_stream(audio, version, closely=closely)
     return rstm.write(stream)
 
 
-def audio_of(
-    source: AudioSource,
-    loop: Loop = True,
-    quality: Quality = Quality.CONSOLE,
-) -> Audio:
+def audio_of(source: AudioSource, loop: Loop = True, quality: Quality = Quality.CONSOLE) -> Audio:
     dither = quality is Quality.BEST
     if isinstance(source, Audio):
         audio = source
@@ -282,30 +254,15 @@ def audio_of(
 
 
 def _nw_file(
-    audio: Audio,
-    kind: FileKind,
-    platform: Platform,
-    sample_format: int,
-    version: Version,
-    closely: bool,
+    audio: Audio, kind: FileKind, platform: Platform, sample_format: int, version: Version, closely: bool
 ) -> bytes:
     if kind is FileKind.STREAM:
         stream = nw_audio.encode_stream(
-            audio,
-            encoding=sample_format,
-            platform=platform,
-            version=version,
-            closely=closely,
+            audio, encoding=sample_format, platform=platform, version=version, closely=closely
         )
         return stm.write(stream)
 
-    wave = nw_audio.encode_wave(
-        audio,
-        encoding=sample_format,
-        platform=platform,
-        version=version,
-        closely=closely,
-    )
+    wave = nw_audio.encode_wave(audio, encoding=sample_format, platform=platform, version=version, closely=closely)
     return wav.write(wave)
 
 
@@ -320,25 +277,22 @@ def _nitro_file(audio: Audio, kind: FileKind, sample_format: int, version: Versi
     return swav.write(swav.Swav(wave, version))
 
 
-def _jaudio_file(audio: Audio, code: int, closely: bool) -> bytes:
+def _jaudio2_file(audio: Audio, code: int, closely: bool) -> bytes:
     stream_format = _AST_FORMATS.get(code)
     if stream_format is None:
-        raise UnsupportedError("JAudio2 streams are written in PCM16 or AFC ADPCM4")
+        raise UnsupportedError(f"jaudio2 streams require PCM16 or AFC ADPCM4, got sample format code {code!r}")
 
     return ast.write(afc.encode_stream(audio, stream_format, closely=closely))
 
 
-_AST_FORMATS = {
-    SampleFormat.PCM16.code: ast.FORMAT_PCM16,
-    SampleFormat.AFC_ADPCM.code: ast.FORMAT_ADPCM4,
-}
+_AST_FORMATS = {SampleFormat.PCM16.code: ast.FORMAT_PCM16, SampleFormat.AFC_ADPCM.code: ast.FORMAT_ADPCM4}
 
 
 def _jaudio1_file(audio: Audio, sample_format: int, closely: bool) -> bytes:
     if sample_format != SampleFormat.AFC_ADPCM.code:
-        raise UnsupportedError("JAudio1 streams are written in AFC ADPCM4 only.")
+        raise UnsupportedError(f"jaudio1 streams require AFC ADPCM4, got sample format code {sample_format!r}")
 
-    # AFC streams are always stereo including recordings of a mono source.
+    # AFC stores two channels even for a mono recording.
     if audio.channel_count == 1:
         audio = Audio([audio.channels[0]] * 2, audio.sample_rate, audio.loop)
 
@@ -348,9 +302,6 @@ def _jaudio1_file(audio: Audio, sample_format: int, closely: bool) -> bytes:
 def _kind_of(extension: str) -> tuple[FileKind, Family]:
     found = EXTENSIONS.get(extension.lower())
     if found is None:
-        known = ", ".join(EXTENSIONS)
-        raise UnsupportedError(
-            f"Audio can't be written with extension {extension!r}, only as {known}."
-        )
+        raise UnsupportedError(f"unsupported audio extension {extension!r}. Expected {' or '.join(EXTENSIONS)}")
 
     return found
