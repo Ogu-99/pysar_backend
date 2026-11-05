@@ -1,3 +1,9 @@
+"""Find JaiSeq ports and game callbacks used by reachable tracks.
+
+game_interface() follows the child-track tree and reports the ports read or written by each path.
+Port numbers combine the track path with the local port index for playback settings and editor displays.
+"""
+
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import ClassVar
@@ -53,10 +59,7 @@ class JaiGameInterface(GameInterface):
         for value in sorted(values):
             by_track.setdefault(value >> PORT_BITS, []).append(value & PORT_MASK)
 
-        parts = [
-            f"{numbered('port', ports)} of track {_track_name(track)}"
-            for track, ports in by_track.items()
-        ]
+        parts = [f"{numbered('port', ports)} of track {_track_name(track)}" for track, ports in by_track.items()]
         return listed(parts) if parts else "no ports"
 
 
@@ -65,9 +68,7 @@ def port_number(track: int, port: int) -> int:
 
 
 def game_interface(
-    sequence: Sequence,
-    start: str | Command,
-    positions: Mapping[Item, int] | None = None,
+    sequence: Sequence, start: str | Command, positions: Mapping[Item, int] | None = None
 ) -> JaiGameInterface:
     followed = follow(sequence, start, positions)
     ports = _Ports()
@@ -119,10 +120,7 @@ class _Ports:
                 _add(self.exported, path, port)
 
     def _others(self, path: Path, name: str, operands: tuple[object, ...]) -> None:
-        tables = (
-            (_READS_PARENT, _READS_CHILD, self.read_out),
-            (_WRITES_PARENT, _WRITES_CHILD, self.written_in),
-        )
+        tables = ((_READS_PARENT, _READS_CHILD, self.read_out), (_WRITES_PARENT, _WRITES_CHILD, self.written_in))
         for parents, children, found in tables:
             if name in parents and path:
                 port = _port(operands, parents[name])

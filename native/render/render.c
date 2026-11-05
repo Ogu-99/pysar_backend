@@ -169,7 +169,7 @@ int render_set_oscillators(RenderEngine *engine, int id, const TableOscillatorDa
         render_jaudio1_set_oscillators(engine, voice, oscillators, count, direct_release);
     } else {
         jaudio2_voice_set_oscillators(&voice->jaudio2, oscillators, count, direct_release,
-                                     (uint16_t)engine->system.stop_release);
+                                      (uint16_t)engine->system.stop_release);
     }
 
     return 0;
@@ -324,8 +324,7 @@ static float lfo_sum(RenderEngine *engine, Voice *voice, int target)
             continue;
         }
 
-        float value =
-            lfo_value(&voice->lfos[lfo], &settings[lfo], engine->system.smooth_lfo, &engine->random);
+        float value = lfo_value(&voice->lfos[lfo], &settings[lfo], engine->system.smooth_lfo, &engine->random);
         if (target == LFO_TARGET_VOLUME) {
             sum *= ratios_decibel(value * LFO_DECIBELS);
         } else {
@@ -426,8 +425,8 @@ static void voice_pan(const RenderSystem *system, Voice *voice, float main_gain,
                                                     ratios_dsp_value(main_gain * right, DSP_ONE)};
         for (int side = 0; side < RENDER_OUTPUT_CHANNELS; side++) {
             uint16_t previous = voice->started ? input->gains[side] : targets[side];
-            input->gains[side] = ramp_gain(previous, targets[side], system->frame_samples,
-                                           &mix->gains[channel][side], &mix->gain_deltas[channel][side]);
+            input->gains[side] = ramp_gain(previous, targets[side], system->frame_samples, &mix->gains[channel][side],
+                                           &mix->gain_deltas[channel][side]);
         }
     }
 }
@@ -482,8 +481,7 @@ static int voice_update(RenderEngine *engine, Voice *voice, FrameMix *mix)
     return 1;
 }
 
-static void mix_channel(Voice *voice, int channel, const FrameMix *mix, int count, float *samples,
-                        float *restrict out)
+static void mix_channel(Voice *voice, int channel, const FrameMix *mix, int count, float *samples, float *restrict out)
 {
     VoiceInput *input = &voice->inputs[channel];
     for (int i = 0; i < count; i++) {
@@ -579,8 +577,8 @@ static void jaudio2_mix_voice(RenderEngine *engine, Voice *voice, float *out)
 {
     const int samples = engine->system.frame_samples;
     float resampled[RENDER_MAX_FRAME_SAMPLES];
-    voice_input_resample(&voice->inputs[0], voice->waves[0], &engine->system, voice->filter_set, voice->ratio,
-                         samples, resampled);
+    voice_input_resample(&voice->inputs[0], voice->waves[0], &engine->system, voice->filter_set, voice->ratio, samples,
+                         resampled);
     jaudio2_voice_mix(&voice->jaudio2, &engine->jaudio2, resampled, samples, out);
 }
 
@@ -631,8 +629,8 @@ uint32_t render_frames(RenderEngine *engine, float *out, uint32_t frames, int un
 
             for (int channel = 0; channel < voice->channels; channel++) {
                 float resampled[RENDER_MAX_FRAME_SAMPLES];
-                voice_input_resample(&voice->inputs[channel], voice->waves[channel], &engine->system,
-                                     voice->filter_set, voice->ratio, samples, resampled);
+                voice_input_resample(&voice->inputs[channel], voice->waves[channel], &engine->system, voice->filter_set,
+                                     voice->ratio, samples, resampled);
                 mix_channel(voice, channel, &mix, samples, resampled, frame);
             }
         }

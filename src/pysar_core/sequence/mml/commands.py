@@ -1,3 +1,9 @@
+"""Parse SEQ MML commands and bounded integer expressions.
+
+CommandReader caches command readers for one dialect and parses individual lines. evaluate() accepts the integer
+expression syntax used by operands. The reading module collects Mistake messages with their source-line numbers.
+"""
+
 import operator
 import re
 from collections.abc import Callable, Mapping
@@ -44,7 +50,7 @@ from pysar_core.sequence.tracks import MAX_VELOCITY
 
 
 class Mistake(Exception):
-    """A mistake on the line being read"""
+    """Describe one MML source-line error before line numbers are attached."""
 
 
 Read = tuple[Command | Data, str | None]
@@ -54,17 +60,14 @@ _Reader = Callable[[str], Read]
 @dataclass(frozen=True, slots=True)
 class _Suffixes:
     conditional: bool = False
-    # "r" or "v" for the value, "t", "tr" or "tv" for the time
+    # Value and duration prefixes are independent. Each selects literal or random or variable input.
     value: str | None = None
     time: str | None = None
 
+
 _SUFFIXES = {
     suffix: suffix.removeprefix("_")
-    for suffix in (
-        CONDITIONAL_SUFFIX,
-        *VALUE_SUFFIXES.values(),
-        *TIME_SUFFIXES.values(),
-    )
+    for suffix in (CONDITIONAL_SUFFIX, *VALUE_SUFFIXES.values(), *TIME_SUFFIXES.values())
 }
 
 
@@ -134,14 +137,14 @@ def _command_reader(word: str, name: str, dialect: Dialect) -> _Reader:
         found = _read_opcode(base)
         _check_known(word, dialect.stores(found), dialect)
     else:
-        raise Mistake(f"The command {word} is unknown.")
+        raise Mistake(f"unknown command {word!r}")
 
     return _simple_reader(word, found, suffixes, dialect)
 
 
 def _check_known(word: str, known: bool, dialect: Dialect) -> None:
     if not known:
-        raise Mistake(f"{word} isn't a command of the {dialect.name}'s sequences.")
+        raise Mistake(f"command {word!r} is unavailable in {dialect.name!r}")
 
 
 def _split_suffixes(name: str) -> tuple[str, _Suffixes]:
@@ -156,30 +159,30 @@ def _split_suffixes(name: str) -> tuple[str, _Suffixes]:
         kind = _SUFFIXES[suffix]
         if kind == "if":
             if conditional:
-                raise Mistake("The suffix _if appears twice.")
+                raise Mistake("suffix _if is repeated")
 
             conditional = True
         elif kind in ("r", "v"):
             if value is not None:
-                raise Mistake("A command can only have one of _r and _v.")
+                raise Mistake("command cannot combine _r and _v suffixes")
 
             value = kind
         else:
             if time is not None:
-                raise Mistake("A command can only have one of _t, _tr and _tv.")
+                raise Mistake("command accepts only one duration suffix: _t or _tr or _tv")
 
             time = kind
 
 
 def _switch_reader(word: str, opcode: int, value: int, suffixes: _Suffixes) -> _Reader:
     if suffixes.value or suffixes.time:
-        raise Mistake(f"{word} takes no arguments.")
+        raise Mistake(f"command {word!r} does not accept arguments")
 
     conditional = suffixes.conditional
 
     def read_switch(rest: str) -> Read:
         if rest:
-            raise Mistake(f"{word} takes no arguments.")
+            raise Mistake(f"command {word!r} does not accept arguments")
 
         return Simple(opcode, value, conditional=conditional), None
 
@@ -188,10 +191,10 @@ def _switch_reader(word: str, opcode: int, value: int, suffixes: _Suffixes) -> _
 
 def _note_reader(word: str, key: int, suffixes: _Suffixes) -> _Reader:
     if not 0 <= key <= MAX_KEY:
-        raise Mistake(f"{word} is outside the keys 0 to {MAX_KEY}.")
+        raise Mistake(f"note {word!r} is outside MIDI keys 0..{MAX_KEY}")
 
     if suffixes.time:
-        raise Mistake("Notes can't take a time.")
+        raise Mistake("notes do not accept duration suffixes")
 
     shape = _Shape(word, suffixes, fixed=1, has_value=True)
     conditional = suffixes.conditional
@@ -215,7 +218,7 @@ def _note_reader(word: str, key: int, suffixes: _Suffixes) -> _Reader:
 
 def _control_reader(word: str, base: str, suffixes: _Suffixes) -> _Reader:
     if suffixes.value or suffixes.time:
-        raise Mistake(f"{word} only takes the suffix _if.")
+        raise Mistake(f"command {word!r} accepts only the _if suffix")
 
     conditional = suffixes.conditional
     if base == "alloc_track":
@@ -249,7 +252,7 @@ def _control_reader(word: str, base: str, suffixes: _Suffixes) -> _Reader:
 
 def _ex_reader(word: str, opcode: int, suffixes: _Suffixes, dialect: Dialect) -> _Reader:
     if suffixes.time:
-        raise Mistake(f"{word} can't take a time.")
+        raise Mistake(f"command {word!r} does not accept a duration suffix")
 
     conditional = suffixes.conditional
     if opcode in VARIABLE_EX_OPCODES:
@@ -294,7 +297,7 @@ def _simple_reader(word: str, opcode: int, suffixes: _Suffixes, dialect: Dialect
     encoding = encoding_of(opcode)
     takes_time = opcode in U8_OPCODES and dialect.has_times
     if suffixes.time and not takes_time:
-        raise Mistake(f"{word} can't take a time.")
+        raise Mistake(f"command {word!r} does not accept a duration suffix")
 
     conditional = suffixes.conditional
     shape = _Shape(word, suffixes, has_value=encoding is not None)
@@ -306,21 +309,14 @@ def _simple_reader(word: str, opcode: int, suffixes: _Suffixes, dialect: Dialect
 
         return read_bare
 
-    # Unqualified commands accept random ranges or timed values when the
-    # argument count identifies the form unambiguously.
+    # Without suffixes the argument count distinguishes random ranges from timed values.
     plain = not suffixes.value and not suffixes.time
     implicit_shapes: dict[int, _Shape] = {}
     if plain and encoding is Encoding.VARIABLE_LENGTH:
-        implicit_shapes[2] = _Shape(
-            word, _Suffixes(conditional, value="r"), has_value=True
-        )
+        implicit_shapes[2] = _Shape(word, _Suffixes(conditional, value="r"), has_value=True)
     elif plain and takes_time:
-        implicit_shapes[2] = _Shape(
-            word, _Suffixes(conditional, time="t"), has_value=True
-        )
-        implicit_shapes[3] = _Shape(
-            word, _Suffixes(conditional, time="tr"), has_value=True
-        )
+        implicit_shapes[2] = _Shape(word, _Suffixes(conditional, time="t"), has_value=True)
+        implicit_shapes[3] = _Shape(word, _Suffixes(conditional, time="tr"), has_value=True)
 
     lowest, highest = encoding.minimum, encoding.maximum
 
@@ -342,14 +338,14 @@ def _simple_reader(word: str, opcode: int, suffixes: _Suffixes, dialect: Dialect
 def _read_opcode(text: str) -> int:
     try:
         opcode = int(text, 16)
-    except ValueError:
-        raise Mistake(f"The command {text} is unknown.") from None
+    except ValueError as error:
+        raise Mistake(f"unknown command {text!r}") from error
 
     if opcode <= MAX_KEY or opcode in UNNAMED_OPCODES or opcode > 0xFF:
-        raise Mistake(f"{text} isn't the opcode of a command with one argument.")
+        raise Mistake(f"opcode {text!r} does not represent a single-argument command")
 
     if NAMES.get(opcode) in CONTROL_NAMES:
-        raise Mistake(f"Write {NAMES[opcode]} instead of {text}.")
+        raise Mistake(f"opcode {text!r} has a named command. Use {NAMES[opcode]!r}")
 
     return opcode
 
@@ -358,18 +354,18 @@ def _read_raw(text: str, dialect: Dialect) -> Command | Data:
     digits = re.sub(r"\s", "", text).removeprefix("0x").removeprefix("0X")
     try:
         data = bytes.fromhex(digits)
-    except ValueError:
-        raise Mistake("raw takes an even number of hexadecimal digits.") from None
+    except ValueError as error:
+        raise Mistake(f"raw requires hexadecimal byte pairs, got {text!r}") from error
 
     if not data:
-        raise Mistake("raw needs at least one byte.")
+        raise Mistake("raw requires at least one byte")
 
     try:
         command, end = decode_command(data, 0, dialect)
     except (FormatError, UnsupportedError):
         return Data(data)
 
-    # A jump needs a label to point at which raw bytes don't have
+    # Raw branch bytes cannot carry a label reference.
     if end != len(data) or isinstance(command, Jump | OpenTrack):
         return Data(data)
 
@@ -401,16 +397,9 @@ def _number(text: str) -> int:
 class _Shape:
     __slots__ = ("expected", "suffixes", "word")
 
-    def __init__(
-        self,
-        word: str,
-        suffixes: _Suffixes,
-        *,
-        fixed: int = 0,
-        has_value: bool = False,
-    ) -> None:
+    def __init__(self, word: str, suffixes: _Suffixes, *, fixed: int = 0, has_value: bool = False) -> None:
         if suffixes.value and not has_value:
-            raise Mistake(f"{word} has no value that _r or _v could replace.")
+            raise Mistake(f"command {word!r} has no argument for an _r or _v suffix")
 
         expected = fixed
         if has_value:
@@ -425,7 +414,7 @@ class _Shape:
         expected = self.expected
         if len(texts) != expected:
             noun = "argument" if expected == 1 else "arguments"
-            raise Mistake(f"{self.word} takes {expected} {noun}, not {len(texts)}.")
+            raise Mistake(f"command {self.word!r} requires {expected} {noun}, got {len(texts)}")
 
         return _Arguments(texts, self.suffixes)
 
@@ -436,7 +425,6 @@ class _Arguments:
     def __init__(self, texts: list[str], suffixes: _Suffixes) -> None:
         self.texts = texts
         self.suffixes = suffixes
-        # The place of the text to take next
         self.position = 0
 
     def _take(self) -> tuple[str, int]:
@@ -448,16 +436,15 @@ class _Arguments:
         text, number = self._take()
         if not encoding.minimum <= number <= encoding.maximum:
             low, high = encoding.minimum, encoding.maximum
-            raise Mistake(f"{text} is outside the range {low} to {high}.")
+            raise Mistake(f"argument must be {low}..{high}, got {text!r}")
 
         return number
 
     def velocity(self) -> int:
-        # Bytecode allows velocities above 127, but bank ranges end there.
-        # Larger stored velocities round-trip through raw bytes.
+        # Velocities above 127 are stored as raw commands to preserve bytes outside instrument ranges.
         text, velocity = self._take()
         if not 0 <= velocity <= MAX_VELOCITY:
-            raise Mistake(f"{text} is outside the velocities 0 to {MAX_VELOCITY}.")
+            raise Mistake(f"velocity must be 0..{MAX_VELOCITY}, got {text!r}")
 
         return velocity
 
@@ -483,12 +470,12 @@ class _Arguments:
         return None
 
     def track_mask(self) -> int:
-        # Pysar writes the mask in binary, without 0b
+        # Generated track masks omit 0b and must still be read as binary.
         text = self.texts[self.position].replace(" ", "")
         if text and set(text) <= {"0", "1"}:
             digits = text.lstrip("0")
             if len(digits) > 16:
-                raise Mistake("The track mask is outside the range 0 to 65535.")
+                raise Mistake(f"track mask must be 0..65535, got {text!r}")
 
             self.position += 1
             return int(digits, 2) if digits else 0
@@ -500,10 +487,6 @@ class _Arguments:
         self.position += 1
         return text
 
-
-#
-# Expressions
-#
 
 _TOKEN = re.compile(
     r"\s*(?:(?P<number>0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)"
@@ -531,11 +514,7 @@ _BINARY = {
     "//": (6, operator.floordiv),
     "%": (6, operator.mod),
 }
-_UNARY: dict[str, Callable[[int], int]] = {
-    "-": operator.neg,
-    "+": operator.pos,
-    "~": operator.invert,
-}
+_UNARY: dict[str, Callable[[int], int]] = {"-": operator.neg, "+": operator.pos, "~": operator.invert}
 
 
 def evaluate(text: str, constants: Mapping[str, int]) -> int:
@@ -552,7 +531,7 @@ class _Expression:
         while position < end:
             match = _TOKEN.match(text, position)
             if match is None:
-                raise Mistake(f"{self.text} isn't a number.")
+                raise Mistake(f"expected an integer expression, got {self.text!r}")
 
             kind = match.lastgroup or ""
             self.tokens.append((kind, match.group(kind)))
@@ -563,11 +542,11 @@ class _Expression:
 
     def evaluate(self) -> int:
         if not self.tokens:
-            raise Mistake("An argument is empty.")
+            raise Mistake("expected an argument before the end of the expression")
 
         value = self._binary(1)
         if self.position < len(self.tokens):
-            raise Mistake(f"{self.text} isn't a number.")
+            raise Mistake(f"expected an integer expression, got {self.text!r}")
 
         return value
 
@@ -578,15 +557,15 @@ class _Expression:
             precedence, apply = _BINARY[token]
             right = self._binary(precedence + 1)
             if token in ("<<", ">>") and right > MAX_SHIFT:
-                raise Mistake(f"{self.text} shifts too far.")
+                raise Mistake(f"shift count exceeds the expression limit in {self.text!r}")
 
             try:
                 left = apply(left, right)
-            except (ZeroDivisionError, ValueError):
-                raise Mistake(f"{self.text} can't be calculated.") from None
+            except (ZeroDivisionError, ValueError) as error:
+                raise Mistake(f"cannot evaluate arithmetic in {self.text!r}") from error
 
             if abs(left) > MAX_MAGNITUDE:
-                raise Mistake(f"{self.text} is too large.")
+                raise Mistake(f"integer exceeds the expression limit in {self.text!r}")
 
         return left
 
@@ -595,7 +574,7 @@ class _Expression:
         if token in _UNARY or token == "(":
             self.depth += 1
             if self.depth > MAX_DEPTH:
-                raise Mistake(f"{self.text} nests too deeply.")
+                raise Mistake(f"expression exceeds the nesting limit in {self.text!r}")
 
             value = self._nested(token)
             self.depth -= 1
@@ -603,7 +582,7 @@ class _Expression:
 
         if kind == "number":
             if len(token) > MAX_NUMBER_LENGTH:
-                raise Mistake(f"{self.text} is too large.")
+                raise Mistake(f"integer exceeds the expression limit in {self.text!r}")
 
             prefixed = token[:2].lower() in ("0x", "0b")
             return int(token, 0) if prefixed else int(token)
@@ -611,7 +590,7 @@ class _Expression:
         if kind == "name" and token in self.constants:
             return self.constants[token]
 
-        raise Mistake(f"{self.text} isn't a number.")
+        raise Mistake(f"expected an integer expression, got {self.text!r}")
 
     def _nested(self, token: str) -> int:
         if token in _UNARY:
@@ -619,7 +598,7 @@ class _Expression:
 
         value = self._binary(1)
         if self._next()[1] != ")":
-            raise Mistake(f"{self.text} is missing a ).")
+            raise Mistake(f"missing closing parenthesis in {self.text!r}")
 
         return value
 
@@ -631,7 +610,7 @@ class _Expression:
 
     def _next(self) -> tuple[str, str]:
         if self.position >= len(self.tokens):
-            raise Mistake(f"{self.text} ends too early.")
+            raise Mistake(f"incomplete expression {self.text!r}")
 
         token = self.tokens[self.position]
         self.position += 1

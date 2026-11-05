@@ -8,13 +8,7 @@
 // Leaves a part of the envelope as it is. Used for notes that continue
 #define ENVELOPE_KEEP (-1)
 
-typedef enum {
-    ENVELOPE_ATTACK,
-    ENVELOPE_HOLD,
-    ENVELOPE_DECAY,
-    ENVELOPE_SUSTAIN,
-    ENVELOPE_RELEASE
-} EnvelopeStatus;
+typedef enum { ENVELOPE_ATTACK, ENVELOPE_HOLD, ENVELOPE_DECAY, ENVELOPE_SUSTAIN, ENVELOPE_RELEASE } EnvelopeStatus;
 
 typedef struct {
     EnvelopeStatus status;

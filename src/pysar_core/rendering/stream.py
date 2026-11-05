@@ -1,14 +1,14 @@
+"""Render decoded stream tracks with their channel routing.
+
+StreamRenderer applies track selection and console mix settings. JAudio channel routing follows its own volume and
+panning rules.
+"""
+
 from collections.abc import Sequence
 
 from pysar_core.codec.audio import Audio
 from pysar_core.rendering import _engine
-from pysar_core.rendering.engine import (
-    DEFAULT_PAN_CURVE,
-    DEFAULT_PAN_MODE,
-    TRACK_PARAMETERS,
-    Renderer,
-    sound_pan,
-)
+from pysar_core.rendering.engine import DEFAULT_PAN_CURVE, DEFAULT_PAN_MODE, TRACK_PARAMETERS, Renderer, sound_pan
 from pysar_core.rendering.systems import WII, SoundSystem
 from pysar_core.sequence.commands import FULL_VOLUME
 from pysar_core.sequence.events import TrackParameter
@@ -19,7 +19,7 @@ ENVELOPE = (127, 0, 127, 127, 127)
 AUTO_MIXER = 0xFFFF
 PAIR_PANS = (0.0, 1.0)
 MIDDLE = 0.5
-# one panned to both.
+# A single JAudio1 channel feeds both stereo outputs.
 JAUDIO1_PAIR_LINES = ((0x0100,), (0x0200,))
 JAUDIO1_SINGLE_LINES = (0x0150, 0x0210)
 JAUDIO1_MIX_LINES = 6
@@ -47,7 +47,6 @@ class StreamRenderer(Renderer):
             if track_volumes is not None and number < len(track_volumes):
                 gain = track_volumes[number]
 
-            # A track the game turns all the way down plays nothing
             if gain <= 0:
                 continue
 

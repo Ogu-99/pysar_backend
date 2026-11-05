@@ -1,3 +1,8 @@
+"""Retain standalone JaiSeq bytecode files.
+
+read() and write() preserve raw BMS bytes. Instruction decoding belongs to sequence.jaiseq.
+"""
+
 from dataclasses import dataclass
 
 from pysar_core.binary import Buffer

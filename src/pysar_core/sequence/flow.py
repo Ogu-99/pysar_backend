@@ -1,3 +1,9 @@
+"""Describe the reachable branches and tracks of a SEQ program.
+
+flow_of() builds a SequenceFlow from an entry point. Positions are indexes into Sequence.commands.
+by_lines() converts those indexes to the line numbers of an MML listing for editor displays.
+"""
+
 import enum
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -36,9 +42,7 @@ class SequenceFlow:
 
 
 def flow_of(
-    sequence: Sequence,
-    start: str | Command,
-    positions: Mapping[Command | Data, int] | None = None,
+    sequence: Sequence, start: str | Command, positions: Mapping[Command | Data, int] | None = None
 ) -> SequenceFlow:
     if positions is None:
         positions = sequence.positions()
@@ -46,9 +50,7 @@ def flow_of(
     first, _ = start_of(sequence, start, None, positions)
     dialect = sequence.dialect
     commands = sequence.commands
-    followed = levels.follow(
-        commands, positions, dialect.call_stack_depth, dialect.marks_loops, first
-    )
+    followed = levels.follow(commands, positions, dialect.call_stack_depth, dialect.marks_loops, first)
     edges = set()
     for source, target in followed.branches:
         command = commands[source]
@@ -69,10 +71,7 @@ def flow_of(
 
 def by_lines(flow: SequenceFlow, lines: list[int]) -> SequenceFlow:
     tracks = {lines[place]: numbers for place, numbers in flow.tracks.items()}
-    edges = frozenset(
-        replace(edge, source=lines[edge.source], target=lines[edge.target])
-        for edge in flow.edges
-    )
+    edges = frozenset(replace(edge, source=lines[edge.source], target=lines[edge.target]) for edge in flow.edges)
     return SequenceFlow(tracks, edges)
 
 

@@ -1,17 +1,15 @@
+"""Encode Wii sound references and offset-based tables.
+
+Format records use these binary field factories to read and write relative references. The active base and version
+control how offsets are interpreted. Table annotations expose ordinary Python lists.
+"""
+
 import struct
 from types import UnionType
 from typing import Annotated, Any, TypeVar, Union, get_args, get_origin
 
 from pysar_core.binary import BinaryWriter, Slot
-from pysar_core.binary.structs import (
-    Kind,
-    ReadContext,
-    StructKind,
-    Wrapper,
-    WriteContext,
-    add_to_path,
-    kind_of,
-)
+from pysar_core.binary.structs import Kind, ReadContext, StructKind, Wrapper, WriteContext, add_to_path, kind_of
 from pysar_core.errors import FormatError, PysarCoreError, UnsupportedError, WriteError
 from pysar_core.formats.nw4r.references import REF_FORMAT, REF_OFFSET, DataRef
 
@@ -27,15 +25,8 @@ MAX_TYPED_OFFSET = 0xFFFF
 NO_TYPED_OFFSET = (0, 0, 0)
 
 
-#
-# References
-#
-
-
 class _DataRefKind(Kind):
-    def __init__(
-        self, targets: dict[int, Kind], *, optional: bool, local: bool
-    ) -> None:
+    def __init__(self, targets: dict[int, Kind], *, optional: bool, local: bool) -> None:
         self.targets = targets
         self.optional = optional
         self.local = local
@@ -58,21 +49,21 @@ class _DataRefKind(Kind):
             if self.optional:
                 return None
 
-            raise FormatError("A required reference is null", offset=offset)
+            raise FormatError("a required reference is null", offset=offset)
 
         base = context.struct_start if self.local else context.required_base
         target = ref.resolve(base, source_offset=offset)
         assert target is not None
         kind = self.targets.get(ref.data_type)
         if kind is None:
-            raise FormatError(f"Unknown data type {ref.data_type}", offset=offset)
+            raise FormatError(f"unknown data type {ref.data_type}", offset=offset)
 
         return context.read(kind, target)
 
     def encode(self, context: WriteContext, value: Any, offset: int) -> tuple[Any, ...]:
         if value is None:
             if not self.optional:
-                raise WriteError("A required reference has no value")
+                raise WriteError("a required reference has no value")
 
             return 0, 0, 0
 
@@ -94,8 +85,7 @@ class _RefWrapper(Wrapper):
     def wrap(self, inner: Any) -> Kind:
         choices = _choices(inner)
         if len(choices) == 1:
-            return _DataRefKind(
-                {0: kind_of(choices[0])}, optional=self.optional, local=self.local)
+            return _DataRefKind({0: kind_of(choices[0])}, optional=self.optional, local=self.local)
 
         targets = _targets(choices)
         return _DataRefKind(targets, optional=self.optional, local=self.local)
@@ -120,14 +110,14 @@ class _OffsetKind(Kind):
             if self.optional:
                 return None
 
-            raise FormatError("A required offset is 0", offset=offset)
+            raise FormatError("a required offset is 0", offset=offset)
 
         return context.read(self.target, context.required_base + relative)
 
     def encode(self, context: WriteContext, value: Any, offset: int) -> tuple[Any, ...]:
         if value is None:
             if not self.optional:
-                raise WriteError("A required offset has no value")
+                raise WriteError("a required offset has no value")
 
             return (0,)
 
@@ -148,7 +138,7 @@ class _OffsetWrapper(Wrapper):
         if self.optional:
             choices = _choices(inner)
             if len(choices) != 1:
-                raise TypeError("An untyped offset must have exactly one target type")
+                raise TypeError("an untyped offset must have exactly one target type")
 
             (inner,) = choices
 
@@ -175,21 +165,21 @@ class _TypedOffsetKind(Kind):
     def decode(self, context: ReadContext, values: tuple[Any, ...], offset: int) -> Any:
         data_type, middle, relative = values
         if middle:
-            raise UnsupportedError(f"A typed offset has {middle} in its second byte, not 0", offset=offset)
+            raise UnsupportedError(f"a typed offset has {middle} in its second byte, not 0", offset=offset)
 
         if self.optional and values == NO_TYPED_OFFSET:
             return None
 
         kind = self.targets.get(data_type)
         if kind is None:
-            raise FormatError(f"Unknown data type {data_type}", offset=offset)
+            raise FormatError(f"unknown data type {data_type}", offset=offset)
 
         return context.read(kind, context.required_base + relative)
 
     def encode(self, context: WriteContext, value: Any, offset: int) -> tuple[Any, ...]:
         if value is None:
             if not self.optional:
-                raise WriteError("A required typed offset has no value")
+                raise WriteError("a required typed offset has no value")
 
             return NO_TYPED_OFFSET
 
@@ -218,7 +208,7 @@ def fill_data_ref(writer: BinaryWriter, offset: int, data_type: int, relative: i
 
 def fill_typed_offset(writer: BinaryWriter, slot: Slot, data_type: int, offset: int) -> None:
     if offset > MAX_TYPED_OFFSET:
-        raise WriteError(f"Offsets beyond 0x{MAX_TYPED_OFFSET:X} can't be written, got 0x{offset:X}")
+        raise WriteError(f"offsets beyond 0x{MAX_TYPED_OFFSET:X} can't be written, got 0x{offset:X}")
 
     writer.fill(slot, data_type, 0, offset)
 
@@ -235,10 +225,10 @@ def _targets(choices: list[Any]) -> dict[int, Kind]:
     for choice in choices:
         data_type = getattr(choice, "DATA_TYPE", None)
         if not isinstance(data_type, int) or not 0 <= data_type <= 0xFF:
-            raise TypeError(f"{choice!r} needs a DATA_TYPE between 0 and 255")
+            raise TypeError(f"reference type {choice!r} needs a DATA_TYPE between 0 and 255")
 
         if data_type in targets:
-            raise TypeError(f"Reference targets share DATA_TYPE {data_type}")
+            raise TypeError(f"reference targets share DATA_TYPE {data_type}")
 
         targets[data_type] = kind_of(choice)
 
@@ -253,7 +243,7 @@ def _target_of(targets: dict[int, Kind], value: Any) -> tuple[int, Kind]:
         if isinstance(kind, StructKind) and isinstance(value, kind.cls):
             return data_type, kind
 
-    raise WriteError(f"A reference can't point at {type(value).__name__}")
+    raise WriteError(f"a reference can't point at {type(value).__name__}")
 
 
 Ref = Annotated[T, _RefWrapper(optional=False)]
@@ -265,20 +255,15 @@ TypedOffset = Annotated[T, _TypedOffsetWrapper(optional=False)]
 OptionalTypedOffset = Annotated[T | None, _TypedOffsetWrapper(optional=True)]
 
 
-#
-# Tables
-#
-
-
 class _TableKind(Kind):
     def __init__(self, item: Kind) -> None:
         item_format = item.format
         if item_format is None:
-            raise TypeError("Tables can only hold values of a fixed size")
+            raise TypeError("tables can only hold values of a fixed size")
 
         item_size = struct.calcsize("<" + item_format)
         if item_size == 0:
-            raise TypeError("Table items must occupy at least one byte")
+            raise TypeError("table items must occupy at least one byte")
 
         self.item = item
         self.item_format = item_format
@@ -315,17 +300,12 @@ class _TableKind(Kind):
 
 class _TableWrapper(Wrapper):
     def wrap(self, inner: Any) -> Kind:
-        # Table[X] annotates list[X]
+        # The field factory keeps Table[X] compatible with list[X] annotations.
         (item,) = get_args(inner)
         return _TableKind(kind_of(item))
 
 
 Table = Annotated[list[T], _TableWrapper()]
-
-
-#
-# Single fields
-#
 
 
 class NullRef(Kind):
@@ -348,7 +328,7 @@ class NullRef(Kind):
 
     def decode(self, context: ReadContext, values: tuple[Any, ...], offset: int) -> Any:
         if not DataRef(*values).is_null:
-            raise UnsupportedError(f"{self.table} tables are not supported", offset=offset)
+            raise UnsupportedError(f"unsupported table type {self.table!r}", offset=offset)
 
         return None
 

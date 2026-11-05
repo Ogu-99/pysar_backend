@@ -1,3 +1,9 @@
+"""Adapt Wii sound files to playable banks and streams.
+
+The family registry uses this module for RWAV and related NintendoWare resources. Bank writing applies version-specific
+limits and reports settings that older layouts cannot preserve.
+"""
+
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from functools import partial
@@ -56,25 +62,10 @@ from pysar_core.sounds.banks import (
     overlap,
 )
 from pysar_core.sounds.programs import check_bank_programs, with_instruments
-from pysar_core.sounds.streams import (
-    Stream,
-    StreamLayout,
-    StreamTiming,
-    StreamTrack,
-    stereo_pairs,
-)
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData, WaveSoundEntry
-from pysar_core.sounds.waves import (
-    DSP_ADPCM,
-    DecodedCache,
-    FileWaves,
-    WaveReference,
-    Waves,
-    WaveSummary,
-    check_loop,
-)
+from pysar_core.sounds.waves import DSP_ADPCM, DecodedCache, FileWaves, WaveReference, Waves, WaveSummary, check_loop
 from pysar_core.versions import Feature, Version
-
 
 Part = tuple[range, Region | None]
 WAVE_SOUND_ENTRY = Wsd
@@ -158,11 +149,6 @@ def _summary(info: WaveInfo) -> WaveSummary:
     return WaveSummary(info.sample_rate, sample_count, len(info.channels), loops)
 
 
-#
-# Banks
-#
-
-
 def bank_instruments(contents: object) -> list[Region | None] | None:
     return contents.instruments if isinstance(contents, Rbnk) else None
 
@@ -193,8 +179,7 @@ def bank_of(bank: Rbnk, waves: Waves) -> Bank:
     programs = []
     for region in bank.instruments:
         key_regions = []
-        # The first split is by key and the second by velocity. Like the game,
-        # nothing looks into tables nested deeper.
+        # The game reads one key split and one velocity split. Deeper tables are not playable.
         for keys, key_part in _splits(region):
             velocity_regions = []
             for velocities, part in _splits(key_part):
@@ -240,13 +225,7 @@ def _kind_of(region: Region | None, version: Version) -> ProgramKind | None:
     return ProgramKind.KEY_REGIONS
 
 
-def write_bank(
-    bank: Bank,
-    target: Target,
-    *,
-    sample_format: int = DSP_ADPCM,
-    closely: bool = False,
-) -> BankFiles:
+def write_bank(bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, closely: bool = False) -> BankFiles:
     check_bank_programs(bank)
     version = target.version(FileKind.BANK)
     programs, warnings, close = _playable_programs(bank.programs, version)
@@ -254,10 +233,7 @@ def write_bank(
     warnings += mono_warnings
 
     contents = bank_file(programs, version)
-    waves = [
-        encode_wave(item, sample_format=sample_format, closely=closely)
-        for item in audio
-    ]
+    waves = [encode_wave(item, sample_format=sample_format, closely=closely) for item in audio]
     if not rbnk.WAVE_ARCHIVES.available_in(version):
         contents.waves, samples = pack_waves(waves)
         return BankFiles(rbnk.write(contents), samples, warnings, close)
@@ -278,16 +254,13 @@ def bank_file(programs: Sequence[Program | None], version: Version) -> Rbnk:
 def program_region(program: Program | None, version: Version, kind: ProgramKind | None = None) -> Region | None:
     for change in _changes(version):
         if program is not None and change.apply(program) != program:
-            raise WriteError(f"RBNK version {version} banks {change.cant}.")
+            raise WriteError(f"banks with RBNK version {version} {change.cant}")
 
     return _region_of(program, version, kind)
 
 
 def stored_region(
-    program: Program | None,
-    bank: Rbnk,
-    contents: Rbnk,
-    kind: ProgramKind | None = None,
+    program: Program | None, bank: Rbnk, contents: Rbnk, kind: ProgramKind | None = None
 ) -> Region | None:
     return program_region(program, contents.version, kind)
 
@@ -324,18 +297,14 @@ def _spans(table: RangeTable | IndexTable) -> list[range]:
         lows = [ALL_VALUES.start, *(key + 1 for key in table.keys[:-1])]
         return [range(low, key + 1) for low, key in zip(lows, table.keys, strict=True)]
 
-    return [
-        range(table.min + index, table.min + index + 1)
-        for index in range(len(table.regions))
-    ]
+    return [range(table.min + index, table.min + index + 1) for index in range(len(table.regions))]
 
 
 def _region_of(program: Program | None, version: Version, kind: ProgramKind | None = None) -> Region | None:
     key_parts: list[Part] = []
     for key_region in program or ():
         velocity_parts: list[Part] = [
-            (region.velocities, _inst_param(region.instrument))
-            for region in key_region.velocities
+            (region.velocities, _inst_param(region.instrument)) for region in key_region.velocities
         ]
         key_parts.append((key_region.keys, _table(velocity_parts)))
 
@@ -346,17 +315,10 @@ def _region_of(program: Program | None, version: Version, kind: ProgramKind | No
 
 
 def _splits(region: Region | None) -> list[Part]:
-    # A region that isn't a table covers every value. Neighbouring values with
-    # equal regions come as one part.
     if isinstance(region, IndexTable):
         first = region.min
-        covered = [
-            range(first + index, first + index + 1)
-            for index in range(len(region.regions))
-        ]
+        covered = [range(first + index, first + index + 1) for index in range(len(region.regions))]
     elif isinstance(region, RangeTable):
-        # A region of a range table covers the values up to its key that the
-        # regions before it don't.
         covered = []
         first = 0
         for key in region.keys:
@@ -401,7 +363,7 @@ def _table(parts: list[Part]) -> Region | None:
 
 def _beta_table(parts: list[Part], kind: ProgramKind | None = None) -> Region | None:
     if any(isinstance(region, RangeTable) for _, region in parts):
-        raise WriteError("Banks of the beta layout can't split keys by velocity.")
+        raise WriteError("beta banks cannot split keys by velocity")
 
     if not parts:
         return None
@@ -419,7 +381,7 @@ def _beta_table(parts: list[Part], kind: ProgramKind | None = None) -> Region | 
         keys = [values.stop - 1 for values in covered]
         return RangeTable(keys, [region for _, region in parts])
 
-    # Keys between the parts get None, which the beta layout can't store
+    # Missing interior keys become None entries. The beta writer rejects those gaps.
     by_key = {key: region for values, region in parts for key in values}
     regions = [by_key.get(key) for key in range(first.start, last.stop)]
     return IndexTable(first.start, regions)
@@ -443,11 +405,6 @@ def _inst_param(instrument: Instrument) -> InstParam:
     )
 
 
-#
-# What older banks play
-#
-
-
 class _Change(NamedTuple):
     apply: Callable[[Program], Program]
     cant: str
@@ -461,33 +418,31 @@ def _changes(version: Version) -> list[_Change]:
         changes += [
             _Change(
                 _at_highest_velocity,
-                "can't split keys by velocity",
-                f"play what velocity {HIGHEST_VELOCITY} plays at every velocity",
+                "cannot split keys by velocity",
+                f"use the region at velocity {HIGHEST_VELOCITY} for every velocity",
             ),
             _Change(
                 _without_gaps,
-                "can't leave keys between others empty",
-                "play the instruments of the keys above them there",
+                "cannot store empty keys between regions",
+                "fill gaps with the next region's instrument",
                 close=False,
             ),
         ]
 
     unplayed = {
-        name: label
-        for name, (feature, label) in INSTRUMENT_SETTINGS.items()
-        if not feature.available_in(version)
+        name: label for name, (feature, label) in INSTRUMENT_SETTINGS.items() if not feature.available_in(version)
     }
     if unplayed:
         defaults = partial(_with_defaults, names=list(unplayed))
         names = _in_words(list(unplayed.values()))
-        changes.append(
-            _Change(defaults, f"don't play {names}", "play the defaults", close=False)
-        )
+        changes.append(_Change(defaults, f"do not support {names}", "use default settings", close=False))
 
     return changes
 
 
-def _playable_programs(programs: Sequence[Program | None], version: Version) -> tuple[list[Program | None], list[str], bool]:
+def _playable_programs(
+    programs: Sequence[Program | None], version: Version
+) -> tuple[list[Program | None], list[str], bool]:
     playable = list(programs)
     warnings = []
     close = True
@@ -500,16 +455,16 @@ def _playable_programs(programs: Sequence[Program | None], version: Version) -> 
                     changed.append(str(number))
 
         if changed:
-            outcome = f"{change.cant}, so these programs {change.instead}"
-            message = f"RBNK version {version} banks {outcome}"
-            warnings.append(f"{message}: {', '.join(changed)}")
+            warnings.append(
+                f"banks with RBNK version {version} {change.cant}. Programs {', '.join(changed)} {change.instead}"
+            )
             close = close and change.close
 
     return playable, warnings, close
 
 
 def _at_highest_velocity(program: Program) -> Program:
-    # Keys that play nothing at velocity 127 play nothing at all.
+    # A key silent at velocity 127 stays silent at every velocity in beta banks.
     key_regions = []
     for key_region in program:
         for region in key_region.velocities:
@@ -521,8 +476,7 @@ def _at_highest_velocity(program: Program) -> Program:
 
 
 def _without_gaps(program: Program) -> Program:
-    # Only the keys between two regions are filled, the ones before the first
-    # and after the last stay empty.
+    # Fill interior gaps only. Leave keys outside the first and last regions silent.
     key_regions = list(program)
     for index, (before, after) in enumerate(pairwise(program), start=1):
         if before.keys.stop < after.keys.start:
@@ -539,8 +493,7 @@ def _with_defaults(program: Program, names: list[str]) -> Program:
 
 
 def _playable_audio(waves: Waves, version: Version) -> tuple[list[Audio], list[str]]:
-    # Banks of version 0.1 only have mono waves, so stereo ones keep their left
-    # channel.
+    # Version 0.1 banks play only the left channel of a multichannel wave.
     audio = [waves.audio(index) for index in range(len(waves))]
     if beta.WAVE_CHANNELS.available_in(version):
         return audio, []
@@ -550,9 +503,7 @@ def _playable_audio(waves: Waves, version: Version) -> tuple[list[Audio], list[s
         return audio, []
 
     mono = [Audio(item.channels[:1], item.sample_rate, item.loop) for item in audio]
-    message = f"RBNK version {version} banks only have mono waves"
-    outcome = "so these waves play their left channel only"
-    return mono, [f"{message}, {outcome}: {', '.join(stereo)}"]
+    return mono, [f"waves {', '.join(stereo)} use only the left channel for RBNK version {version}"]
 
 
 def _in_words(items: list[str]) -> str:
@@ -560,11 +511,6 @@ def _in_words(items: list[str]) -> str:
         return items[0]
 
     return f"{', '.join(items[:-1])} and {items[-1]}"
-
-
-#
-# Sequences, wave sounds and streams
-#
 
 
 def wave_audio(wave: rwav.Rwav) -> Audio:
@@ -607,13 +553,9 @@ def wave_with_loop(data: Buffer, loop: tuple[int, int] | None) -> bytes:
 
         param = params.adpcm_param
         samples = wave.data[channel.channel_data_offset :]
-        state = dsp_adpcm.state_at(
-            samples, param.coef, start, hist1=param.yn1, hist2=param.yn2
-        )
+        state = dsp_adpcm.state_at(samples, param.coef, start, hist1=param.yn1, hist2=param.yn2)
         params.adpcm_loop_param = AdpcmLoopParam(
-            loop_pred_scale=state.predictor_scale,
-            loop_yn1=state.hist1,
-            loop_yn2=state.hist2,
+            loop_pred_scale=state.predictor_scale, loop_yn1=state.hist1, loop_yn2=state.hist2
         )
 
     return rwav.write(wave)
@@ -647,7 +589,7 @@ def sequence_of(sequence: Rseq) -> bytecode.Sequence:
 def write_sequence(sequence: AnySequence, target: Target) -> bytes:
     language = seq_language(Family.NW4R)
     if not isinstance(sequence, bytecode.Sequence) or not language.takes(sequence):
-        raise WriteError(f"The {sequence.dialect.name} dialect can't be stored as Wii sequences.")
+        raise WriteError(f"cannot store sequence dialect {sequence.dialect.name!r} in a Wii sequence")
 
     code, offsets = language.encode(sequence)
     labels = [Label(name, offset) for name, offset in offsets.items()]
@@ -674,7 +616,6 @@ def wave_sound_data_of(data: Rwsd, waves: Waves) -> WaveSoundData:
 
     entries = []
     for wsd in data.wsds:
-        # Without a note or its wave, the game doesn't play the entry
         note = wsd.notes[0] if wsd.notes else None
         if note is None or not 0 <= note.wave_index < len(waves):
             entries.append(defaults)
@@ -684,9 +625,7 @@ def wave_sound_data_of(data: Rwsd, waves: Waves) -> WaveSoundData:
         envelope = (note.attack, note.hold, note.decay, note.sustain, note.release)
         entry = WaveSoundEntry(wave=note.wave_index, envelope=envelope)
         if has_note_params:
-            entry = replace(
-                entry, pitch=info.pitch, pan=info.pan, surround_pan=info.surround_pan
-            )
+            entry = replace(entry, pitch=info.pitch, pan=info.pan, surround_pan=info.surround_pan)
 
         if has_sends:
             fx_sends = (info.fx_send_a, info.fx_send_b, info.fx_send_c)
@@ -702,8 +641,7 @@ def stream_of(stream: Rstm) -> Stream:
 
 
 def stream_tracks(stream: Rstm) -> list[StreamTrack]:
-    # Streams before version 1.0 have no tracks, and play their channels in
-    # stereo pairs, like the tracks of new streams
+    # Before version 1.0 streams have no track table. Adjacent channels form stereo pairs.
     if not HEAD_TABLES.available_in(stream.version):
         return stereo_pairs(stream.channel_count)
 

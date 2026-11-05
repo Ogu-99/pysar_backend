@@ -1,3 +1,9 @@
+"""Fit shared instruments and samples into DS banks.
+
+new_bank() converts a bank into SBNK and SWAR records. Conversion warnings identify settings that DS playback cannot
+preserve. stored_instrument() writes regions that already fit DS limits.
+"""
+
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -32,43 +38,22 @@ SEMITONES_PER_OCTAVE = 12
 SAME_PITCH = 0.5
 CENTS_PER_OCTAVE = 1200
 
-HOLDS = (
-    "The DS's banks have no envelope holds, so these programs decay more slowly instead"
-)
-ALTERNATE_ASSIGNMENTS = (
-    "The DS's banks have no alternate assignments, so these programs leave them out"
-)
-IGNORED_RELEASES = (
-    "The DS fades notes that ignore their length with release 0, so these"
-    " programs don't play their releases"
-)
-VELOCITY_SPLITS = (
-    "The DS's banks can't split keys by velocity, so these programs play"
-    f" what velocity {HIGHEST_VELOCITY} plays at every velocity"
-)
-PSG_VOLUMES = "The DS's PSG instruments play at full volume, these programs louder"
-PSG_TUNES = (
-    "The DS's PSG instruments tune by whole semitones, so these programs play"
-    " at the closest"
-)
-MIXED_WAVES = (
-    "The DS's waves have one channel, so these stereo waves are mixed down to mono"
-)
-LOWER_RATES = (
-    f"The DS's waves start their loops within {codec.MAX_LOOP_START_WORDS} words,"
-    " so these waves play at lower rates"
-)
-
-
-#
-# Instruments as the DS plays them
-#
+HOLDS = "envelope holds replaced with slower decay for DS playback"
+ALTERNATE_ASSIGNMENTS = "alternate assignments omitted for DS playback"
+IGNORED_RELEASES = "DS notes that ignore note-off use release 0 instead of their saved release"
+VELOCITY_SPLITS = f"velocity splits replaced with the region at velocity {HIGHEST_VELOCITY}"
+PSG_VOLUMES = "PSG instrument volume raised to full volume for DS playback"
+PSG_TUNES = "PSG tuning rounded to whole semitones for DS playback"
+MIXED_WAVES = "multichannel waves mixed down to mono for DS playback"
+LOWER_RATES = f"sample rates lowered to fit DS loop starts within {codec.MAX_LOOP_START_WORDS} words"
 
 
 def playable(instrument: Instrument) -> tuple[Instrument, list[str]]:
     values = (instrument.attack, instrument.hold, instrument.decay, instrument.sustain)
     if not all(0 <= value <= MAX_ENVELOPE for value in (*values, instrument.release)):
-        raise WriteError(f"Envelope values must be from 0 to {MAX_ENVELOPE}.")
+        raise WriteError(
+            f"envelope values must be from 0 through {MAX_ENVELOPE}, got {(*values, instrument.release)!r}"
+        )
 
     changes = []
     if instrument.hold:
@@ -95,20 +80,11 @@ def _decay_with_hold(instrument: Instrument) -> int:
     fall = envelope.fall_milliseconds(envelope.FULL_LEVEL, sustain, instrument.decay)
     took = fall + envelope.hold_milliseconds(instrument.hold)
     rate = (envelope.FULL_LEVEL - sustain) / took
-    return min(
-        range(MAX_ENVELOPE + 1), key=lambda value: abs(envelope.fall_rate(value) - rate)
-    )
-
-
-#
-# Programs of banks that are edited
-#
+    return min(range(MAX_ENVELOPE + 1), key=lambda value: abs(envelope.fall_rate(value) - rate))
 
 
 def stored_instrument(
-    program: Program | None,
-    wave_data: Callable[[int], WaveData | None],
-    kind: ProgramKind | None = None,
+    program: Program | None, wave_data: Callable[[int], WaveData | None], kind: ProgramKind | None = None
 ) -> sbnk.Instrument | None:
     if not program:
         return None
@@ -117,29 +93,24 @@ def stored_instrument(
     for key_region in program:
         velocities = key_region.velocities
         if len(velocities) != 1 or velocities[0].velocities != ALL_VALUES:
-            raise WriteError("The DS's banks can't split keys by velocity.")
+            raise WriteError("banks for DS cannot split keys by velocity")
 
         instrument, _ = playable(velocities[0].instrument)
         if instrument.volume != FULL_VOLUME:
-            raise WriteError("The DS's banks don't play instrument volumes.")
+            raise WriteError(f"instrument volume for DS must be {FULL_VOLUME}, got {instrument.volume!r}")
 
         if instrument.tune != 1.0:
-            raise WriteError("The DS's banks don't play instrument tunes.")
+            raise WriteError(f"instrument tune for DS must be 1.0, got {instrument.tune!r}")
 
         found = wave_data(instrument.wave)
         if found is None:
-            raise WriteError(f"The bank has no wave {instrument.wave}.")
+            raise WriteError(f"bank has no wave at index {instrument.wave!r}")
 
         inst_type, wave = found
         data = _inst_data(instrument, inst_type, wave, instrument.original_key)
         regions.append((key_region.keys, data))
 
     return instrument_of(regions, kind)
-
-
-#
-# New banks
-#
 
 
 @dataclass(slots=True)
@@ -150,18 +121,11 @@ class NewBank:
 
 
 def new_bank(
-    bank: Bank,
-    psg_of: Callable[[int], WaveData | None],
-    *,
-    sample_format: int,
-    closely: bool = False,
+    bank: Bank, psg_of: Callable[[int], WaveData | None], *, sample_format: int, closely: bool = False
 ) -> NewBank:
     check_bank_programs(bank)
     maker = _BankMaker(bank, psg_of)
-    instruments = [
-        maker.instrument(number, program)
-        for number, program in enumerate(bank.programs)
-    ]
+    instruments = [maker.instrument(number, program) for number, program in enumerate(bank.programs)]
     while instruments and instruments[-1] is None:
         instruments.pop()
 
@@ -188,17 +152,11 @@ class _BankMaker:
         self.mixed: list[int] = []
         self.lowered: dict[int, int] = {}
 
-    def instrument(
-        self, number: int, program: Program | None
-    ) -> sbnk.Instrument | None:
+    def instrument(self, number: int, program: Program | None) -> sbnk.Instrument | None:
         regions = []
         for key_region in program or ():
             velocities = key_region.velocities
-            played = [
-                region.instrument
-                for region in velocities
-                if HIGHEST_VELOCITY in region.velocities
-            ]
+            played = [region.instrument for region in velocities if HIGHEST_VELOCITY in region.velocities]
             if len(velocities) != 1 or velocities[0].velocities != ALL_VALUES:
                 self._change(VELOCITY_SPLITS, number)
 
@@ -261,10 +219,7 @@ class _BankMaker:
         return waves
 
     def warnings(self) -> list[str]:
-        found = [
-            f"{message}: {', '.join(map(str, numbers))}"
-            for message, numbers in self.changed.items()
-        ]
+        found = [f"{message}: {', '.join(map(str, numbers))}" for message, numbers in self.changed.items()]
         if self.mixed:
             waves = ", ".join(map(str, self.mixed))
             found.append(f"{MIXED_WAVES}: {waves}")
@@ -279,11 +234,6 @@ class _BankMaker:
         numbers = self.changed.setdefault(message, [])
         if number not in numbers:
             numbers.append(number)
-
-
-#
-# Instruments
-#
 
 
 def instrument_of(regions: list[tuple[range, SNDInstData]], kind: ProgramKind | None = None) -> sbnk.Instrument:
@@ -310,9 +260,7 @@ def instrument_of(regions: list[tuple[range, SNDInstData]], kind: ProgramKind | 
 
     first, last = regions[0][0].start, regions[-1][0].stop
     by_key = {key: data for keys, data in regions for key in keys}
-    played = [
-        replace(by_key[key]) if key in by_key else _null() for key in range(first, last)
-    ]
+    played = [replace(by_key[key]) if key in by_key else _null() for key in range(first, last)]
     return SNDDrumSet(first, inst_offset=played)
 
 
@@ -352,17 +300,8 @@ def _key_and_factor(instrument: Instrument) -> tuple[int, float]:
     return key, factor
 
 
-#
-# The PSG's waves
-#
-
-
 def psg_wave(audio: Audio) -> WaveData | None:
-    if (
-        audio.sample_rate != codec.PSG_RATE
-        or audio.channel_count != 1
-        or audio.loop is None
-    ):
+    if audio.sample_rate != codec.PSG_RATE or audio.channel_count != 1 or audio.loop is None:
         return None
 
     audio.check()

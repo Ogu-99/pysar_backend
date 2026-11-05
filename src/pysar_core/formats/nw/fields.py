@@ -1,17 +1,15 @@
+"""Encode NintendoWare typed references and offset tables.
+
+These binary field factories translate stored offsets to referenced objects. Format records use them inside Struct
+annotations. Table factories expose list annotations while retaining their on-disk reference layout.
+"""
+
 import struct
 from types import UnionType
 from typing import Annotated, Any, TypeVar, Union, get_args, get_origin
 
 from pysar_core.binary import Slot, compile_struct
-from pysar_core.binary.structs import (
-    Kind,
-    ReadContext,
-    StructKind,
-    Wrapper,
-    WriteContext,
-    add_to_path,
-    kind_of,
-)
+from pysar_core.binary.structs import Kind, ReadContext, StructKind, Wrapper, WriteContext, add_to_path, kind_of
 from pysar_core.errors import FormatError, PysarCoreError, WriteError
 from pysar_core.formats.nw.common import (
     NULL_OFFSET,
@@ -42,7 +40,7 @@ class _References:
 
         kind = self.targets.get(type_id)
         if kind is None:
-            raise FormatError(f"A reference has the unknown type 0x{type_id:04X}")
+            raise FormatError(f"a reference has the unknown type 0x{type_id:04X}")
 
         return context.read(kind, base + offset)
 
@@ -63,12 +61,7 @@ class _References:
             if not isinstance(kind, StructKind) or isinstance(value, kind.cls):
                 return type_id, kind
 
-        raise WriteError(f"A reference can't point at {type(value).__name__}")
-
-
-#
-# References
-#
+        raise WriteError(f"a reference can't point at {type(value).__name__}")
 
 
 class _RefKind(Kind):
@@ -91,13 +84,13 @@ class _RefKind(Kind):
     def decode(self, context: ReadContext, values: tuple[Any, ...], offset: int) -> Any:
         value = self.references.read(context, values, context.struct_start)
         if value is None and not self.optional:
-            raise FormatError("A required reference is null", offset=offset)
+            raise FormatError("a required reference is null", offset=offset)
 
         return value
 
     def encode(self, context: WriteContext, value: Any, offset: int) -> tuple[Any, ...]:
         if value is None and not self.optional:
-            raise WriteError("A required reference has no value")
+            raise WriteError("a required reference has no value")
 
         slot = Slot(offset, REFERENCE_FORMAT)
         return self.references.write(context, value, slot, context.struct_start)
@@ -114,11 +107,6 @@ class _RefWrapper(Wrapper):
 
 Ref = Annotated[T, _RefWrapper(optional=False)]
 OptionalRef = Annotated[T | None, _RefWrapper(optional=True)]
-
-
-#
-# Tables
-#
 
 
 class _RefTableKind(Kind):
@@ -142,7 +130,7 @@ class _RefTableKind(Kind):
                 item = self.references.read(context, values, offset)
                 if item is None and not self.optional:
                     position = first + index * REFERENCE_SIZE
-                    raise FormatError("A table holds a null reference", offset=position)
+                    raise FormatError("a table holds a null reference", offset=position)
             except PysarCoreError as error:
                 add_to_path(error, index)
                 raise
@@ -158,7 +146,7 @@ class _RefTableKind(Kind):
         for index, item in enumerate(value):
             context.steps.append(index)
             if item is None and not self.optional:
-                raise WriteError("A table can't hold None")
+                raise WriteError("a table can't hold None")
 
             slot = Slot(writer.pos, REFERENCE_FORMAT)
             values = self.references.write(context, item, slot, table)
@@ -171,7 +159,7 @@ class _RefTableWrapper(Wrapper):
         self.null_type = null_type
 
     def wrap(self, inner: Any) -> Kind:
-        # RefTable[X] annotates list[X]
+        # The field factory keeps RefTable[X] compatible with list[X] annotations.
         (item,) = get_args(inner)
         choices = _choices(item)
         optional = type(None) in _union_args(item)
@@ -189,7 +177,7 @@ class _TableKind(Kind):
     def read(self, context: ReadContext, offset: int) -> tuple[Any, int]:
         item_format = self.item.format
         if item_format is None:
-            raise TypeError("Tables can only hold values of a fixed size")
+            raise TypeError("tables can only hold values of a fixed size")
 
         reader = context.reader
         count = reader.u32_at(offset)
@@ -217,7 +205,7 @@ class _TableKind(Kind):
 
 class _TableWrapper(Wrapper):
     def wrap(self, inner: Any) -> Kind:
-        # Table[X] annotates list[X]
+        # The field factory keeps Table[X] compatible with list[X] annotations.
         (item,) = get_args(inner)
         return _TableKind(kind_of(item))
 
@@ -228,11 +216,6 @@ Table = Annotated[list[T], _TableWrapper()]
 
 def ref_table(null_type: int) -> _RefTableWrapper:
     return _RefTableWrapper(null_type=null_type)
-
-
-#
-# Optional values
-#
 
 
 class _OptionsKind(Kind):
@@ -249,11 +232,6 @@ class _OptionsKind(Kind):
 
 
 Options = Annotated[dict[int, int], _OptionsKind()]
-
-
-#
-# Helpers
-#
 
 
 def _union_args(inner: Any) -> list[Any]:

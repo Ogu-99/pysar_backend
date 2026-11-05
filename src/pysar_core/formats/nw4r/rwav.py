@@ -1,3 +1,9 @@
+"""Read and write Wii wave sample files.
+
+read() loads WaveInfo with encoded channel samples. write() assigns metadata and sample offsets.
+Older WaveInfo layouts also appear inside banks and wave-sound files.
+"""
+
 from dataclasses import dataclass, field
 from typing import Self
 
@@ -52,14 +58,9 @@ DATA_LOCATION_ADDRESS = 1
 FULL_VOLUME = 0x01000000
 
 
-#
-# Structs
-#
-
-
 class WaveChannelInfo(Struct, size=0x1C):
     channel_data_offset: u32 = 0
-    # Only ADPCM waves have parameters
+    # PCM waves have no ADPCM parameters.
     adpcm_param_set: OptionalOffset[AdpcmParamSet] = None
     volume_front_left: u32 = FULL_VOLUME
     volume_front_right: u32 = FULL_VOLUME
@@ -80,11 +81,6 @@ class WaveInfo(Struct, size=0x1C):
     channels: Offset[list[Offset[WaveChannelInfo]]] = field(default_factory=list)
     data_location: u32 = 0
     padding = Padding(4)
-
-
-#
-# Older layouts of WaveInfo
-#
 
 
 class CompactWaveChannelInfo(Struct, size=0x18):
@@ -131,23 +127,22 @@ class MonoWaveInfo(Struct, size=0x40):
     def from_wave_info(cls, info: WaveInfo) -> Self:
         if len(info.channels) != 1:
             count = len(info.channels)
-            raise WriteError(f"Mono WaveInfos hold a single channel, not {count}")
+            raise WriteError(f"mono WaveInfos hold a single channel, not {count}")
 
         (channel,) = info.channels
         params = channel.adpcm_param_set
         if channel != WaveChannelInfo(adpcm_param_set=params):
-            raise WriteError("Mono WaveInfos store neither a channel offset nor volumes")
+            raise WriteError("mono WaveInfos store neither a channel offset nor volumes")
 
         if info.data_location_type != DATA_LOCATION_OFFSET:
-            raise WriteError("Mono WaveInfos only store offsets as data locations")
+            raise WriteError("mono WaveInfos only store offsets as data locations")
 
         if info.sample_rate > MAX_MONO_SAMPLE_RATE:
-            message = f"Mono WaveInfos store sample rates up to {MAX_MONO_SAMPLE_RATE}"
-            raise WriteError(f"{message}, not {info.sample_rate}")
+            raise WriteError(f"mono WaveInfos store sample rates up to {MAX_MONO_SAMPLE_RATE}, not {info.sample_rate}")
 
         if params is None:
             if info.format == FORMAT_ADPCM:
-                raise WriteError("A mono DSP-ADPCM wave has no ADPCM parameters")
+                raise WriteError("a mono DSP-ADPCM wave has no ADPCM parameters")
 
             params = AdpcmParamSet()
 
@@ -170,11 +165,6 @@ class Rwav:
     info: WaveInfo
     data: bytes | memoryview
     version: Version = VERSIONS.newest
-
-
-#
-# WaveInfo
-#
 
 
 def read_wave_info(reader: BinaryReader, offset: int) -> WaveInfo:
@@ -213,7 +203,7 @@ class EmbeddedWaveInfo(Kind):
 
     def _layout(self, version: Version | None) -> type[StoredWaveInfo]:
         if version is None:
-            raise TypeError("Embedded WaveInfos need the version of their file")
+            raise TypeError("embedded WaveInfos need the version of their file")
 
         if not self.channel_tables.available_in(version):
             return MonoWaveInfo
@@ -224,11 +214,6 @@ class EmbeddedWaveInfo(Kind):
         return WaveInfo
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Rwav:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, MAGIC, VERSIONS)
@@ -237,38 +222,31 @@ def read(data: Buffer) -> Rwav:
     info_reader = BinaryReader(reader.view_at(0, info_block.offset + info_block.size))
     info = read_wave_info(info_reader, info_block.body)
     if info.data_location_type != DATA_LOCATION_OFFSET:
-        raise UnsupportedError("RWAV files with a runtime address as data location are not supported")
+        raise UnsupportedError("rwav files with a runtime address as data location are not supported")
 
     if info_block.body + info.data_location != data_block.offset:
         location = info_block.body + offset_of(WaveInfo, "data_location")
-        raise FormatError("The data location doesn't point at the DATA block", offset=location)
+        raise FormatError("the data location doesn't point at the DATA block", offset=location)
 
     sample_size = data_block.size - BLOCK_HEADER_SIZE
     sample_data = reader.view_at(data_block.body, sample_size)
     return Rwav(info, sample_data, header.version)
 
 
-#
-# Writing
-#
-
-
 def write(rwav: Rwav) -> bytes:
     if rwav.info.data_location_type != DATA_LOCATION_OFFSET:
-        raise UnsupportedError("RWAV files with a runtime address as data location are not supported")
+        raise UnsupportedError("rwav files with a runtime address as data location are not supported")
 
     writer = BinaryWriter()
     block_count = len(BLOCK_MAGICS)
-    file_size = write_file_header(
-        writer, MAGIC, rwav.version, VERSIONS, HEADER_SIZE, block_count
-    )
+    file_size = write_file_header(writer, MAGIC, rwav.version, VERSIONS, HEADER_SIZE, block_count)
     block_directory = reserve_block_directory(writer, block_count)
     writer.align(HEADER_SIZE)
 
     with write_block(writer, "INFO", BLOCK_ALIGNMENT) as info_block:
         write_wave_info(writer, rwav.info)
 
-    # The data location can only be filled in once the DATA block has a place.
+    # Patch sample offsets after the DATA block position is known.
     data_location = Slot(info_block.body + offset_of(WaveInfo, "data_location"), "I")
     with write_block(writer, "DATA", BLOCK_ALIGNMENT) as data_block:
         writer.fill(data_location, data_block.offset - info_block.body)

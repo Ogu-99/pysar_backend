@@ -1,7 +1,7 @@
-"""Read and write Standard MIDI Files with absolute event ticks.
+"""Decode and encode Standard MIDI Files using absolute ticks.
 
-read_midi() expands running status into complete messages. write_midi() sorts track events and writes end markers.
-MidiFile stores ticks per quarter note. SMPTE timing and independent format-2 tracks are unsupported.
+read_midi() expands running status. write_midi() orders events by tick and supplies track end markers.
+Tracks share a ticks-per-quarter-note clock. SMPTE timing and format-2 files are unsupported.
 """
 
 from dataclasses import dataclass, field
@@ -57,9 +57,9 @@ MAX_VARIABLE_LENGTH_SIZE = 4
 
 @dataclass(frozen=True, slots=True)
 class Event:
-    """One MIDI message at an absolute tick.
+    """Store a complete MIDI message at an absolute tick.
 
-    The data includes its status byte. Meta and system-exclusive messages also include their encoded lengths.
+    data includes the status byte. Meta and system-exclusive messages retain their encoded payload lengths.
     """
 
     tick: int
@@ -88,9 +88,9 @@ class Event:
 
     @property
     def body(self) -> bytes:
-        """Return the payload of a meta or system-exclusive message.
+        """Extract a meta or system-exclusive payload.
 
-        System-exclusive payloads keep their final 0xF7 byte when present.
+        An existing 0xF7 terminator remains part of a system-exclusive payload.
         """
         start = 2 if self.status == META else 1
         _, start = read_variable_length(self.data, start)
@@ -99,10 +99,10 @@ class Event:
 
 @dataclass(slots=True)
 class MidiFile:
-    """midi tracks sharing one clock.
+    """Keep MIDI tracks on a shared clock.
 
     Args:
-        division: Ticks per quarter note.
+        division: Tick count per quarter note.
     """
 
     division: int = DEFAULT_DIVISION
@@ -123,7 +123,7 @@ def end_of_track(tick: int) -> Event:
 
 
 def system_exclusive(tick: int, data: bytes) -> Event:
-    """Build a complete system-exclusive message by appending its 0xF7 terminator."""
+    """Append the 0xF7 terminator and encode a complete system-exclusive message."""
     body = data + bytes([END_OF_EXCLUSIVE])
     return Event(tick, bytes([SYSTEM_EXCLUSIVE]) + variable_length(len(body)) + body)
 
@@ -142,7 +142,7 @@ def variable_length(value: int) -> bytes:
 
 
 def read_variable_length(data: Buffer, offset: int) -> tuple[int, int]:
-    """Read a MIDI variable-length integer and return its value and end offset."""
+    """Decode a variable-length MIDI integer and report the first following byte offset."""
     data = view_of(data)
     data = data.cast("B") if data.c_contiguous else memoryview(data.tobytes())
     if offset < 0:
@@ -167,11 +167,11 @@ def _read_variable_length(data: bytes | memoryview, offset: int, base: int) -> t
 
 
 def read_midi(data: Buffer) -> MidiFile:
-    """Parse a MIDI file and retain each track's end marker.
+    """Read MIDI tracks including their stored end markers.
 
     Raises:
-        FormatError: If a chunk or event is truncated or malformed.
-        UnsupportedError: If the file uses SMPTE timing or format 2.
+        FormatError: If a header or event is incomplete or malformed.
+        UnsupportedError: If timing uses SMPTE or the file uses format 2.
     """
     data = view_of(data)
     data = data.cast("B") if data.c_contiguous else memoryview(data.tobytes())
@@ -268,9 +268,9 @@ def _read_track(data: bytes, base: int) -> list[Event]:
 
 
 def write_midi(midi: MidiFile) -> bytes:
-    """Serialize tracks in tick order and add end markers.
+    """Write track events in tick order and terminate each track.
 
-    An existing end marker extends its track when it occurs after all other events.
+    A stored end marker preserves trailing silence when it follows the final event.
     """
     if not 0 < midi.division <= MAX_DIVISION:
         raise ValueError(f"midi division must be 1-{MAX_DIVISION}, got {midi.division!r}")

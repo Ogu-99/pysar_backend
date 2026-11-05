@@ -1,3 +1,9 @@
+"""Read and write Nintendo DS streamed audio.
+
+read() retains STRM block metadata and encoded samples. write() rebuilds the supported header and sample layout.
+The codec package decodes and encodes individual audio channels.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
@@ -20,11 +26,6 @@ MAGIC = "STRM"
 VERSIONS = VersionRange(Version(1, 0), Version(1, 0))
 
 BLOCK_MAGICS = ("HEAD", "DATA")
-
-
-#
-# Structs
-#
 
 
 class SNDStrmHeader(Struct, size=0x48):
@@ -52,11 +53,6 @@ class Strm:
     version: Version = VERSIONS.newest
 
 
-#
-# Blocks
-#
-
-
 def channel_blocks(strm: Strm) -> list[list[memoryview]]:
     info = strm.info
     problem = _missing_samples(info, len(strm.sample_data))
@@ -82,7 +78,7 @@ def channel_blocks(strm: Strm) -> list[list[memoryview]]:
 def interleave_blocks(blocks: Sequence[Sequence[Buffer]]) -> bytes:
     counts = {len(channel) for channel in blocks}
     if len(counts) > 1:
-        raise WriteError("Every channel of a stream needs the same number of blocks")
+        raise WriteError("every channel of a stream needs the same number of blocks")
 
     count = counts.pop() if counts else 0
     rows = (channel[block] for block in range(count) for channel in blocks)
@@ -92,11 +88,11 @@ def interleave_blocks(blocks: Sequence[Sequence[Buffer]]) -> bytes:
 def keep_channels(strm: Strm, channels: Sequence[int]) -> Strm:
     count = strm.info.num_channels
     if not channels:
-        raise ValueError("A stream needs at least one channel")
+        raise ValueError("a stream needs at least one channel")
 
     for channel in channels:
         if not 0 <= channel < count:
-            raise ValueError(f"The stream has no channel {channel}")
+            raise ValueError(f"the stream has no channel {channel}")
 
     blocks = channel_blocks(strm)
     kept = [blocks[channel] for channel in channels]
@@ -117,12 +113,7 @@ def _missing_samples(info: SNDStrmHeader, stored: int) -> str | None:
     if needed <= stored:
         return None
 
-    return f"The {info.num_blocks} blocks of the stream need {needed} bytes of samples, it has {stored}"
-
-
-#
-# Reading
-#
+    return f"stream blocks require {needed} bytes of samples, got {stored}"
 
 
 def read(data: Buffer) -> Strm:
@@ -130,15 +121,15 @@ def read(data: Buffer) -> Strm:
     header = FileHeader.read(reader, MAGIC, VERSIONS)
     head_block, data_block = read_blocks(reader, header, BLOCK_MAGICS)
 
-    # write() writes nothing after the header, which would get lost
+    # Reject trailing header bytes because write() cannot preserve them.
     if head_block.size != BLOCK_HEADER_SIZE + size_of(SNDStrmHeader):
-        raise UnsupportedError(f"HEAD blocks of 0x{head_block.size:X} bytes are not supported", offset=head_block.offset)
+        raise UnsupportedError(
+            f"head blocks of 0x{head_block.size:X} bytes are not supported", offset=head_block.offset
+        )
 
     info = SNDStrmHeader.read(reader, head_block.body)
     if info.data_offset != data_block.body:
-        message = "Samples that don't start right after the DATA block's header"
-        found = f"0x{info.data_offset:X}"
-        raise UnsupportedError(f"{message} are not supported, found {found}")
+        raise UnsupportedError(f"strm samples start at 0x{info.data_offset:X}, expected 0x{data_block.body:X}")
 
     sample_size = data_block.size - BLOCK_HEADER_SIZE
     problem = _missing_samples(info, sample_size)
@@ -147,11 +138,6 @@ def read(data: Buffer) -> Strm:
 
     sample_data = reader.view_at(data_block.body, sample_size)
     return Strm(info, sample_data, header.version)
-
-
-#
-# Writing
-#
 
 
 def write(strm: Strm) -> bytes:

@@ -1,3 +1,9 @@
+"""Map JaiSeq MML operands to readable constant names.
+
+Words provides the constants accepted by the expression reader and preferred by the writer. The selected dialect
+controls which register names and operand categories are available.
+"""
+
 import enum
 from collections.abc import Mapping
 
@@ -114,18 +120,11 @@ class Words:
             self.operations = _readable(_names(Operation))
             self.parameters = _readable(_names(Timed))
             registers = {
-                name: value
-                for name, value in _names(SpecialRegister).items()
-                if value > SpecialRegister.PORTS
+                name: value for name, value in _names(SpecialRegister).items() if value > SpecialRegister.PORTS
             }
 
         self.registers = _readable({**registers, **PORT_REGISTERS})
-        self.constants = {
-            **self.conditions,
-            **self.operations,
-            **self.parameters,
-            **self.registers,
-        }
+        self.constants = {**self.conditions, **self.operations, **self.parameters, **self.registers}
         self._by_value = {
             Shown.CONDITION: _by_value(self.conditions),
             Shown.OPERATION: _by_value(self.operations),

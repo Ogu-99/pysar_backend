@@ -6,11 +6,11 @@
 
 #define FIXED_ONE 65536.0f
 static const uint16_t DEFAULT_MIX[JAUDIO_MIX_LINES] = {0x0150, 0x0210, 0x0352, 0x0412, 0x0000, 0x0000};
-#define LEVEL_TO_OUTPUT 8.0f
+#define LEVEL_TO_OUTPUT   8.0f
 #define RATIO_16_ONE      65536.0f
 #define VOLUME_STEP_SHIFT 16
-#define BUS_FRONT_LEFT 1
-#define BUS_FRONT_RIGHT 2
+#define BUS_FRONT_LEFT    1
+#define BUS_FRONT_RIGHT   2
 
 void jaudio_track_reset(JaudioTrack *track)
 {
@@ -91,8 +91,8 @@ void jaudio_track_set(JaudioTrack *track, JaudioTrackParameter parameter, int li
     }
 }
 
-static int64_t ramp_into(int dsp, float scale, const float *samples, const int64_t *whole, int count,
-                         int64_t start, int64_t step, float *out)
+static int64_t ramp_into(int dsp, float scale, const float *samples, const int64_t *whole, int count, int64_t start,
+                         int64_t step, float *out)
 {
     int64_t volume = start;
     if (volume == 0 && step == 0) {
@@ -119,8 +119,8 @@ static int64_t ramp_into(int dsp, float scale, const float *samples, const int64
     return volume;
 }
 
-int64_t jaudio_ramp_side(int dsp, float scale, const float *samples, const int64_t *whole, int count,
-                         int current, int delta, float *out)
+int64_t jaudio_ramp_side(int dsp, float scale, const float *samples, const int64_t *whole, int count, int current,
+                         int delta, float *out)
 {
     int64_t step = delta * (int64_t)RATIO_16_ONE / count;
     return ramp_into(dsp, scale, samples, whole, count, current * (int64_t)RATIO_16_ONE, step, out);
@@ -133,8 +133,8 @@ void jaudio_whole_samples(int dsp, const float *samples, int count, int64_t *who
     }
 }
 
-void jaudio_mix_lines(JaudioLine lines[JAUDIO_MIX_LINES], int dsp, float scale, const float *samples,
-                      int count, float *out)
+void jaudio_mix_lines(JaudioLine lines[JAUDIO_MIX_LINES], int dsp, float scale, const float *samples, int count,
+                      float *out)
 {
     int64_t whole[RENDER_MAX_FRAME_SAMPLES];
     jaudio_whole_samples(dsp, samples, count, whole);

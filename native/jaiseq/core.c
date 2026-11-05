@@ -136,8 +136,7 @@ static int copy_nested(JaiCore *to, const JaiCore *from)
     }
 
     for (size_t id = 0; id < to->paths.count; id++) {
-        if (jai_bytes_copy(&JAI_PATH(to, id)->round_state, &JAI_AT(from->paths, JaiPath, id).round_state) <
-            0) {
+        if (jai_bytes_copy(&JAI_PATH(to, id)->round_state, &JAI_AT(from->paths, JaiPath, id).round_state) < 0) {
             return -1;
         }
     }
@@ -222,26 +221,21 @@ int jai_core_copy(JaiCore *to, const JaiCore *from)
         jai_array_copy(&to->muted_paths, &from->muted_paths) < 0 ||
         jai_bytes_copy(&to->muted_bytes, &from->muted_bytes) < 0 ||
         jai_int_map_copy(&to->sync_answers, &from->sync_answers) < 0 ||
-        jai_array_copy(&to->events, &from->events) < 0 ||
-        jai_array_copy(&to->warnings, &from->warnings) < 0 ||
-        jai_array_copy(&to->silences, &from->silences) < 0 ||
-        jai_array_copy(&to->voices, &from->voices) < 0 ||
+        jai_array_copy(&to->events, &from->events) < 0 || jai_array_copy(&to->warnings, &from->warnings) < 0 ||
+        jai_array_copy(&to->silences, &from->silences) < 0 || jai_array_copy(&to->voices, &from->voices) < 0 ||
         jai_array_copy(&to->free_voices, &from->free_voices) < 0 ||
-        jai_int_map_copy(&to->sounding, &from->sounding) < 0 ||
-        jai_heap_copy(&to->endings, &from->endings) < 0 ||
+        jai_int_map_copy(&to->sounding, &from->sounding) < 0 || jai_heap_copy(&to->endings, &from->endings) < 0 ||
         jai_array_copy(&to->free_tracks, &from->free_tracks) < 0 ||
         jai_array_copy(&to->open_tracks, &from->open_tracks) < 0 ||
         jai_key_map_copy(&to->path_ids, &from->path_ids) < 0 ||
-        jai_bytes_copy(&to->path_bytes, &from->path_bytes) < 0 ||
-        jai_heap_copy(&to->gates, &from->gates) < 0 || jai_key_map_copy(&to->flows, &from->flows) < 0 ||
-        jai_key_map_copy(&to->contents, &from->contents) < 0 ||
-        jai_array_copy(&to->jumped, &from->jumped) < 0 ||
-        jai_int_map_copy(&to->timeouts, &from->timeouts) < 0 ||
+        jai_bytes_copy(&to->path_bytes, &from->path_bytes) < 0 || jai_heap_copy(&to->gates, &from->gates) < 0 ||
+        jai_key_map_copy(&to->flows, &from->flows) < 0 || jai_key_map_copy(&to->contents, &from->contents) < 0 ||
+        jai_array_copy(&to->jumped, &from->jumped) < 0 || jai_int_map_copy(&to->timeouts, &from->timeouts) < 0 ||
         jai_heap_copy(&to->timeout_heap, &from->timeout_heap) < 0 ||
         jai_array_copy(&to->last_notes, &from->last_notes) < 0 ||
         jai_bytes_copy(&to->request_path, &from->request_path) < 0 ||
-        jai_array_copy(&to->following, &from->following) < 0 ||
-        jai_array_copy(&to->spinning, &from->spinning) < 0 || jai_array_copy(&to->dirty, &from->dirty) < 0 ||
+        jai_array_copy(&to->following, &from->following) < 0 || jai_array_copy(&to->spinning, &from->spinning) < 0 ||
+        jai_array_copy(&to->dirty, &from->dirty) < 0 ||
         jai_key_map_copy(&to->table_contents, &from->table_contents) < 0 ||
         jai_array_copy(&to->table_points, &from->table_points) < 0 ||
         jai_bytes_copy(&to->table_bytes, &from->table_bytes) < 0 ||

@@ -169,8 +169,7 @@ static void put_code(uint8_t *codes, size_t position, int32_t code)
     codes[position / 2] |= position % 2 ? (uint8_t)(nibble << NIBBLE_BITS) : nibble;
 }
 
-static int64_t encode_nearest(const int16_t *samples, size_t count, ImaAdpcmState *state, uint8_t *codes,
-                              int64_t limit)
+static int64_t encode_nearest(const int16_t *samples, size_t count, ImaAdpcmState *state, uint8_t *codes, int64_t limit)
 {
     int64_t missed = 0;
     for (size_t i = 0; i < count && missed < limit; i++) {
@@ -219,8 +218,7 @@ static int keep_closest(ClosePath *grown, int count, ClosePath *kept)
     for (int i = 0; i < count && kept_count < CLOSE_PATHS; i++) {
         bool same = false;
         for (int k = 0; k < kept_count && !same; k++) {
-            same =
-                kept[k].state.sample == grown[i].state.sample && kept[k].state.index == grown[i].state.index;
+            same = kept[k].state.sample == grown[i].state.sample && kept[k].state.index == grown[i].state.index;
         }
 
         if (!same) {
@@ -353,8 +351,7 @@ int ima_adpcm_encode_blocks(const int16_t *samples, size_t sample_count, size_t 
             ImaAdpcmState nearest_state = state;
             memset(nearest, 0, size);
             int64_t missed_closely = encode_closely(samples + start, count, &state, codes, ways);
-            int64_t missed_nearest =
-                encode_nearest(samples + start, count, &nearest_state, nearest, INT64_MAX);
+            int64_t missed_nearest = encode_nearest(samples + start, count, &nearest_state, nearest, INT64_MAX);
             if (missed_nearest < missed_closely) {
                 memcpy(codes, nearest, size);
             }

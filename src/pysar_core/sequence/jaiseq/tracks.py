@@ -1,3 +1,9 @@
+"""Describe shared JaiSeq track state and control ramps.
+
+JaiTrack stores the child-track tree and state exposed by native playback. Track paths encode ancestry from the root.
+JAudio1 extends this representation with its own register and oscillator fields.
+"""
+
 import enum
 from dataclasses import dataclass, field
 from typing import NamedTuple, Self
@@ -39,7 +45,7 @@ class Timed(enum.IntEnum):
     DIST_FILTER = 5
 
 
-# What the parameters start at
+# Parameter defaults must match the native track initialization.
 TIMED_DEFAULTS = (1.0, 0.0, 0.0, 0.5, 0.0, 0.0)
 
 
@@ -89,7 +95,7 @@ class Combined(NamedTuple):
 
 @dataclass(eq=False, slots=True)
 class JaiTrack:
-    # The indexes of the children that lead to the track from the first one
+    # Each path component selects a child of the preceding track.
     path: tuple[int, ...]
     parent: Self | None = None
     position: int = 0
@@ -150,10 +156,6 @@ class JaiTrack:
     def __post_init__(self) -> None:
         self.number = track_number(self.path)
 
-    #
-    # The tree
-    #
-
     @property
     def is_muted(self) -> bool:
         track: JaiTrack | None = self
@@ -208,17 +210,9 @@ class JaiTrack:
             parent.dolby + dolby,
         )
 
-    #
-    # The stack
-    #
-
     @property
     def loop_count(self) -> int:
         return self.counts[self.depth - 1] if self.depth else 0
-
-    #
-    # Inspecting state
-    #
 
     @property
     def going_on(self) -> bool:
@@ -245,7 +239,7 @@ class JaiTrack:
         return self.position, self._stack()
 
     def flow(self, now: float) -> tuple[object, ...]:
-        # When the note it waits for ends, which some voices know
+        # Voice duration can resolve a gate wait without executing another command.
         ends: float | None = None
         voice = self.slots[0]
         if self.waits_for_note and voice is not None and voice.ends_at is not None:

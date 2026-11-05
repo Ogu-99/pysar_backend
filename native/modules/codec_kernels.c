@@ -16,7 +16,7 @@
 static int check_16_bit(long long value, const char *what)
 {
     if (value < INT16_MIN || value > INT16_MAX) {
-        PyErr_Format(PyExc_ValueError, "%s %lld doesn't fit into 16 bits", what, value);
+        PyErr_Format(PyExc_ValueError, "%s %lld is outside the signed 16-bit range", what, value);
         return -1;
     }
 
@@ -31,8 +31,8 @@ static int parse_coefficients(PyObject *sequence, int64_t coefficients[DSP_ADPCM
     }
 
     if (count != DSP_ADPCM_COEFFICIENT_COUNT) {
-        PyErr_Format(PyExc_ValueError, "DSP-ADPCM needs %d coefficients, got %zd",
-                     DSP_ADPCM_COEFFICIENT_COUNT, count);
+        PyErr_Format(PyExc_ValueError, "expected %d DSP-ADPCM coefficients, got %zd", DSP_ADPCM_COEFFICIENT_COUNT,
+                     count);
         return -1;
     }
 
@@ -48,7 +48,7 @@ static int parse_coefficients(PyObject *sequence, int64_t coefficients[DSP_ADPCM
             return -1;
         }
 
-        if (check_16_bit(value, "Coefficient") < 0) {
+        if (check_16_bit(value, "coefficient") < 0) {
             return -1;
         }
 
@@ -60,7 +60,7 @@ static int parse_coefficients(PyObject *sequence, int64_t coefficients[DSP_ADPCM
 
 static int parse_history(long long hist1, long long hist2, DspAdpcmHistory *history)
 {
-    if (check_16_bit(hist1, "History sample") < 0 || check_16_bit(hist2, "History sample") < 0) {
+    if (check_16_bit(hist1, "history sample") < 0 || check_16_bit(hist2, "history sample") < 0) {
         return -1;
     }
 
@@ -69,22 +69,22 @@ static int parse_history(long long hist1, long long hist2, DspAdpcmHistory *hist
     return 0;
 }
 
-// Check that data holds the samples that decoding reads
 static int check_positions(const Py_buffer *data, Py_ssize_t sample_count, Py_ssize_t start_sample)
 {
     if (sample_count < 0 || start_sample < 0) {
-        PyErr_SetString(PyExc_ValueError, "Sample positions can't be negative");
+        PyErr_Format(PyExc_ValueError, "sample_count=%zd and start_sample=%zd must be nonnegative", sample_count,
+                     start_sample);
         return -1;
     }
 
     if (sample_count > PY_SSIZE_T_MAX / (Py_ssize_t)sizeof(int16_t)) {
-        PyErr_SetString(PyExc_OverflowError, "The decoded samples wouldn't fit into memory");
+        PyErr_Format(PyExc_OverflowError, "sample_count %zd exceeds the PCM allocation limit", sample_count);
         return -1;
     }
 
     size_t needed = dsp_adpcm_needed_size((size_t)start_sample, (size_t)sample_count);
     if (sample_count > 0 && (size_t)data->len < needed) {
-        PyErr_Format(PyExc_ValueError, "%zd samples from sample %zd need %zu bytes, got %zd", sample_count,
+        PyErr_Format(PyExc_ValueError, "decoding %zd samples from sample %zd needs %zu bytes, got %zd", sample_count,
                      start_sample, needed, data->len);
         return -1;
     }
@@ -92,22 +92,22 @@ static int check_positions(const Py_buffer *data, Py_ssize_t sample_count, Py_ss
     return 0;
 }
 
-// Check where decoding IMA-ADPCM starts and if the samples to read are ready
 static int check_ima_adpcm_positions(Py_ssize_t codes_size, Py_ssize_t sample_count, Py_ssize_t start_sample)
 {
     if (sample_count < 0 || start_sample < 0) {
-        PyErr_SetString(PyExc_ValueError, "Sample positions can't be negative");
+        PyErr_Format(PyExc_ValueError, "sample_count=%zd and start_sample=%zd must be nonnegative", sample_count,
+                     start_sample);
         return -1;
     }
 
     if (sample_count > PY_SSIZE_T_MAX / (Py_ssize_t)sizeof(int16_t)) {
-        PyErr_SetString(PyExc_OverflowError, "The decoded samples wouldn't fit into memory");
+        PyErr_Format(PyExc_OverflowError, "sample_count %zd exceeds the PCM allocation limit", sample_count);
         return -1;
     }
 
     size_t needed = ima_adpcm_needed_size((size_t)start_sample, (size_t)sample_count);
     if (sample_count > 0 && (size_t)codes_size < needed) {
-        PyErr_Format(PyExc_ValueError, "%zd samples from sample %zd need %zu bytes of codes, got %zd",
+        PyErr_Format(PyExc_ValueError, "decoding %zd samples from sample %zd needs %zu code bytes, got %zd",
                      sample_count, start_sample, needed, codes_size);
         return -1;
     }
@@ -117,13 +117,12 @@ static int check_ima_adpcm_positions(Py_ssize_t codes_size, Py_ssize_t sample_co
 
 static int parse_ima_adpcm_state(long long sample, long long index, ImaAdpcmState *state)
 {
-    if (check_16_bit(sample, "Sample") < 0) {
+    if (check_16_bit(sample, "sample") < 0) {
         return -1;
     }
 
     if (index < 0 || index > IMA_ADPCM_MAX_HEADER_INDEX) {
-        PyErr_Format(PyExc_ValueError, "Step index %lld isn't between 0 and %d", index,
-                     IMA_ADPCM_MAX_HEADER_INDEX);
+        PyErr_Format(PyExc_ValueError, "step index %lld is outside 0 through %d", index, IMA_ADPCM_MAX_HEADER_INDEX);
         return -1;
     }
 
@@ -134,9 +133,17 @@ static int parse_ima_adpcm_state(long long sample, long long index, ImaAdpcmStat
 
 static int check_rates(double from_rate, double to_rate)
 {
-    if (!(from_rate > 0) || !(to_rate > 0) || !isfinite(from_rate) || !isfinite(to_rate)) {
-        PyErr_SetString(PyExc_ValueError, "Rates have to be positive and finite");
-        return -1;
+    double rates[] = {from_rate, to_rate};
+    const char *names[] = {"from_rate", "to_rate"};
+    for (int i = 0; i < 2; i++) {
+        if (!(rates[i] > 0) || !isfinite(rates[i])) {
+            PyObject *rate = PyFloat_FromDouble(rates[i]);
+            if (rate != NULL) {
+                PyErr_Format(PyExc_ValueError, "%s must be finite and positive, got %R", names[i], rate);
+                Py_DECREF(rate);
+            }
+            return -1;
+        }
     }
 
     return 0;
@@ -150,13 +157,17 @@ static int check_resampling(size_t sample_count, double from_rate, double to_rat
     }
 
     if (loop_start < 0 || loop_end < 0) {
-        PyErr_SetString(PyExc_ValueError, "Loops can't be negative");
+        PyErr_Format(PyExc_ValueError, "loop_start=%zd and loop_end=%zd must be nonnegative", loop_start, loop_end);
         return -1;
     }
 
     double new_count = (double)sample_count * to_rate / from_rate;
     if (!(new_count < (double)(PY_SSIZE_T_MAX / (Py_ssize_t)sizeof(int16_t)))) {
-        PyErr_SetString(PyExc_ValueError, "The resampled samples wouldn't fit into memory");
+        PyObject *count = PyFloat_FromDouble(new_count);
+        if (count != NULL) {
+            PyErr_Format(PyExc_ValueError, "resampled count %R exceeds the PCM allocation limit", count);
+            Py_DECREF(count);
+        }
         return -1;
     }
 
@@ -166,7 +177,7 @@ static int check_resampling(size_t sample_count, double from_rate, double to_rat
 static int16_t *copy_samples(const Py_buffer *pcm, size_t *sample_count)
 {
     if (pcm->len % (Py_ssize_t)sizeof(int16_t) != 0) {
-        PyErr_SetString(PyExc_ValueError, "PCM data has to be a whole number of 16-bit samples");
+        PyErr_Format(PyExc_ValueError, "byte count for PCM must be divisible by 2, got %zd", pcm->len);
         return NULL;
     }
 
@@ -184,15 +195,10 @@ static int16_t *copy_samples(const Py_buffer *pcm, size_t *sample_count)
     return samples;
 }
 
-//
-// Functions
-//
-
 static PyObject *decode(PyObject *module, PyObject *args, PyObject *kwargs)
 {
     (void)module;
-    static char *keywords[] = {"data", "coefficients", "sample_count", "start_sample", "hist1", "hist2",
-                               NULL};
+    static char *keywords[] = {"data", "coefficients", "sample_count", "start_sample", "hist1", "hist2", NULL};
 
     Py_buffer data;
     PyObject *coefficient_sequence;
@@ -211,8 +217,7 @@ static PyObject *decode(PyObject *module, PyObject *args, PyObject *kwargs)
     int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT];
     DspAdpcmHistory history;
     if (check_positions(&data, sample_count, start_sample) < 0 ||
-        parse_coefficients(coefficient_sequence, coefficients) < 0 ||
-        parse_history(hist1, hist2, &history) < 0) {
+        parse_coefficients(coefficient_sequence, coefficients) < 0 || parse_history(hist1, hist2, &history) < 0) {
         goto done;
     }
 
@@ -229,12 +234,11 @@ static PyObject *decode(PyObject *module, PyObject *args, PyObject *kwargs)
 
     const uint8_t *bytes = (const uint8_t *)PyBytes_AsString(input);
     Py_BEGIN_ALLOW_THREADS
-    dsp_adpcm_decode(bytes, (size_t)data.len, coefficients, (size_t)sample_count, (size_t)start_sample,
-                     &history, samples);
+    dsp_adpcm_decode(bytes, (size_t)data.len, coefficients, (size_t)sample_count, (size_t)start_sample, &history,
+                     samples);
     Py_END_ALLOW_THREADS
 
-    PyObject *pcm =
-        PyBytes_FromStringAndSize((const char *)samples, sample_count * (Py_ssize_t)sizeof(int16_t));
+    PyObject *pcm = PyBytes_FromStringAndSize((const char *)samples, sample_count * (Py_ssize_t)sizeof(int16_t));
     if (pcm != NULL) {
         result = Py_BuildValue("(NLL)", pcm, (long long)history.hist1, (long long)history.hist2);
     }
@@ -256,8 +260,8 @@ static PyObject *encode(PyObject *module, PyObject *args, PyObject *kwargs)
     long long hist1 = 0;
     long long hist2 = 0;
     int closely = 0;
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*O|LLp:encode", keywords, &pcm, &coefficient_sequence,
-                                     &hist1, &hist2, &closely)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*O|LLp:encode", keywords, &pcm, &coefficient_sequence, &hist1,
+                                     &hist2, &closely)) {
         return NULL;
     }
 
@@ -268,8 +272,7 @@ static PyObject *encode(PyObject *module, PyObject *args, PyObject *kwargs)
     DspAdpcmHistory history;
     size_t sample_count;
 
-    if (parse_coefficients(coefficient_sequence, coefficients) < 0 ||
-        parse_history(hist1, hist2, &history) < 0) {
+    if (parse_coefficients(coefficient_sequence, coefficients) < 0 || parse_history(hist1, hist2, &history) < 0) {
         goto done;
     }
 
@@ -338,7 +341,7 @@ static PyObject *calculate_coefficients(PyObject *module, PyObject *args)
             break;
         }
 
-        PyList_SetItem(result, i, value); // steals the reference
+        PyList_SetItem(result, i, value);
     }
 
 done:
@@ -358,7 +361,8 @@ static PyObject *to_pcm16(Py_buffer *data, Py_ssize_t sample_size, int dither, S
     int16_t *samples = NULL;
 
     if (data->len % sample_size != 0) {
-        PyErr_Format(PyExc_ValueError, "The data has to be a whole number of %zd-byte samples", sample_size);
+        PyErr_Format(PyExc_ValueError, "data byte count %zd must be divisible by sample_size %zd", data->len,
+                     sample_size);
         goto done;
     }
 
@@ -405,13 +409,12 @@ static PyObject *float_to_pcm16(PyObject *module, PyObject *args, PyObject *kwar
     Py_buffer data;
     Py_ssize_t sample_size;
     int dither = 0;
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*n|p:float_to_pcm16", keywords, &data, &sample_size,
-                                     &dither)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*n|p:float_to_pcm16", keywords, &data, &sample_size, &dither)) {
         return NULL;
     }
 
     if (sample_size != sizeof(float) && sample_size != sizeof(double)) {
-        PyErr_Format(PyExc_ValueError, "Float samples are 4 or 8 bytes long, not %zd", sample_size);
+        PyErr_Format(PyExc_ValueError, "floating-point sample_size must be 4 or 8 bytes, got %zd", sample_size);
         PyBuffer_Release(&data);
         return NULL;
     }
@@ -427,13 +430,12 @@ static PyObject *wide_to_pcm16(PyObject *module, PyObject *args, PyObject *kwarg
     Py_buffer data;
     Py_ssize_t sample_size;
     int dither = 0;
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*n|p:wide_to_pcm16", keywords, &data, &sample_size,
-                                     &dither)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*n|p:wide_to_pcm16", keywords, &data, &sample_size, &dither)) {
         return NULL;
     }
 
     if (sample_size != PCM24_SIZE && sample_size != PCM32_SIZE) {
-        PyErr_Format(PyExc_ValueError, "Wide samples are 3 or 4 bytes long, not %zd", sample_size);
+        PyErr_Format(PyExc_ValueError, "wide PCM sample_size must be 3 or 4 bytes, got %zd", sample_size);
         PyBuffer_Release(&data);
         return NULL;
     }
@@ -475,8 +477,7 @@ static PyObject *resample_pcm(PyObject *module, PyObject *args, PyObject *kwargs
     }
 
     Py_BEGIN_ALLOW_THREADS
-    status =
-        resample(samples, sample_count, from_rate, to_rate, (size_t)loop_start, (size_t)loop_end, resampled);
+    status = resample(samples, sample_count, from_rate, to_rate, (size_t)loop_start, (size_t)loop_end, resampled);
     Py_END_ALLOW_THREADS
 
     if (status < 0) {
@@ -510,7 +511,7 @@ static PyObject *mix_down(PyObject *module, PyObject *args, PyObject *kwargs)
     size_t sample_count;
 
     if (channel_count < 1) {
-        PyErr_Format(PyExc_ValueError, "Audio has at least one channel, not %zd", channel_count);
+        PyErr_Format(PyExc_ValueError, "channel_count must be positive, got %zd", channel_count);
         goto done;
     }
 
@@ -520,7 +521,8 @@ static PyObject *mix_down(PyObject *module, PyObject *args, PyObject *kwargs)
     }
 
     if (sample_count % (size_t)channel_count != 0) {
-        PyErr_Format(PyExc_ValueError, "The samples have to be whole frames of %zd channels", channel_count);
+        PyErr_Format(PyExc_ValueError, "sample count %zu must be divisible by channel_count %zd", sample_count,
+                     channel_count);
         goto done;
     }
 
@@ -557,8 +559,7 @@ static PyObject *decode_ima_adpcm_from(const uint8_t *codes, size_t codes_size, 
     Py_END_ALLOW_THREADS
 
     PyObject *result = NULL;
-    PyObject *pcm =
-        PyBytes_FromStringAndSize((const char *)samples, sample_count * (Py_ssize_t)sizeof(int16_t));
+    PyObject *pcm = PyBytes_FromStringAndSize((const char *)samples, sample_count * (Py_ssize_t)sizeof(int16_t));
     if (pcm != NULL) {
         result = Py_BuildValue("(Nii)", pcm, (int)state->sample, (int)state->index);
     }
@@ -581,7 +582,7 @@ static PyObject *decode_ima_adpcm(PyObject *module, PyObject *args, PyObject *kw
     PyObject *result = NULL;
     PyObject *input = NULL;
     if (data.len < IMA_ADPCM_HEADER_SIZE) {
-        PyErr_Format(PyExc_ValueError, "IMA-ADPCM data starts with a header of %d bytes, got %zd",
+        PyErr_Format(PyExc_ValueError, "expected at least %d bytes for the IMA-ADPCM header, got %zd",
                      IMA_ADPCM_HEADER_SIZE, data.len);
         goto done;
     }
@@ -599,8 +600,7 @@ static PyObject *decode_ima_adpcm(PyObject *module, PyObject *args, PyObject *kw
     const uint8_t *bytes = (const uint8_t *)PyBytes_AsString(input);
     ImaAdpcmState state;
     ima_adpcm_read_header(bytes, &state);
-    result =
-        decode_ima_adpcm_from(bytes + IMA_ADPCM_HEADER_SIZE, (size_t)codes_size, sample_count, 0, &state);
+    result = decode_ima_adpcm_from(bytes + IMA_ADPCM_HEADER_SIZE, (size_t)codes_size, sample_count, 0, &state);
 
 done:
     Py_XDECREF(input);
@@ -618,8 +618,8 @@ static PyObject *decode_ima_adpcm_codes(PyObject *module, PyObject *args, PyObje
     long long sample;
     long long index;
     Py_ssize_t start_sample = 0;
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*nLL|n:decode_ima_adpcm_codes", keywords, &codes,
-                                     &sample_count, &sample, &index, &start_sample)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*nLL|n:decode_ima_adpcm_codes", keywords, &codes, &sample_count,
+                                     &sample, &index, &start_sample)) {
         return NULL;
     }
 
@@ -664,7 +664,7 @@ static PyObject *encode_ima_adpcm(PyObject *module, PyObject *args, PyObject *kw
     size_t sample_count;
     int status;
     if (block_samples < 0) {
-        PyErr_SetString(PyExc_ValueError, "Blocks can't hold a negative number of samples");
+        PyErr_Format(PyExc_ValueError, "block_samples must be nonnegative, got %zd", block_samples);
         goto done;
     }
 
@@ -675,7 +675,7 @@ static PyObject *encode_ima_adpcm(PyObject *module, PyObject *args, PyObject *kw
 
     size_t size = ima_adpcm_blocks_size(sample_count, (size_t)block_samples);
     if (size > (size_t)PY_SSIZE_T_MAX) {
-        PyErr_SetString(PyExc_OverflowError, "The encoded IMA-ADPCM blocks wouldn't fit into memory");
+        PyErr_Format(PyExc_OverflowError, "encoded IMA-ADPCM size %zu exceeds the allocation limit", size);
         goto done;
     }
 
@@ -719,7 +719,9 @@ static PyObject *scale_pcm16(PyObject *module, PyObject *args)
     size_t sample_count;
 
     if (numerator < 0 || denominator <= 0 || numerator > INT32_MAX || denominator > INT32_MAX) {
-        PyErr_SetString(PyExc_ValueError, "Samples are scaled by a positive fraction of 32-bit integers");
+        PyErr_Format(PyExc_ValueError,
+                     "scale fraction %lld/%lld requires a nonnegative 32-bit numerator and positive 32-bit denominator",
+                     numerator, denominator);
         goto done;
     }
 
@@ -787,7 +789,8 @@ static PyObject *noise(PyObject *module, PyObject *args, PyObject *kwargs)
     }
 
     if (sample_count < 0 || sample_count > PY_SSIZE_T_MAX / (Py_ssize_t)sizeof(int16_t)) {
-        PyErr_Format(PyExc_ValueError, "Can't generate %zd samples of noise", sample_count);
+        PyErr_Format(PyExc_ValueError, "noise sample_count %zd is outside 0 through %zd", sample_count,
+                     PY_SSIZE_T_MAX / (Py_ssize_t)sizeof(int16_t));
         return NULL;
     }
 
@@ -800,15 +803,10 @@ static PyObject *noise(PyObject *module, PyObject *args, PyObject *kwargs)
     psg_noise((size_t)sample_count, samples);
     Py_END_ALLOW_THREADS
 
-    PyObject *result =
-        PyBytes_FromStringAndSize((const char *)samples, sample_count * (Py_ssize_t)sizeof(int16_t));
+    PyObject *result = PyBytes_FromStringAndSize((const char *)samples, sample_count * (Py_ssize_t)sizeof(int16_t));
     free(samples);
     return result;
 }
-
-//
-// Resampling streams
-//
 
 #define STREAM_CAPSULE_NAME "pysar_core.codec._kernels.ResampleStream"
 
@@ -829,7 +827,7 @@ static Stream *get_stream(PyObject *capsule)
 {
     Stream *self = PyCapsule_GetPointer(capsule, STREAM_CAPSULE_NAME);
     if (self != NULL && self->busy) {
-        PyErr_SetString(PyExc_RuntimeError, "The stream is resampling in another thread");
+        PyErr_SetString(PyExc_RuntimeError, "resampling stream is already in use");
         return NULL;
     }
 
@@ -840,7 +838,8 @@ static PyObject *new_frames(const Stream *self, size_t count)
 {
     size_t frame_size = self->channel_count * sizeof(int16_t);
     if (count > (size_t)PY_SSIZE_T_MAX / frame_size) {
-        PyErr_SetString(PyExc_ValueError, "The resampled frames wouldn't fit into memory");
+        PyErr_Format(PyExc_ValueError, "resampled frame count %zu exceeds the limit for %zu-byte frames", count,
+                     frame_size);
         return NULL;
     }
 
@@ -862,7 +861,7 @@ static PyObject *stream_new(PyObject *module, PyObject *args, PyObject *kwargs)
     }
 
     if (channel_count < 1) {
-        PyErr_Format(PyExc_ValueError, "Audio has at least one channel, not %zd", channel_count);
+        PyErr_Format(PyExc_ValueError, "channel_count must be positive, got %zd", channel_count);
         return NULL;
     }
 
@@ -905,12 +904,12 @@ static PyObject *stream_process(PyObject *module, PyObject *args, PyObject *kwar
         goto done;
     }
 
-    // Allocation callbacks can reenter the stream before the GIL is released
+    // Python allocation hooks can reenter this stream while the GIL is still held.
     self->busy = 1;
     size_t frame_size = self->channel_count * sizeof(int16_t);
     if ((size_t)pcm.len % frame_size != 0) {
-        PyErr_Format(PyExc_ValueError, "The samples have to be whole frames of %zu channels",
-                     self->channel_count);
+        PyErr_Format(PyExc_ValueError, "byte count for PCM %zd must be divisible by frame size %zu", pcm.len,
+                     frame_size);
         goto done;
     }
 
@@ -1000,10 +999,6 @@ static PyObject *stream_delay(PyObject *module, PyObject *capsule)
     return PyLong_FromSize_t(resample_stream_delay(self->stream));
 }
 
-//
-// Module
-//
-
 static PyMethodDef methods[] = {
     {"decode", (PyCFunction)(void (*)(void))decode, METH_VARARGS | METH_KEYWORDS, NULL},
     {"encode", (PyCFunction)(void (*)(void))encode, METH_VARARGS | METH_KEYWORDS, NULL},
@@ -1013,15 +1008,13 @@ static PyMethodDef methods[] = {
     {"resample", (PyCFunction)(void (*)(void))resample_pcm, METH_VARARGS | METH_KEYWORDS, NULL},
     {"mix_down", (PyCFunction)(void (*)(void))mix_down, METH_VARARGS | METH_KEYWORDS, NULL},
     {"decode_ima_adpcm", (PyCFunction)(void (*)(void))decode_ima_adpcm, METH_VARARGS | METH_KEYWORDS, NULL},
-    {"decode_ima_adpcm_codes", (PyCFunction)(void (*)(void))decode_ima_adpcm_codes,
-     METH_VARARGS | METH_KEYWORDS, NULL},
+    {"decode_ima_adpcm_codes", (PyCFunction)(void (*)(void))decode_ima_adpcm_codes, METH_VARARGS | METH_KEYWORDS, NULL},
     {"encode_ima_adpcm", (PyCFunction)(void (*)(void))encode_ima_adpcm, METH_VARARGS | METH_KEYWORDS, NULL},
     {"pcm16_to_pcm8", pcm16_to_pcm8, METH_VARARGS, NULL},
     {"scale_pcm16", scale_pcm16, METH_VARARGS, NULL},
     {"psg_noise", (PyCFunction)(void (*)(void))noise, METH_VARARGS | METH_KEYWORDS, NULL},
     {"resample_stream_new", (PyCFunction)(void (*)(void))stream_new, METH_VARARGS | METH_KEYWORDS, NULL},
-    {"resample_stream_process", (PyCFunction)(void (*)(void))stream_process, METH_VARARGS | METH_KEYWORDS,
-     NULL},
+    {"resample_stream_process", (PyCFunction)(void (*)(void))stream_process, METH_VARARGS | METH_KEYWORDS, NULL},
     {"resample_stream_flush", stream_flush, METH_O, NULL},
     {"resample_stream_reset", stream_reset, METH_O, NULL},
     {"resample_stream_delay", stream_delay, METH_O, NULL},
@@ -1031,6 +1024,8 @@ static PyMethodDef methods[] = {
 static struct PyModuleDef module_definition = {
     .m_base = PyModuleDef_HEAD_INIT,
     .m_name = "pysar_core.codec._kernels",
+    .m_doc = "Run native audio codecs and resampling.\n\n"
+             "The Python codec package wraps these functions. Stateful resamplers reject concurrent or reentrant use.",
     .m_size = 0,
     .m_methods = methods,
 };

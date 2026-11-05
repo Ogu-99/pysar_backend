@@ -12,7 +12,7 @@
 #define RENDER_MAX_VOICES 256
 
 // 1 on Wii and 4 on 3DS
-#define RENDER_LFOS 4
+#define RENDER_LFOS              4
 #define RENDER_MAX_FRAME_SAMPLES 512
 
 typedef struct {
@@ -94,7 +94,7 @@ typedef enum {
 } RenderTrackParameter;
 
 #define RENDER_JAI_MIX_LINES 6
-#define RENDER_KEEP ENVELOPE_KEEP
+#define RENDER_KEEP          ENVELOPE_KEEP
 
 typedef enum { RENDER_POLYPHASE, RENDER_LINEAR, RENDER_NO_INTERPOLATION } RenderInterpolation;
 
@@ -136,7 +136,6 @@ int render_set_oscillators(RenderEngine *engine, int id, const TableOscillatorDa
                            uint16_t direct_release);
 
 int render_set_track_oscillator(RenderEngine *engine, int track, int slot, const TableOscillatorData *data);
-
 
 void render_end_track(RenderEngine *engine, int track);
 

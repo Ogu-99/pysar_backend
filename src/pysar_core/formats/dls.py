@@ -1,10 +1,10 @@
-"""Read and write Downloadable Sounds instrument banks.
+"""Decode and encode Downloadable Sounds banks.
 
-read_dls() accepts Level 1 and Level 2 collections. write_dls() writes Level 2 with 16-bit PCM waves.
-These records describe the file format. convert.downloadable_sounds adapts them to game instruments.
+read_dls() accepts Level 1 and Level 2 data. write_dls() emits Level 2 collections with signed 16-bit PCM samples.
+The convert.downloadable_sounds package maps these file records to game instruments.
 
-Connection scales use 16.16 fixed point. Times use timecents and pitches use cents.
-Pan and sustain use 0.1 percent units. Gains use 0.1 dB with negative values for attenuation.
+Connection scales use 16.16 fixed point. Time values use timecents. Pitch values use cents.
+Pan and sustain use tenths of a percent. Gain values use tenths of a decibel with negative attenuation.
 """
 
 from array import array
@@ -123,7 +123,7 @@ class _ConnectionList(Struct, packed=True, size=8):
 
 
 class Connection(Struct, packed=True, size=12):
-    """Route a source and control to a destination using a 16.16 scale."""
+    """Route a modulation source through a 16.16 fixed-point scale."""
 
     source: u16 = CONN_SRC_NONE
     control: u16 = CONN_SRC_NONE
@@ -139,10 +139,10 @@ class _PoolTable(Struct, packed=True, size=8):
 
 @dataclass(slots=True)
 class WaveSample:
-    """Describe sample tuning and playback from a wsmp chunk.
+    """Keep wsmp tuning and loop metadata.
 
-    fine_tune is in cents. attenuation is a signed 16.16 value in 0.1 dB units.
-    loop stores a start and length in samples.
+    fine_tune uses cents. attenuation is signed 16.16 in tenths of a decibel.
+    The loop pair contains its sample start and sample length.
     """
 
     unity_note: int = MIDDLE_C
@@ -156,10 +156,10 @@ class WaveSample:
 
 @dataclass(slots=True)
 class Region:
-    """Select a wave for a key and velocity range.
+    """Select a sample for a key and velocity interval.
 
-    wave indexes the collection's wave pool. A nonzero phase_group links stereo channels.
-    None inherits the wave's sample settings or the instrument's articulation.
+    wave is an index into the collection's wave pool. A nonzero phase_group associates stereo channels.
+    None inherits sample settings from the wave or articulation from the instrument.
     """
 
     keys: range
@@ -180,8 +180,6 @@ class Region:
 
 @dataclass(slots=True)
 class Instrument:
-    """Assign regions to a MIDI bank and program."""
-
     name: str
     program: int
     bank_msb: int = 0
@@ -193,7 +191,7 @@ class Instrument:
 
 @dataclass(slots=True)
 class Wave:
-    """Store decoded signed 16-bit channels and their sample rate in Hz."""
+    """Keep signed 16-bit PCM channels with a sample rate in Hz."""
 
     name: str
     channels: list[SampleArray]
@@ -203,8 +201,6 @@ class Wave:
 
 @dataclass(slots=True)
 class Collection:
-    """Store DLS instruments and their shared wave pool."""
-
     name: str = DEFAULT_NAME
     instruments: list[Instrument] = field(default_factory=list)
     waves: list[Wave] = field(default_factory=list)
@@ -216,7 +212,6 @@ Chunks = list[riff.Chunk]
 
 
 def read_dls(data: Buffer) -> Collection:
-    """Read a Level 1 or Level 2 DLS collection."""
     if riff.form_type(data) != b"DLS ":
         raise FormatError(f"expected RIFF form b'DLS ', got {riff.form_type(data)!r}", offset=0)
 
@@ -243,7 +238,7 @@ def read_dls(data: Buffer) -> Collection:
 
 
 def _lists(chunks: Iterable[riff.Chunk]) -> dict[bytes, Chunks]:
-    """Index LIST contents by form type. Keep the first list of each type."""
+    """Index LIST chunks by form type. Duplicate forms retain their first list."""
     found: dict[bytes, Chunks] = {}
     for form, items in _sublists(chunks):
         found.setdefault(form, items)
@@ -367,7 +362,7 @@ def _read_sample(contents: memoryview) -> WaveSample:
 
 
 def _read_articulation(lists: dict[bytes, Chunks]) -> list[Connection] | None:
-    """Read Level 2 articulation or fall back to Level 1. Return None when both are absent."""
+    """Prefer Level 2 articulation. Read Level 1 when Level 2 is absent. None means neither is present."""
     items = lists.get(b"lar2", lists.get(b"lart"))
     if items is None:
         return None
@@ -398,7 +393,6 @@ def _name(items: Chunks) -> str:
 
 
 def write_dls(collection: Collection) -> bytes:
-    """Write a Level 2 DLS collection with 16-bit PCM waves."""
     pool = BinaryWriter(ByteOrder.LITTLE)
     starts = []
     for wave in collection.waves:
@@ -500,7 +494,7 @@ def _write_wave(writer: BinaryWriter, wave: Wave) -> None:
     for index, channel in enumerate(wave.channels):
         interleaved[index::channel_count] = channel
 
-    # Some DLS players require the format chunk before sample data.
+    # Place format metadata first for DLS players that require it before the samples.
     with riff.write_list(writer, b"LIST", b"wave"):
         riff.write_chunk(writer, b"fmt ", wav.format_chunk(channel_count, wave.sample_rate))
         if wave.sample is not None:

@@ -1,3 +1,9 @@
+"""Define NintendoWare wave identifiers and note settings.
+
+Bank and wave-sound readers share these binary records. Wave IDs select a companion archive and sample index.
+Note settings retain the stored envelope and playback parameters.
+"""
+
 import enum
 from collections.abc import Iterable, Mapping
 from dataclasses import field, replace
@@ -23,11 +29,6 @@ from pysar_core.formats.nw.fields import Options, Table
 CURVE_REFERENCE_TYPE = 0x0000
 
 
-#
-# Wave IDs
-#
-
-
 class WaveId(Struct, size=8):
     wave_archive_id: u32 = make_item_id(ItemType.WAVE_ARCHIVE, 0)
     wave_index: u32 = 0
@@ -38,7 +39,9 @@ class WaveIdTable(Struct):
 
     def wave_id(self, index: int, offset: int) -> WaveId:
         if index >= len(self.wave_ids):
-            raise FormatError(f"Invalid wave idea {index} for the given length: {len(self.wave_ids)}", offset=offset)
+            raise FormatError(
+                f"wave ID index {index} is outside the table of {len(self.wave_ids)} entries", offset=offset
+            )
 
         return replace(self.wave_ids[index])
 
@@ -63,11 +66,6 @@ class WaveIdIndex:
 
 def _key_of(wave_id: WaveId) -> tuple[int, int]:
     return wave_id.wave_archive_id, wave_id.wave_index
-
-
-#
-# Settings
-#
 
 
 class NoteOption(enum.IntEnum):
@@ -120,18 +118,10 @@ def read_note_start(reader: BinaryReader, offset: int, wave_ids: WaveIdTable) ->
 
 
 def write_note_start(
-    writer: BinaryWriter,
-    wave_ids: WaveIdIndex,
-    wave_id: WaveId,
-    values: Mapping[B, int],
+    writer: BinaryWriter, wave_ids: WaveIdIndex, wave_id: WaveId, values: Mapping[B, int]
 ) -> dict[B, Slot]:
     writer.u32(wave_ids.add(wave_id))
     return write_bit_flags(writer, values)
-
-
-#
-# Envelopes
-#
 
 
 class AdshrCurve(Struct, size=8):

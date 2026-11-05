@@ -1,3 +1,9 @@
+"""Read and write NintendoWare sequence files and labels.
+
+read() retains sequence bytecode and named entry offsets. write() emits the supported DATA and LABL blocks.
+The sequence package handles instruction decoding for the selected console dialect.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer
@@ -21,10 +27,7 @@ from pysar_core.versions import Version, VersionRange, by_family
 
 KIND = "SEQ"
 VERSIONS = by_family(
-    {
-        Family.CTR: VersionRange(Version(1, 0), Version(1, 1)),
-        Family.CAFE: VersionRange(Version(0, 1), Version(0, 2)),
-    }
+    {Family.CTR: VersionRange(Version(1, 0), Version(1, 1)), Family.CAFE: VersionRange(Version(0, 1), Version(0, 2))}
 )
 
 BLOCK_TYPES = (ElementType.SEQ_DATA_BLOCK, ElementType.SEQ_LABEL_BLOCK)
@@ -45,11 +48,6 @@ class Sequence:
     version: Version = VERSIONS[Family.CTR].newest
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Sequence:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND)
@@ -65,7 +63,7 @@ def read(data: Buffer) -> Sequence:
     for reference in read_reference_table(labels_reader, 0):
         info = reference.resolve(0)
         if info is None or reference.type_id != ElementType.SEQ_LABEL_INFO:
-            raise FormatError("A sequence label is missing.")
+            raise FormatError("a sequence label is missing")
 
         labels.append(_read_label(labels_reader, info))
 
@@ -80,14 +78,9 @@ def _read_label(reader: BinaryReader, offset: int) -> Label:
     name_data = reader.view_at(length_field + U32_SIZE, length + 1)
     name = BinaryReader(name_data).cstring()
     if len(name) != length:
-        raise FormatError("A label's name doesn't have its length", offset=offset)
+        raise FormatError("a label's name doesn't have its length", offset=offset)
 
     return Label(name, position)
-
-
-#
-# Writing
-#
 
 
 def write(sequence: Sequence) -> bytes:

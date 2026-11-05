@@ -1,3 +1,9 @@
+"""Format JaiSeq items as editable MML lines.
+
+ItemWriter uses a dialect's opcode table and a label resolver to format commands. Explicit options preserve unusual
+stored forms. String escaping keeps printf payloads byte-for-byte representable.
+"""
+
 from collections.abc import Callable
 
 from pysar_core.sequence.commands import Command, Data
@@ -83,19 +89,13 @@ class ItemWriter:
                 return ["table"]
 
             rows = range(0, len(names), TARGETS_PER_LINE)
-            return [
-                f"table {', '.join(names[at : at + TARGETS_PER_LINE])}" for at in rows
-            ]
+            return [f"table {', '.join(names[at : at + TARGETS_PER_LINE])}" for at in rows]
 
         return [self.command(item)]
 
     def command(self, command: Command) -> str:
         if isinstance(command, Note):
-            text = (
-                self._note_1(command)
-                if self.first_generation
-                else self._note_2(command)
-            )
+            text = self._note_1(command) if self.first_generation else self._note_2(command)
         elif isinstance(command, NoteOff):
             text = self._note_off(command)
         elif isinstance(command, Wait):
@@ -115,10 +115,6 @@ class ItemWriter:
 
     def _raw(self, command: Command) -> str:
         return f"raw {hex_bytes(encode_command(command, self.dialect))}"
-
-    #
-    # Notes and waits
-    #
 
     def _note_2(self, note: Note) -> str | None:
         key = note_name(note.key)
@@ -189,10 +185,6 @@ class ItemWriter:
         texts = [f'"{escaped(command.text)}"', *values]
         return _with(f"printf {', '.join(texts)}", _prefix(command.prefix))
 
-    #
-    # Commands of the table
-    #
-
     def _instruction(self, command: Instruction) -> str:
         info = self.dialect.info(command.opcode)
         operands = command.operands
@@ -202,9 +194,7 @@ class ItemWriter:
             second = operands[1] if len(operands) > 1 else 0
             kinds = list(
                 stored1.custom_operands(
-                    command.opcode,
-                    first if isinstance(first, int) else 0,
-                    second if isinstance(second, int) else 0,
+                    command.opcode, first if isinstance(first, int) else 0, second if isinstance(second, int) else 0
                 )
             )
 

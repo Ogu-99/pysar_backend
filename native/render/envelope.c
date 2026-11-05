@@ -29,8 +29,7 @@ static float sustain_levels[ENVELOPE_MAX + 1];
 void envelope_build_tables(void)
 {
     for (int attack = 0; attack <= ENVELOPE_MAX; attack++) {
-        int steps = attack < FASTEST_ATTACKS ? ATTACK_STEPS - 1 - attack
-                                             : fastest_attack_steps[ENVELOPE_MAX - attack];
+        int steps = attack < FASTEST_ATTACKS ? ATTACK_STEPS - 1 - attack : fastest_attack_steps[ENVELOPE_MAX - attack];
         attack_factors[attack] = (float)pow((double)steps / ATTACK_STEPS, 1 / ATTACK_ROOT);
     }
 

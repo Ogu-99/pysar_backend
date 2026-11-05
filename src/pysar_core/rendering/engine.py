@@ -1,3 +1,9 @@
+"""Coordinate native voices and renderer loop boundaries.
+
+Renderer owns the native engine and its loaded waves. Subclasses advance playback in system frames and return
+interleaved stereo float32 bytes.
+"""
+
 import math
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
@@ -92,7 +98,6 @@ class LoopPass:
 class Renderer:
     def __init__(self, volume: float, pan_mode: int, pan_curve: int, system: SoundSystem) -> None:
         self.system = system
-        # The frames rendered so far
         self.frame = 0
         self.stopped = False
         self.stopped_frame: int | None = None
@@ -114,7 +119,7 @@ class Renderer:
         return None
 
     def load(self) -> None:
-        """Read everything the sound plays"""
+        """Load resources before rendering. Repeated calls leave existing engine state intact."""
 
     def loop_end(self, loops: int) -> int | None:
         return self.held_loop_end(loops)
@@ -135,8 +140,7 @@ class Renderer:
         return round(going[2] * self.system.sample_rate)
 
     def _going_round(self, held_from: int | None = None) -> tuple[int, Callable[[int], float], float] | None:
-        # Choose the latest first pass, or the longest period once notes have
-        # already been held past their first passes.
+        # Use the latest first pass until held notes begin. After that the longest loop controls repetition.
         if not self._looping:
             return None
 
@@ -278,7 +282,7 @@ def file_values() -> Iterator[None]:
     try:
         yield
     except ValueError as error:
-        raise RenderError(f"The sound can't be played: {error}") from None
+        raise RenderError("cannot render the sound parameters") from error
 
 
 def add_wave(engine: "Engine", audio: Audio) -> tuple[int, ...]:
@@ -310,7 +314,6 @@ def note_loop(
 
 
 def _loop_start(audio: Audio) -> int | None:
-    # Decoded waves normalize a loop beyond the last sample to that sample.
     return audio.loop[0] if audio.loop is not None else None
 
 

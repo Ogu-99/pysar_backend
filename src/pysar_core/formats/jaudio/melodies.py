@@ -1,3 +1,9 @@
+"""Read and write JAudio melody tables.
+
+read_table() loads BMT names and parameters. read_code() loads BME entry offsets with shared code.
+The corresponding writers preserve those layouts for game music control.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, Buffer, align_up
@@ -46,15 +52,10 @@ class MelodyCode:
         return COUNT_SIZE + OFFSET_SIZE * len(self.starts)
 
 
-#
-# Reading
-#
-
-
 def read_table(data: Buffer) -> MelodyTable:
     reader = BinaryReader(data, ByteOrder.BIG)
     if reader.size < TABLE_HEADER_SIZE:
-        raise FormatError("The BMT is shorter than its header")
+        raise FormatError("the BMT is shorter than its header")
 
     count, params_at, names_at, _ = reader.unpack_at(0, TABLE_HEADER_FORMAT)
     table = MelodyTable()
@@ -66,7 +67,7 @@ def read_table(data: Buffer) -> MelodyTable:
         table.names.append(reader.cstring_at(offset))
 
     if write_table(table) != bytes(data):
-        raise UnsupportedError("BMTs laid out otherwise than Super Mario Galaxy's aren't supported")
+        raise UnsupportedError("bmts laid out otherwise than Super Mario Galaxy's aren't supported")
 
     return table
 
@@ -74,34 +75,27 @@ def read_table(data: Buffer) -> MelodyTable:
 def read_code(data: Buffer) -> MelodyCode:
     reader = BinaryReader(data, ByteOrder.BIG)
     if reader.size < COUNT_SIZE:
-        raise FormatError("The BME is shorter than its header")
+        raise FormatError("the BME is shorter than its header")
 
     count = reader.u32_at(0)
     starts = list(reader.unpack_at(COUNT_SIZE, f"{count}I"))
     melodies = MelodyCode(starts)
     begin = melodies.code_start
     if any(not begin <= start <= reader.size for start in starts):
-        raise FormatError("A melody of the BME starts outside its code")
+        raise FormatError("a melody of the BME starts outside its code")
 
     melodies.code = reader.bytes_at(begin, reader.size - begin)
     return melodies
 
 
-#
-# Writing
-#
-
-
 def write_table(table: MelodyTable) -> bytes:
     count = len(table.params)
     if len(table.names) != count:
-        raise FormatError("Every melody of a BMT has a name")
+        raise FormatError("every melody of a BMT has a name")
 
     params_at = TABLE_HEADER_SIZE
     names_at = params_at + count * PARAMS_SIZE
-    header = b"".join(
-        value.to_bytes(4, "big") for value in (count, params_at, names_at, 0)
-    )
+    header = b"".join(value.to_bytes(4, "big") for value in (count, params_at, names_at, 0))
 
     params = b"".join(
         bytes((each.priority, each.chord_volume, each.unknown_0x02, each.unknown_0x03))

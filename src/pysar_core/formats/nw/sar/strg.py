@@ -1,3 +1,9 @@
+"""Read and write NintendoWare archive strings and lookup trees.
+
+read_strings() loads STRG names. build_trie() constructs name-search nodes for write_strings().
+Item records reference strings by index while lookup trees map names to item IDs.
+"""
+
 import struct
 from collections.abc import Sequence
 from typing import Protocol
@@ -23,43 +29,28 @@ TRIE_ALIGNMENT = 4
 TRIE_HEADER_FORMAT = "II"
 
 
-#
-# Reading
-#
-
-
 def read_strings(reader: BinaryReader, body: int) -> tuple[list[str], StringTrie]:
     table = Reference.read(reader, body).target(body, ElementType.SAR_STRING_TABLE)
-    trie = Reference.read(reader, body + size_of(Reference)).target(
-        body, ElementType.SAR_PATRICIA_TREE
-    )
+    trie = Reference.read(reader, body + size_of(Reference)).target(body, ElementType.SAR_PATRICIA_TREE)
     count = reader.u32_at(table)
     first = table + TABLE_COUNT_SIZE
     references = reader.unpack_records_at(first, SIZED_REFERENCE_FORMAT, count)
     strings = []
     for type_id, offset, size in references:
         if type_id != ElementType.STRING or offset < 0:
-            raise FormatError("The string table contains an invalid reference.")
+            raise FormatError("the string table contains an invalid reference")
         data = reader.view_at(table + offset, size)
         text = BinaryReader(data).cstring()
         if len(text) + 1 != size:
-            raise FormatError("A string does not match its declared size.")
+            raise FormatError("a string does not match its declared size")
         strings.append(text)
 
     root, node_count = reader.unpack_at(trie, TRIE_HEADER_FORMAT)
     nodes_start = trie + struct.calcsize("<" + TRIE_HEADER_FORMAT)
     node_size = size_of(Node)
     reader.check(nodes_start, node_count * node_size)
-    nodes = [
-        Node.read(reader, nodes_start + index * node_size)
-        for index in range(node_count)
-    ]
+    nodes = [Node.read(reader, nodes_start + index * node_size) for index in range(node_count)]
     return strings, StringTrie(root, nodes)
-
-
-#
-# Writing
-#
 
 
 class _WithOptions(Protocol):
@@ -86,7 +77,7 @@ def build_trie(strings: list[str] | None, info: InfoBlock) -> StringTrie:
                 continue
 
             if not 0 <= string_id < len(strings):
-                raise WriteError(f"An item names string {string_id}, but there are {len(strings)}")
+                raise WriteError(f"an item names string {string_id}, but there are {len(strings)}")
 
             name = strings[string_id].encode("ascii")
             entries.append((name, string_id, make_item_id(item_type, index)))

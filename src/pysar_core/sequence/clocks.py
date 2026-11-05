@@ -1,3 +1,9 @@
+"""Convert SEQ ticks to playback times.
+
+clock_of() selects a tick clock or the DS frame clock from the dialect. Clock times are seconds from playback start.
+Callers check stopped() before advancing a clock whose tempo or timebase may be zero.
+"""
+
 from collections.abc import Iterator
 from itertools import islice
 from typing import Protocol
@@ -6,7 +12,7 @@ from pysar_core.sequence.dialect import Dialect
 
 SECONDS_PER_MINUTE = 60
 
-# The DS's counter has to hold this much for a tick to run
+# The DS runs one tick for each 240 counter units.
 COUNTER_PER_TICK = 240
 
 TEMPO_RATIO = 256
@@ -17,15 +23,15 @@ class Clock(Protocol):
     time: float
 
     def times(self, tempo: int, timebase: int) -> Iterator[float]:
-        """Yield when the next tick comes"""
+        """Yield tick times in seconds without advancing the clock."""
         ...
 
     def advance(self, ticks: int, tempo: int, timebase: int) -> None:
-        """Move on by ticks that played at a tempo to the one after them."""
+        """Consume ticks at the given tempo and advance to the next tick."""
         ...
 
     def stopped(self, tempo: int, timebase: int) -> bool:
-        """Return whether no tick comes anymore at a tempo."""
+        """Report whether the current tempo and timebase prevent further ticks."""
         ...
 
 

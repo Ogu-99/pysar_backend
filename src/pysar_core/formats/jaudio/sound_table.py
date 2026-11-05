@@ -1,3 +1,9 @@
+"""Read and write JAudio1 sound-control tables.
+
+read() loads category settings and sound entries. write() stores the supported table layout.
+The JAudio1 archive adapter associates these records with sequence and stream resources.
+"""
+
 from dataclasses import dataclass, field, replace
 from typing import Annotated
 
@@ -27,11 +33,6 @@ NO_TRACK = 0xFF
 NO_OFFSET_NUMBER = 0xFFFF
 
 
-#
-# Structs
-#
-
-
 class Category(Struct, size=0x04):
     count: u16 = 0
     first: u16 = 0
@@ -43,9 +44,7 @@ class TableHeader(Struct, size=0x50):
     stream_info_format: u8 = 6
     version: u8 = 0x0A
     record_count: u16 = 0
-    categories: Annotated[tuple[Category, ...], CATEGORY_COUNT] = tuple(
-        Category() for _ in range(CATEGORY_COUNT)
-    )
+    categories: Annotated[tuple[Category, ...], CATEGORY_COUNT] = tuple(Category() for _ in range(CATEGORY_COUNT))
     padding = Reserved(2)
 
 
@@ -73,11 +72,7 @@ class SoundTable:
 
     @property
     def se_category_max(self) -> int:
-        used = [
-            index
-            for index, found in enumerate(self.header.categories[:SE_CATEGORY_COUNT])
-            if found.count
-        ]
+        used = [index for index, found in enumerate(self.header.categories[:SE_CATEGORY_COUNT]) if found.count]
         return max(used, default=-1) + 1
 
     def info(self, sound_id: int) -> SoundInfo | None:
@@ -91,16 +86,16 @@ class SoundTable:
 
 def sound_id(sound_type: int, index: int, category: int = 0) -> int:
     if sound_type not in (TYPE_SE, TYPE_SEQUENCE, TYPE_STREAM):
-        raise ValueError(f"Sounds have no type {sound_type}")
+        raise ValueError(f"sounds have no type {sound_type}")
 
     if not 0 <= index <= INDEX_MASK:
-        raise ValueError(f"Sounds have indices up to {INDEX_MASK}, not {index}")
+        raise ValueError(f"sounds have indices up to {INDEX_MASK}, not {index}")
 
     if sound_type != TYPE_SE and category:
-        raise ValueError("Only sound effects have categories of their own")
+        raise ValueError("only sound effects have categories of their own")
 
     if not 0 <= category < SE_CATEGORY_COUNT:
-        raise ValueError(f"Sound effects have no category {category}")
+        raise ValueError(f"sound effects have no category {category}")
 
     return sound_type << TYPE_SHIFT | category << CATEGORY_SHIFT | index
 
@@ -111,20 +106,15 @@ def split_sound_id(sound_id: int) -> tuple[int, int, int]:
     if sound_type == TYPE_SE:
         category = sound_id >> CATEGORY_SHIFT & CATEGORY_MASK
         if category >= SE_CATEGORY_COUNT:
-            raise ValueError(f"Sound effects have no category {category}")
+            raise ValueError(f"sound effects have no category {category}")
 
         return sound_type, category, index
 
     category_of_type = TYPE_CATEGORIES.get(sound_type)
     if category_of_type is None:
-        raise ValueError(f"The sound id 0x{sound_id:08X} is of no type")
+        raise ValueError(f"the sound id 0x{sound_id:08X} is of no type")
 
     return sound_type, category_of_type, index
-
-
-#
-# Reading
-#
 
 
 def read(data: Buffer) -> SoundTable:
@@ -133,33 +123,25 @@ def read(data: Buffer) -> SoundTable:
     count = header.record_count
     end = HEADER_SIZE + count * RECORD_SIZE
     if end > reader.size:
-        raise FormatError(f"The sound table has {count} records, but room for fewer")
+        raise FormatError(f"the sound table has {count} records, but room for fewer")
 
-    records = [
-        SoundInfo.read(reader, HEADER_SIZE + index * RECORD_SIZE)
-        for index in range(count)
-    ]
+    records = [SoundInfo.read(reader, HEADER_SIZE + index * RECORD_SIZE) for index in range(count)]
     for index, found in enumerate(header.categories):
         if found.first + found.count > count:
-            raise FormatError(f"Category {index} of the sound table ends after its records", offset=HEADER_SIZE)
+            raise FormatError(f"category {index} of the sound table ends after its records", offset=HEADER_SIZE)
 
     padding = reader.view_at(end, reader.size - end)
     if reader.size != align_up(end, ALIGNMENT) or any(padding):
-        raise UnsupportedError("Sound tables with data after their records aren't supported", offset=end)
+        raise UnsupportedError("sound tables with data after their records aren't supported", offset=end)
 
     return SoundTable(header, records)
-
-
-#
-# Writing
-#
 
 
 def write(table: SoundTable) -> bytes:
     count = len(table.records)
     for index, found in enumerate(table.header.categories):
         if found.first + found.count > count:
-            raise WriteError(f"Category {index} of the sound table ends after its records")
+            raise WriteError(f"category {index} of the sound table ends after its records")
 
     writer = BinaryWriter(ByteOrder.BIG)
     replace(table.header, record_count=count).write(writer)

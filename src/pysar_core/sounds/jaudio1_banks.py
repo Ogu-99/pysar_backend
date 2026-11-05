@@ -1,7 +1,7 @@
-"""Interpret version-0 IBNK instruments with JAudio1 playback rules.
+"""Resolve JAudio1 instruments and their numbered wave systems.
 
-bank_of() resolves each instrument's wave system ID through NumberedWaves. Shared sample containers and region-range
-functions come from jaudio2_banks. Instrument behavior remains specific to JAudio1.
+bank_of() applies JAudio1 playback rules to version-0 IBNK records. NumberedWaves resolves each WSYS identifier. Shared
+AW parsing and region spans come from jaudio2_banks.
 """
 
 from collections.abc import Sequence
@@ -46,11 +46,6 @@ class WaveSystemsData:
     groups: Sequence[SystemGroup | None]
 
 
-#
-# Waves
-#
-
-
 class NumberedWaves(WaveSystemWaves):
     def __init__(self, data: WaveSystemsData) -> None:
         groups = data.groups
@@ -82,7 +77,7 @@ class NumberedWaves(WaveSystemWaves):
     def record(self, index: int) -> wsys.Wave:
         record = self._records.get(index)
         if record is None:
-            raise RenderError(f"The wave systems of the bank have no wave {index}.")
+            raise RenderError(f"bank wave systems have no wave at index {index!r}")
 
         return record
 
@@ -98,14 +93,14 @@ class NumberedWaves(WaveSystemWaves):
         data = self._groups[place]
         if data is None:
             name = self._names[index]
-            raise RenderError(f"Wave {index} is in missing archive {name!r}.")
+            raise RenderError(f"wave {index!r} refers to missing archive {name!r}")
 
         try:
             audio = afc.decode_wave(record, aw.wave_data(data, record))
             audio.check()
             return audio
         except (FormatError, ValueError) as error:
-            raise RenderError(f"Wave {index} can't be decoded: {error}") from None
+            raise RenderError(f"cannot decode wave {index!r}") from error
 
 
 def _systems_of(groups: Sequence[SystemGroup | None]) -> list[wsys.Wsys]:
@@ -123,11 +118,6 @@ def _place_of(groups: Sequence[SystemGroup | None], system: wsys.Wsys, group: in
             return place
 
     return None
-
-
-#
-# Banks
-#
 
 
 def bank_of(bank: ibnk0.Ibnk0, waves: NumberedWaves) -> Bank:
@@ -173,8 +163,7 @@ def program_kind(bank: ibnk0.Ibnk0, number: int) -> ProgramKind | None:
 class _Reading:
     def __init__(self, waves: NumberedWaves) -> None:
         self.waves = waves
-        # The tables and oscillators made so far, by the id of the record
-        # they come from, so that instruments share them
+        # Preserve shared oscillator identity when several instruments use the same table.
         self._tables: dict[int, Table] = {}
         self._oscillators: dict[int, Oscillator] = {}
 

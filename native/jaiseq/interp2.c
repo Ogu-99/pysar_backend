@@ -208,9 +208,8 @@ static int handle(JaiCore *core, int32_t slot, int opcode, const int64_t *v, int
                 return JAI_FAILED;
             }
 
-            return result
-                       ? jai2_write_register(core, slot, v[1], jai2_read_import(track_of(core, slot), v[0]))
-                       : JAI_OK;
+            return result ? jai2_write_register(core, slot, v[1], jai2_read_import(track_of(core, slot), v[0]))
+                          : JAI_OK;
         case 0xD1:
             if (has_port(core, slot, v[0], &result) < 0) {
                 return JAI_FAILED;
@@ -256,8 +255,7 @@ static int handle(JaiCore *core, int32_t slot, int opcode, const int64_t *v, int
                 return JAI_OK;
             }
 
-            return jai2_write_register(core, slot, v[1],
-                                       jai2_read_export(track_of(core, track->parent), v[0]));
+            return jai2_write_register(core, slot, v[1], jai2_read_export(track_of(core, track->parent), v[0]));
         case 0xD5:
         case 0xD7: {
             int32_t child;
@@ -274,8 +272,7 @@ static int handle(JaiCore *core, int32_t slot, int opcode, const int64_t *v, int
                 return JAI_OK;
             }
 
-            return jai2_write_register(core, slot, v[1],
-                                       jai2_read_export(track_of(core, child), v[0] & 0x0F));
+            return jai2_write_register(core, slot, v[1], jai2_read_export(track_of(core, child), v[0] & 0x0F));
         }
         case 0xD8:
             return jai2_write_register(core, slot, v[0], v[1]);
@@ -410,8 +407,7 @@ static int run_command(JaiCore *core, int32_t slot, int *finish)
     JaiCommand command = *prepared;
     if (command.kind == JAI_NOT_CODE) {
         *finish = 1;
-        return jai_warn(core, slot, "The track runs into bytes at 0x%06llX that aren't code",
-                        (long long)position);
+        return jai_warn(core, slot, "The track runs into bytes at 0x%06llX that aren't code", (long long)position);
     }
 
     track->position = command.end;

@@ -1,3 +1,10 @@
+"""Adapt container formats to named member operations.
+
+files_of() returns the adapter used by containers.Container. Each adapter preserves its format's member ordering and
+placement rules. Unsupported structural edits raise UnsupportedError. Container validates member existence before
+    dispatch.
+"""
+
 import enum
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -28,6 +35,8 @@ Contents = Sarc | Bars | Darc | Garc | Rom | Rarc
 
 
 class Files(Protocol):
+    """Expose member contents and edits while retaining the container format's placement rules."""
+
     @property
     def kind(self) -> ContainerKind: ...
 
@@ -76,7 +85,7 @@ class _SarcFiles:
         try:
             sarc.name_hash(name)
         except WriteError as error:
-            raise EditError(str(error)) from error
+            raise EditError(f"cannot encode SARC member name {name!r}") from error
 
         alignment = max((file.alignment for file in self.contents.files), default=1)
         self.contents.files.append(sarc.SarcFile(name, data, alignment))
@@ -100,30 +109,24 @@ class _BarsFiles:
     kind: ContainerKind = ContainerKind.BARS
 
     def items(self) -> list[tuple[str, Buffer]]:
-        return [
-            (entry.name, entry.file)
-            for entry in self.contents.entries
-            if entry.file is not None
-        ]
+        return [(entry.name, entry.file) for entry in self.contents.entries if entry.file is not None]
 
     def replace(self, name: str, data: bytes) -> None:
-        # The sounds that share the file keep sharing it
+
         old = next(file for found, file in self.items() if found == name)
-        # A new view avoids merging entries given the same bytes object.
+
+        # Distinct replacements must not merge unrelated BARS entries that received the same bytes object.
         replacement = memoryview(data)
+        # Existing aliases retain their shared file identity.
         for entry in self.contents.entries:
             if entry.file is old:
                 entry.file = replacement
 
     def add(self, name: str, data: bytes) -> None:
-        raise UnsupportedError(
-            f"Cannot add BARS entry {name!r}: AMTA editing is not supported"
-        )
+        raise UnsupportedError(f"cannot add BARS entry {name!r}: AMTA editing is unsupported")
 
     def remove(self, name: str) -> None:
-        raise UnsupportedError(
-            f"Cannot remove BARS entry {name!r}: AMTA editing is not supported"
-        )
+        raise UnsupportedError(f"cannot remove BARS entry {name!r}: AMTA editing is unsupported")
 
     def write(self) -> bytes:
         return bars.write(self.contents)
@@ -149,11 +152,11 @@ class _DarcFiles:
 
     def add(self, name: str, data: bytes) -> None:
         if "\0" in name:
-            raise EditError(f"Darc path {name!r} contains a zero character")
+            raise EditError(f"darc path {name!r} contains a zero character")
         try:
             name.encode(darc.NAME_ENCODINGS[self.contents.byte_order])
-        except UnicodeEncodeError:
-            raise EditError(f"Darc path {name!r} cannot be encoded as UTF-16") from None
+        except UnicodeEncodeError as error:
+            raise EditError(f"cannot encode darc path {name!r} as UTF-16") from error
 
         *folders, file = name.split(darc.SEPARATOR)
         parent = 0
@@ -166,9 +169,7 @@ class _DarcFiles:
     def remove(self, name: str) -> None:
         contents = self.contents
         index = next(
-            i
-            for i, entry in enumerate(contents.entries)
-            if entry.data is not None and contents.path_of(i) == name
+            i for i, entry in enumerate(contents.entries) if entry.data is not None and contents.path_of(i) == name
         )
 
         del contents.entries[index]
@@ -199,9 +200,7 @@ class _DarcFiles:
 
         contents.entries.insert(index, new)
         if contents.data_order is not None:
-            order = [
-                each + 1 if each >= index else each for each in contents.data_order
-            ]
+            order = [each + 1 if each >= index else each for each in contents.data_order]
             contents.data_order = order + ([index] if new.data is not None else [])
 
     def write(self) -> bytes:
@@ -249,11 +248,11 @@ class _GarcFiles:
             entries.append(garc.GarcEntry({0: data}))
         elif index < len(entries):
             if number in entries[index].subfiles:
-                raise EditError(f"GARC entry {index} already has subfile {number}")
+                raise EditError(f"cannot add GARC member {name!r}: entry {index} already has subfile {number}")
 
             entries[index].subfiles[number] = data
         else:
-            raise EditError(f"Use entry {len(entries)}, subfile 0, to add {name!r}.")
+            raise EditError(f"cannot add GARC member {name!r}. New entries must start at {len(entries)}/0")
 
     def remove(self, name: str) -> None:
         index, number = _parse_garc_file_name(name)
@@ -264,7 +263,7 @@ class _GarcFiles:
         elif index == len(entries) - 1:
             entries.pop()
         else:
-            raise EditError(f"Removing GARC entry {index} would change later IDs.")
+            raise EditError(f"cannot remove GARC entry {index}: later entry IDs would change")
 
     def write(self) -> bytes:
         return garc.write(self.contents)
@@ -275,18 +274,18 @@ def _parse_garc_file_name(name: str) -> tuple[int, int]:
     try:
         entry_index = int(entry)
         subfile_index = int(number) if separator else 0
-    except ValueError:
-        raise EditError(f"Invalid GARC name {name!r}. Use 12 or 12/1.") from None
+    except ValueError as error:
+        raise EditError(f"cannot parse GARC member name {name!r}. Use a decimal entry or entry/subfile pair") from error
 
     if entry_index < 0:
-        raise EditError(f"GARC entry index {entry_index} cannot be negative.")
+        raise EditError(f"entry index for GARC must be nonnegative, got {entry_index}")
 
     if not 0 <= subfile_index < garc.MAX_SUBFILES:
         last = garc.MAX_SUBFILES - 1
-        raise EditError(f"Invalid GARC subfile {subfile_index}. Expected 0 to {last}.")
+        raise EditError(f"subfile number for GARC must be between 0 and {last}, got {subfile_index}")
 
     if entry != str(entry_index) or (separator and number != str(subfile_index)):
-        raise EditError(f"GARC name {name!r} must use plain decimal numbers.")
+        raise EditError(f"member name {name!r} must use plain decimal numbers for GARC")
 
     return entry_index, subfile_index
 
@@ -311,10 +310,10 @@ class _NdsFiles:
         nds.replace(self.contents, name, data)
 
     def add(self, name: str, data: bytes) -> None:
-        raise UnsupportedError(f"Cannot add {name!r} to this ROM")
+        raise UnsupportedError(f"cannot add ROM member {name!r}: changing the file table is unsupported")
 
     def remove(self, name: str) -> None:
-        raise UnsupportedError(f"Cannot remove {name!r} from this ROM")
+        raise UnsupportedError(f"cannot remove ROM member {name!r}: changing the file table is unsupported")
 
     def write(self) -> bytes:
         return nds.write(self.contents)
@@ -332,7 +331,7 @@ class _RarcFiles:
     def replace(self, name: str, data: bytes) -> None:
         file = self.contents.find(name)
         if file is None:
-            raise NotFoundError(f"The RARC holds no file {name}")
+            raise NotFoundError(f"no RARC member named {name!r}")
 
         self._decompressed.pop(id(file), None)
         compression = file.compression
@@ -341,13 +340,13 @@ class _RarcFiles:
         elif compression == "Yaz0":
             file.data = yaz0.compress(data)
         else:
-            raise UnsupportedError(f"Compression {compression!r} is not supported.")
+            raise UnsupportedError(f"unsupported RARC compression {compression!r} for member {name!r}")
 
     def add(self, name: str, data: bytes) -> None:
-        raise UnsupportedError(f"Cannot add {name!r} to this RARC")
+        raise UnsupportedError(f"cannot add RARC member {name!r}: changing the directory tree is unsupported")
 
     def remove(self, name: str) -> None:
-        raise UnsupportedError(f"Cannot remove {name!r} from this RARC")
+        raise UnsupportedError(f"cannot remove RARC member {name!r}: changing the directory tree is unsupported")
 
     def write(self) -> bytes:
         return rarc.write(self.contents)

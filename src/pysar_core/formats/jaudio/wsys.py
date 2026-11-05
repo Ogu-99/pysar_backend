@@ -1,14 +1,15 @@
+"""Read and write JAudio wave-system metadata.
+
+read() loads WSYS groups and wave records. write() rebuilds their tables and references.
+Encoded samples live in AW companion files named by the groups.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer
 from pysar_core.binary.structs import Reserved, Struct, f32, s16, u8, u16, u32
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
-from pysar_core.formats.jaudio.common import (
-    ALIGNMENT,
-    OFFSET_SIZE,
-    check_tag,
-    encode_name,
-)
+from pysar_core.formats.jaudio.common import ALIGNMENT, OFFSET_SIZE, check_tag, encode_name
 from pysar_core.platform import ByteOrder
 
 MAGIC = b"WSYS"
@@ -32,11 +33,6 @@ FORMAT_PCM8 = 2
 FORMAT_PCM16 = 3
 LOOPS = 0xFFFFFFFF
 GROUP_SHIFT = 16
-
-
-#
-# Structs
-#
 
 
 class Wave(Struct, size=0x2C):
@@ -102,11 +98,6 @@ def is_wsys(data: Buffer) -> bool:
     return bytes(data[: len(MAGIC)]) == MAGIC
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Wsys:
     wsys = _read(data)
     wsys.source = bytes(data)
@@ -119,23 +110,23 @@ def check_layout(wsys: Wsys) -> None:
         return
 
     if _write(_read(source)) != source:
-        raise UnsupportedError("WSYS files laid out otherwise aren't supported")
+        raise UnsupportedError("wsys files laid out otherwise aren't supported")
 
     wsys.source = None
 
 
 def _read(data: Buffer) -> Wsys:
     if not is_wsys(data):
-        raise FormatError("Not a WSYS: it doesn't start with WSYS")
+        raise FormatError("not a WSYS: it doesn't start with WSYS")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     header = reader.unpack_at(0, HEADER_FORMAT)
     _, size, wsys_id, wave_table_size, winf, wbct, reserved = header
     if size != reader.size:
-        raise FormatError(f"The WSYS says it's {size} bytes, but has {reader.size}")
+        raise FormatError(f"the WSYS says it's {size} bytes, but has {reader.size}")
 
     if any(reserved):
-        raise UnsupportedError("WSYS files with reserved bytes that aren't zero aren't supported")
+        raise UnsupportedError("wsys files with reserved bytes that aren't zero aren't supported")
 
     wsys = Wsys(wsys_id, wave_table_size)
     check_tag(reader, winf, WINF_TAG)
@@ -144,7 +135,7 @@ def _read(data: Buffer) -> Wsys:
 
     check_tag(reader, wbct, WBCT_TAG)
     if reader.u32_at(wbct + len(WBCT_TAG)) != WBCT_UNKNOWN:
-        raise UnsupportedError("WSYS files with another value after WBCT aren't supported", offset=wbct)
+        raise UnsupportedError("wsys files with another value after WBCT aren't supported", offset=wbct)
 
     for offset in _read_offsets(reader, wbct + len(WBCT_TAG) + OFFSET_SIZE):
         wsys.scenes.append(_read_scene(reader, offset))
@@ -157,8 +148,8 @@ def _read_group(reader: BinaryReader, offset: int) -> WaveGroup:
     name = raw_name.split(b"\0")[0]
     try:
         group = WaveGroup(name.decode(NAME_ENCODING))
-    except UnicodeDecodeError:
-        raise FormatError("The name of a wave group isn't ASCII", offset=offset) from None
+    except UnicodeDecodeError as error:
+        raise FormatError("the name of a wave group isn't ASCII", offset=offset) from error
 
     for wave_offset in _read_offsets(reader, offset + NAME_SIZE):
         group.waves.append(Wave.read(reader, wave_offset))
@@ -171,9 +162,7 @@ def _read_scene(reader: BinaryReader, offset: int) -> Scene:
     position = offset + len(SCNE_TAG) + 2 * OFFSET_SIZE
     lists = reader.unpack_at(position, "III")
     scene = Scene()
-    for tag, list_offset, wave_ids in zip(
-        WAVE_ID_LIST_TAGS, lists, (scene.cdf, scene.cex, scene.cst), strict=True
-    ):
+    for tag, list_offset, wave_ids in zip(WAVE_ID_LIST_TAGS, lists, (scene.cdf, scene.cex, scene.cst), strict=True):
         check_tag(reader, list_offset, tag)
         for wave_id_offset in _read_offsets(reader, list_offset + len(tag)):
             wave_ids.append(WaveId.read(reader, wave_id_offset))
@@ -185,11 +174,6 @@ def _read_offsets(reader: BinaryReader, position: int) -> list[int]:
     count = reader.u32_at(position)
     records = reader.unpack_records_at(position + OFFSET_SIZE, "I", count)
     return [offset for (offset,) in records]
-
-
-#
-# Writing
-#
 
 
 def write(wsys: Wsys) -> bytes:
@@ -235,7 +219,7 @@ def _write_group(writer: BinaryWriter, group: WaveGroup) -> int:
     start = writer.pos
     name = encode_name(group.name)
     if len(name) >= NAME_SIZE:
-        raise WriteError(f"Wave archive names cannot exceed {NAME_SIZE - 1} bytes.")
+        raise WriteError(f"wave archive names cannot exceed {NAME_SIZE - 1} bytes")
 
     writer.write(name.ljust(NAME_SIZE, b"\0"))
     _write_offsets(writer, waves)

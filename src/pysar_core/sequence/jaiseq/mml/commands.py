@@ -1,4 +1,8 @@
-# TODO: DOCUMENT THIIIIIISISISISISISISISS
+"""Parse individual JaiSeq MML commands and operands.
+
+CommandReader converts one source line into an item plus unresolved label references. It validates the operand forms
+allowed by the selected dialect. The reading module resolves labels and collects line-specific mistakes.
+"""
 
 import re
 from collections.abc import Callable
@@ -23,23 +27,12 @@ from pysar_core.sequence.jaiseq.commands import (
     Register,
     Wait,
 )
-from pysar_core.sequence.jaiseq.dialect import (
-    CommandInfo,
-    JaiDialect,
-    Layout,
-    OperandType,
-    Points,
-)
+from pysar_core.sequence.jaiseq.dialect import CommandInfo, JaiDialect, Layout, OperandType, Points
 from pysar_core.sequence.jaiseq.jaudio1 import stored as stored1
 from pysar_core.sequence.jaiseq.jaudio1.opcodes import TABLE, Opcode1
 from pysar_core.sequence.jaiseq.mml.items import FROM_REGISTER, length_size_1, words_of
 from pysar_core.sequence.jaiseq.mml.vocabulary import ALIASES
-from pysar_core.sequence.jaiseq.stored import (
-    VARIABLE_LENGTH_BITS,
-    covered_operands,
-    read_command,
-    stored_types,
-)
+from pysar_core.sequence.jaiseq.stored import VARIABLE_LENGTH_BITS, covered_operands, read_command, stored_types
 from pysar_core.sequence.mml.commands import MAX_NUMBER_LENGTH, Mistake, evaluate
 from pysar_core.sequence.mml.names import key_of
 
@@ -120,9 +113,7 @@ class CommandReader:
             return self._note_reader(word, int(found.group(1)), from_register=True)
 
         if name in self.dialect.extended.values():
-            extended = next(
-                code for code, each in self.dialect.extended.items() if each == name
-            )
+            extended = next(code for code, each in self.dialect.extended.items() if each == name)
             return lambda rest: self._extended(word, rest, extended)
 
         opcode = self.opcodes.get(name)
@@ -134,33 +125,29 @@ class CommandReader:
             return lambda rest: self._extended(word, rest, None)
 
         if info.layout is not Layout.OPERANDS and info.layout is not Layout.CUSTOM:
-            raise Mistake(f"The command {word!r} is unknown.")
+            raise Mistake(f"unknown command {word!r}")
 
         return lambda rest: self._instruction(word, opcode, info, rest)
 
     def _unknown_opcode(self, word: str, name: str) -> int:
         found = _OPCODE.fullmatch(name)
         if found is None:
-            raise Mistake(f"The command {word!r} is unknown.")
+            raise Mistake(f"unknown command {word!r}")
 
         opcode = int(found.group(1), 16)
         dialect = self.dialect
         if opcode < dialect.first_opcode or opcode in dialect.prefixes:
-            raise Mistake(f"{word} isn't an opcode of the {dialect.name}'s table.")
+            raise Mistake(f"command {word!r} is unavailable in {dialect.name!r}")
 
         if opcode in dialect.commands:
-            raise Mistake(f"Write {dialect.info(opcode).name} instead of {word}.")
+            raise Mistake(f"opcode {word!r} has a named command. Use {dialect.info(opcode).name!r}")
 
         return opcode
-
-    #
-    # Notes and waits
-    #
 
     def _note_reader(self, word: str, key: int, *, from_register: bool) -> _Reader:
         if not 0 <= key <= _MAX_KEY:
             what = "register" if from_register else "key"
-            raise Mistake(f"The {what} of {word} is outside 0 to {_MAX_KEY}.")
+            raise Mistake(f"{what} for {word!r} must be 0..{_MAX_KEY}, got {key!r}")
 
         if self.first_generation:
             return lambda rest: Read(self._note_1(word, key, from_register, rest))
@@ -212,7 +199,7 @@ class CommandReader:
             if found is not None:
                 number = int(found.group(1))
                 if number >= VOICES - 1:
-                    raise Mistake(f"A voice comes from registers 0 to {VOICES - 2}.")
+                    raise Mistake(f"voice register must be 0..{VOICES - 2}, got {voice!r}")
 
                 flags |= stored1.VOICE_FROM_REGISTER | number + 1
             else:
@@ -233,10 +220,10 @@ class CommandReader:
         if "bytes" in options:
             stored = self._value_in(options["bytes"], "bytes", 0, 3)
             if found is not None and stored != 1:
-                raise Mistake("A length from a register takes 1 byte.")
+                raise Mistake("register-sourced note lengths require a one-byte encoding")
 
             if found is None and not _fits_1(length, stored):
-                raise Mistake(f"A length of {length} doesn't fit into {stored} bytes.")
+                raise Mistake(f"note length {length!r} does not fit {stored} bytes")
 
             size = stored
 
@@ -251,7 +238,7 @@ class CommandReader:
 
     def _byte_or_register(self, texts: list[str], index: int, what: str, word: str) -> int:
         if index >= len(texts):
-            raise Mistake(f"{word} needs a {what}.")
+            raise Mistake(f"command {word!r} requires a {what}")
 
         found = _REGISTER.fullmatch(texts[index])
         if found is not None:
@@ -261,7 +248,6 @@ class CommandReader:
 
     def _note_off(self, rest: str) -> Read:
         texts = _texts(rest)
-        # Most note-offs
         if len(texts) == 1:
             voice = _plain(texts[0])
             if voice is not None and 0 < voice < VOICES:
@@ -289,7 +275,7 @@ class CommandReader:
             arguments, options = _split("wait", texts, ("bytes",))
             _expect("wait", arguments, 1, "a number of ticks")
             if self._number(arguments[0]) > 0xFFFF:
-                raise Mistake("wait waits up to 65535 ticks, wait_3 longer.")
+                raise Mistake("wait duration exceeds 65535 ticks. Use wait_3 for longer waits")
 
             ticks = self._number_in(arguments, 0, "ticks", "wait", 0, 0xFFFF)
             size = None
@@ -313,10 +299,6 @@ class CommandReader:
 
         return Read(Wait(ticks, size, self._prefix(options)))
 
-    #
-    # Other items
-    #
-
     def _data(self, rest: str) -> Read:
         return Read(Data(_hex_bytes(rest, "data")))
 
@@ -325,13 +307,13 @@ class CommandReader:
         try:
             found = read_command(memoryview(data), 0, self.dialect)
         except PysarCoreError as error:
-            raise Mistake(f"The bytes of raw aren't a command: {error}") from None
+            raise Mistake(f"cannot decode raw command bytes {data.hex(' ')!r}") from error
 
         if found.end != len(data):
-            raise Mistake("raw has to be the bytes of one command, write data for data.")
+            raise Mistake("raw requires exactly one command. Use data for uninterpreted bytes")
 
         if found.addresses:
-            raise Mistake("raw can't hold offsets: write the command with its labels.")
+            raise Mistake("raw cannot preserve address operands. Write the command with label references")
 
         return Read(found.command)
 
@@ -350,14 +332,13 @@ class CommandReader:
         texts = _texts(after.strip().removeprefix(",")) if after.strip() else []
         arguments, options = _split("printf", texts, ("prefix",))
         values = tuple(
-            self._number_in(arguments, index, "value", "printf", 0, _MAX_BYTE)
-            for index in range(len(arguments))
+            self._number_in(arguments, index, "value", "printf", 0, _MAX_BYTE) for index in range(len(arguments))
         )
         command = Printf(text, values, self._prefix(options))
         try:
             encode_command(command, self.dialect)
         except WriteError as error:
-            raise Mistake(str(error)) from None
+            raise Mistake(f"cannot encode printf text {text!r} with {len(values)} operands") from error
 
         return Read(command)
 
@@ -373,16 +354,12 @@ class CommandReader:
 
         return Read(Extended(opcode, self._prefix(options)))
 
-    #
-    # Commands of the table
-    #
-
     def _instruction(self, word: str, opcode: int, info: CommandInfo, rest: str) -> Read:
         texts = _texts(rest)
         arguments, options = _split(word, texts, ("prefix",))
         prefix = self._prefix(options)
         if prefix is not None and opcode < TABLE and self.first_generation:
-            raise Mistake(f"{word} can't have a register prefix.")
+            raise Mistake(f"command {word!r} does not accept a register prefix")
 
         kinds = list(info.operands)
         points = {index: info.points for index in info.addresses if info.points}
@@ -396,7 +373,7 @@ class CommandReader:
         if len(arguments) != len(kinds):
             count = len(kinds)
             noun = "argument" if count == 1 else "arguments"
-            raise Mistake(f"{word} takes {count} {noun}, not {len(arguments)}.")
+            raise Mistake(f"command {word!r} requires {count} {noun}, got {len(arguments)}")
 
         operands: list[Operand] = []
         references = []
@@ -404,7 +381,7 @@ class CommandReader:
             found = _REGISTER.fullmatch(text)
             if found is not None:
                 if info.layout is Layout.CUSTOM and kind is not OperandType.REGISTER:
-                    raise Mistake(f"Argument {index + 1} of {word} cannot be a register.")
+                    raise Mistake(f"argument {index + 1} of {word!r} cannot be a register")
 
                 operands.append(Register(self._register_number(found, _MAX_BYTE)))
             elif index in points:
@@ -412,7 +389,7 @@ class CommandReader:
                 references.append((index, text, points[index]))
                 operands.append(PENDING)
             elif kind is OperandType.REGISTER:
-                raise Mistake(f"Argument {index + 1} of {word} is a register, like r4.")
+                raise Mistake(f"argument {index + 1} of {word!r} must name a register such as r4")
             else:
                 operands.append(self._operand(text, kind, index, word))
 
@@ -421,9 +398,11 @@ class CommandReader:
 
         return Read(Instruction(opcode, tuple(operands), prefix), references)
 
-    def _custom_kinds(self, word: str, opcode: int, arguments: list[str]) -> tuple[list[OperandType], dict[int, Points]]:
+    def _custom_kinds(
+        self, word: str, opcode: int, arguments: list[str]
+    ) -> tuple[list[OperandType], dict[int, Points]]:
         if not arguments:
-            raise Mistake(f"{word} needs arguments.")
+            raise Mistake(f"command {word!r} requires arguments")
 
         first = self._operand(arguments[0], OperandType.U8, 0, word)
         second = 0
@@ -434,11 +413,7 @@ class CommandReader:
         return kinds, stored1.custom_points(opcode, first)
 
     def _check_registers(
-        self,
-        word: str,
-        operands: list[Operand],
-        stored: list[OperandType],
-        prefix: bytes | None,
+        self, word: str, operands: list[Operand], stored: list[OperandType], prefix: bytes | None
     ) -> None:
         if prefix is None:
             return
@@ -447,20 +422,14 @@ class CommandReader:
             is_register = isinstance(operand, Register)
             if (kind is OperandType.REGISTER) != is_register:
                 which = "covers" if kind is OperandType.REGISTER else "doesn't cover"
-                raise Mistake(
-                    f"The prefix of {word} {which} argument {index + 1}, "
-                    f"which is {'not ' * (not is_register)}a register."
-                )
+                raise Mistake(f"prefix of {word!r} {which} argument {index + 1}. Its register form does not match")
 
     def _operand(self, text: str, kind: OperandType, index: int, word: str) -> int:
         bits = _BITS[kind]
         value = self._number(text)
         lowest = -(1 << bits - 1) if kind is not OperandType.U24 else 0
         if not lowest <= value < 1 << bits:
-            raise Mistake(
-                f"Argument {index + 1} of {word} is {text}, "
-                f"outside {lowest} to {(1 << bits) - 1}."
-            )
+            raise Mistake(f"argument {index + 1} of {word!r} must be {lowest}..{(1 << bits) - 1}, got {text!r}")
 
         return value & (1 << bits) - 1
 
@@ -472,13 +441,9 @@ class CommandReader:
         prefix = bytes((value >> 8, value & _MAX_BYTE))
         if prefix[0] not in self.dialect.prefixes:
             low, high = self.dialect.prefixes.start, self.dialect.prefixes.stop - 1
-            raise Mistake(f"A register prefix starts with 0x{low:02X} to 0x{high:02X}.")
+            raise Mistake(f"register prefix must start with 0x{low:02x}..0x{high:02x}, got {prefix.hex(' ')!r}")
 
         return prefix
-
-    #
-    # Numbers
-    #
 
     def _number(self, text: str) -> int:
         number = _plain(text)
@@ -492,12 +457,12 @@ class CommandReader:
 
     def _number_in(self, texts: list[str], index: int, what: str, word: str, low: int, high: int) -> int:
         if index >= len(texts):
-            raise Mistake(f"{word} needs a {what}.")
+            raise Mistake(f"command {word!r} requires a {what}")
 
         text = texts[index]
         value = self._number(text)
         if not low <= value <= high:
-            raise Mistake(f"The {what} {text} is outside {low} to {high}.")
+            raise Mistake(f"{what} must be {low}..{high}, got {text!r}")
 
         return value
 
@@ -507,7 +472,7 @@ class CommandReader:
     def _register_number(self, found: re.Match[str], high: int) -> int:
         number = int(found.group(1))
         if number > high:
-            raise Mistake(f"Register {number} is outside 0 to {high}.")
+            raise Mistake(f"register must be 0..{high}, got {number!r}")
 
         return number
 
@@ -523,20 +488,20 @@ def _split(word: str, texts: list[str], known: tuple[str, ...]) -> tuple[list[st
         option, _, value = text.partition(" ")
         if option not in OPTIONS:
             if options:
-                raise Mistake(f"The options of {word} come after its arguments.")
+                raise Mistake(f"options for {word!r} must follow its positional arguments")
 
             arguments.append(text)
             continue
 
         if option not in known:
-            raise Mistake(f"{word} has no option {option}.")
+            raise Mistake(f"command {word!r} has no option {option!r}")
 
         if option in options:
-            raise Mistake(f"The option {option} appears twice.")
+            raise Mistake(f"option {option!r} is repeated")
 
         if (option in _VALUED) != bool(value.strip()):
             needs = "needs a value" if option in _VALUED else "takes no value"
-            raise Mistake(f"The option {option} {needs}.")
+            raise Mistake(f"option {option!r} {needs}")
 
         options[option] = value.strip()
 
@@ -545,13 +510,13 @@ def _split(word: str, texts: list[str], known: tuple[str, ...]) -> tuple[list[st
 
 def _expect(word: str, arguments: list[str], count: int, what: str) -> None:
     if len(arguments) != count:
-        raise Mistake(f"{word} takes {what}, not {len(arguments)} arguments.")
+        raise Mistake(f"command {word!r} requires {what}, got {len(arguments)} arguments")
 
 
 def _only(word: str, options: dict[str, str], allowed: tuple[str, ...], what: str) -> None:
     for option in options:
         if option not in allowed:
-            raise Mistake(f"{word}: {what} have no option {option}.")
+            raise Mistake(f"{what} in {word!r} do not accept option {option!r}")
 
 
 def _plain(text: str) -> int | None:
@@ -563,7 +528,7 @@ def _plain(text: str) -> int | None:
 
 def _check_label(name: str) -> None:
     if not _LABEL.fullmatch(name):
-        raise Mistake(f"{name or 'Nothing'} isn't the name of a label.")
+        raise Mistake(f"invalid label name {name!r}")
 
 
 def _hex_bytes(text: str, word: str) -> bytes:
@@ -573,11 +538,11 @@ def _hex_bytes(text: str, word: str) -> bytes:
 
     try:
         data = bytes.fromhex(digits)
-    except ValueError:
-        raise Mistake(f"{word} takes bytes in hexadecimal, two digits each.") from None
+    except ValueError as error:
+        raise Mistake(f"command {word!r} requires hexadecimal byte pairs, got {text!r}") from error
 
     if not data:
-        raise Mistake(f"{word} needs at least one byte.")
+        raise Mistake(f"command {word!r} requires at least one byte")
 
     return data
 
@@ -585,7 +550,7 @@ def _hex_bytes(text: str, word: str) -> bytes:
 def _string(rest: str) -> tuple[bytes, str]:
     text = rest.lstrip()
     if not text.startswith('"'):
-        raise Mistake('printf takes its text in quotes, like "x is %d".')
+        raise Mistake("printf requires a quoted text argument")
 
     out = bytearray()
     position = 1
@@ -599,14 +564,14 @@ def _string(rest: str) -> tuple[bytes, str]:
             if escape == "x":
                 digits = text[position + 2 : position + 4]
                 if re.fullmatch(r"[0-9a-fA-F]{2}", digits) is None:
-                    raise Mistake(r"\x takes two hexadecimal digits.")
+                    raise Mistake("\\x escape requires two hexadecimal digits")
 
                 out.append(int(digits, 16))
                 position += 4
                 continue
 
             if escape not in ('"', "\\"):
-                raise Mistake(r'A backslash escapes ", \ or a byte, like \x0A.')
+                raise Mistake("unsupported string escape. Use a quote or backslash or hexadecimal byte escape")
 
             out.append(ord(escape))
             position += 2
@@ -615,7 +580,7 @@ def _string(rest: str) -> tuple[bytes, str]:
         out.append(ord(character))
         position += 1
 
-    raise Mistake("The text of printf has no closing quote.")
+    raise Mistake("printf text has no closing quote")
 
 
 def _variable_length_size(value: int) -> int:

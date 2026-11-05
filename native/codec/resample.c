@@ -57,8 +57,7 @@ static double filter_at(const Filter *filter, double distance)
 }
 
 // The sample at an index of the input, going round the loop, or silence.
-static double sample_at(const int16_t *samples, size_t count, int64_t index, size_t loop_start,
-                        size_t loop_end)
+static double sample_at(const int16_t *samples, size_t count, int64_t index, size_t loop_start, size_t loop_end)
 {
     if (index < 0) {
         return 0;
@@ -87,8 +86,8 @@ size_t resample_count(size_t count, double from_rate, double to_rate)
     return (size_t)llround((double)count * to_rate / from_rate);
 }
 
-int resample(const int16_t *samples, size_t count, double from_rate, double to_rate, size_t loop_start,
-             size_t loop_end, int16_t *out)
+int resample(const int16_t *samples, size_t count, double from_rate, double to_rate, size_t loop_start, size_t loop_end,
+             int16_t *out)
 {
     Filter filter;
     if (filter_init(&filter, from_rate, to_rate) < 0) {

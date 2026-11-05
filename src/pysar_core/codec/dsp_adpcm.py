@@ -1,3 +1,9 @@
+"""Convert signed 16-bit PCM to and from DSP-ADPCM.
+
+encode() returns compressed samples with their predictor coefficients and loop state. Frames store 14 samples in eight
+bytes. Raw PCM buffers use native byte order.
+"""
+
 import os
 from array import array
 from collections.abc import Iterable, Sequence
@@ -39,11 +45,6 @@ class Encoded:
         return DecoderState(header, 0, 0)
 
 
-#
-# Decoding
-#
-
-
 def decode(
     data: Buffer,
     coefficients: Sequence[int],
@@ -54,12 +55,7 @@ def decode(
     hist2: int = 0,
 ) -> SampleArray:
     samples, _, _ = decode_with_history(
-        data,
-        coefficients,
-        sample_count,
-        start_sample=start_sample,
-        hist1=hist1,
-        hist2=hist2,
+        data, coefficients, sample_count, start_sample=start_sample, hist1=hist1, hist2=hist2
     )
     return samples
 
@@ -73,50 +69,27 @@ def decode_with_history(
     hist1: int = 0,
     hist2: int = 0,
 ) -> tuple[SampleArray, int, int]:
-    decoded, hist1, hist2 = _kernels.decode(
-        data, coefficients, sample_count, start_sample, hist1, hist2
-    )
+    decoded, hist1, hist2 = _kernels.decode(data, coefficients, sample_count, start_sample, hist1, hist2)
     return pcm.decode_pcm16(decoded, pcm.NATIVE_ORDER), hist1, hist2
 
 
-def state_at(
-    data: Buffer,
-    coefficients: Sequence[int],
-    sample: int,
-    *,
-    hist1: int = 0,
-    hist2: int = 0,
-) -> DecoderState:
+def state_at(data: Buffer, coefficients: Sequence[int], sample: int, *, hist1: int = 0, hist2: int = 0) -> DecoderState:
     with memoryview(data).cast("B") as stored:
         header_offset = sample // SAMPLES_PER_FRAME * FRAME_SIZE
         if not 0 <= header_offset < len(stored):
-            raise ValueError(f"DSP-ADPCM sample {sample} is outside the encoded data.")
+            raise ValueError(f"sample {sample!r} in DSP-ADPCM data is outside {len(stored)} encoded bytes")
 
-        _, hist1, hist2 = decode_with_history(
-            stored, coefficients, sample, hist1=hist1, hist2=hist2
-        )
+        _, hist1, hist2 = decode_with_history(stored, coefficients, sample, hist1=hist1, hist2=hist2)
         return DecoderState(stored[header_offset], hist1, hist2)
 
 
-#
-# Encoding
-#
-
-
 def encode(
-    samples: Samples,
-    *,
-    coefficients: Sequence[int] | None = None,
-    loop_start: int | None = None,
-    closely: bool = False,
+    samples: Samples, *, coefficients: Sequence[int] | None = None, loop_start: int | None = None, closely: bool = False
 ) -> Encoded:
     with _as_bytes(samples) as raw:
-        sample_count = len(raw) // 2  # 16-bit samples
+        sample_count = len(raw) // 2
         if loop_start is not None and not 0 <= loop_start < sample_count:
-            raise ValueError(
-                f"Cannot encode DSP-ADPCM audio because loop start {loop_start} "
-                f"is outside its {sample_count} samples."
-            )
+            raise ValueError(f"loop_start {loop_start!r} is outside {sample_count} samples")
 
         if coefficients is None:
             coefficients = _kernels.calculate_coefficients(raw)
@@ -131,10 +104,7 @@ def encode(
 
 
 def encode_channels(
-    channels: Sequence[Samples],
-    *,
-    loop_start: int | None = None,
-    closely: bool = False,
+    channels: Sequence[Samples], *, loop_start: int | None = None, closely: bool = False
 ) -> list[Encoded]:
     workers = max(1, min(len(channels), os.cpu_count() or 1))
     channel_encoding = partial(encode, loop_start=loop_start, closely=closely)
@@ -155,17 +125,9 @@ def _as_bytes(samples: Samples) -> memoryview:
 
     with view:
         if view.format not in ("h", "B", "b", "c"):
-            raise TypeError(
-                "DSP-ADPCM encoding requires signed 16-bit samples or PCM16 bytes, "
-                f"not buffer format {view.format!r}."
-            )
+            raise TypeError(f"expected signed 16-bit samples or PCM16 bytes, got buffer format {view.format!r}")
 
         return view.cast("B")
-
-
-#
-# Sizes and addresses
-#
 
 
 def frame_count(sample_count: int) -> int:

@@ -1,3 +1,9 @@
+"""Read and write Nintendo DS instrument banks.
+
+read() preserves program numbers and the key or velocity regions of each instrument. write() encodes their record
+types and offsets. Wave references identify samples in companion SWAR archives.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Annotated, Any, NamedTuple
@@ -20,13 +26,7 @@ from pysar_core.binary.structs import (
     u32,
 )
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
-from pysar_core.formats.nitro.common import (
-    BLOCK_ALIGNMENT,
-    FileHeader,
-    read_blocks,
-    write_block,
-    write_file_header,
-)
+from pysar_core.formats.nitro.common import BLOCK_ALIGNMENT, FileHeader, read_blocks, write_block, write_file_header
 from pysar_core.platform import ByteOrder
 from pysar_core.versions import Version, VersionRange
 
@@ -60,11 +60,6 @@ INST_TYPE_BITS = 8
 INST_TYPE_MASK = 0xFF
 MAX_INST_OFFSET = 0xFFFFFF
 INST_OFFSET_SIZE = 4
-
-
-#
-# Structs
-#
 
 
 class SNDInstParam(Struct, size=0x0A):
@@ -110,7 +105,7 @@ class _KeySplitCount(ImpliedCount):
         keys: tuple[int, ...] = context.field("key")
         count = _used_ranges(keys)
         if any(keys[count:]):
-            raise FormatError("A key split has ranges after an unused one", offset=context.struct_start + count)
+            raise FormatError("a key split has ranges after an unused one", offset=context.struct_start + count)
 
         return count
 
@@ -118,7 +113,7 @@ class _KeySplitCount(ImpliedCount):
         keys: tuple[int, ...] = context.field("key")
         instruments: list[SNDInstData] = context.field("inst_offset")
         if len(instruments) != _used_ranges(keys) or any(keys[len(instruments) :]):
-            raise WriteError(f"A key split needs an instrument for each key that isn't 0,and those keys first")
+            raise WriteError(f"key split {keys!r} needs one instrument per leading nonzero key, got {len(instruments)}")
 
         return ()
 
@@ -150,7 +145,7 @@ class _InstOffsetKind(Kind):
     def encode(self, context: WriteContext, value: Any, offset: int) -> tuple[Any, ...]:
         entry: InstOffset = value
         if not 0 <= entry.offset <= MAX_INST_OFFSET:
-            raise WriteError(f"Instruments can't be stored at 0x{entry.offset:X}, only up to 0x{MAX_INST_OFFSET:X}")
+            raise WriteError(f"instruments can't be stored at 0x{entry.offset:X}, only up to 0x{MAX_INST_OFFSET:X}")
 
         return (entry.offset << INST_TYPE_BITS | entry.type,)
 
@@ -158,9 +153,7 @@ class _InstOffsetKind(Kind):
 class SNDBankData(Struct):
     wave_arc_link = Reserved(WAVE_ARC_LINK_SIZE)
     inst_count = Count(u32, "inst_offset")
-    inst_offset: list[Annotated[InstOffset, _InstOffsetKind()]] = field(
-        default_factory=list
-    )
+    inst_offset: list[Annotated[InstOffset, _InstOffsetKind()]] = field(default_factory=list)
 
 
 Instrument = SNDInstData | SNDDrumSet | SNDKeySplit
@@ -178,11 +171,6 @@ class Sbnk:
     version: Version = VERSIONS.newest
     layout: Layout = field(default_factory=Layout)
     unplayed_waves: list[tuple[int, int]] = field(default_factory=list)
-
-
-#
-# Key ranges
-#
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,11 +203,6 @@ def _used_ranges(keys: Sequence[int]) -> int:
     return keys.index(0) if 0 in keys else len(keys)
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Sbnk:
     reader = BinaryReader(data, ByteOrder.LITTLE)
     header = FileHeader.read(reader, MAGIC, VERSIONS)
@@ -228,8 +211,7 @@ def read(data: Buffer) -> Sbnk:
 
     table = data_block.body + offset_of(SNDBankData, "inst_offset")
     instruments = [
-        _read_instrument(reader, entry, table + program * INST_OFFSET_SIZE)
-        for program, entry in enumerate(entries)
+        _read_instrument(reader, entry, table + program * INST_OFFSET_SIZE) for program, entry in enumerate(entries)
     ]
 
     start = table + len(entries) * INST_OFFSET_SIZE
@@ -241,7 +223,7 @@ def read(data: Buffer) -> Sbnk:
 def _read_instrument(reader: BinaryReader, entry: InstOffset, offset: int) -> Instrument | None:
     if entry.type == INST_INVALID:
         if entry.offset:
-            raise UnsupportedError(f"Programs without an instrument that point at data are not supported", offset=offset)
+            raise UnsupportedError("programs without an instrument that point at data are not supported", offset=offset)
 
         return None
 
@@ -254,22 +236,18 @@ def _read_instrument(reader: BinaryReader, entry: InstOffset, offset: int) -> In
     if entry.type == INST_KEY_SPLIT:
         return SNDKeySplit.read(reader, entry.offset)
 
-    raise FormatError(f"Unknown instrument type {entry.type}", offset=offset)
+    raise FormatError(f"unknown instrument type {entry.type}", offset=offset)
 
 
 def _layout_of(
-    reader: BinaryReader,
-    entries: list[InstOffset],
-    instruments: list[Instrument | None],
-    start: int,
-    end: int,
+    reader: BinaryReader, entries: list[InstOffset], instruments: list[Instrument | None], start: int, end: int
 ) -> Layout:
     owners, shared = _owners(entries, instruments)
     order: list[int | bytes] = []
     position = start
     for offset, program in sorted(owners.items()):
         if offset < position:
-            raise UnsupportedError("Instruments whose data overlaps are not supported", offset=offset)
+            raise UnsupportedError("instruments whose data overlaps are not supported", offset=offset)
 
         if offset > position:
             order.append(reader.bytes_at(position, offset - position))
@@ -278,7 +256,7 @@ def _layout_of(
         position = offset + _data_size(_stored(instruments[program]))
 
     if position > end:
-        raise FormatError("An instrument's data runs past the DATA block", offset=position)
+        raise FormatError("an instrument's data runs past the DATA block", offset=position)
 
     rest = reader.bytes_at(position, end - position)
     zeros = len(rest) - len(rest.rstrip(b"\0"))
@@ -305,17 +283,13 @@ def _owners(entries: list[InstOffset], instruments: list[Instrument | None]) -> 
             continue
 
         if instruments[owner] != instrument:
-            raise UnsupportedError(f"Instruments of different types that share their data are not supported",
-                                   offset=entry.offset)
+            raise UnsupportedError(
+                "instruments of different types that share their data are not supported", offset=entry.offset
+            )
 
         shared[program] = owner
 
     return owners, shared
-
-
-#
-# Writing
-#
 
 
 def write(sbnk: Sbnk) -> bytes:
@@ -339,10 +313,7 @@ def write(sbnk: Sbnk) -> bytes:
                 position += len(item)
 
         offsets.update((program, offsets[owner]) for program, owner in shared.items())
-        entries = [
-            _entry(instrument, offsets.get(program, 0))
-            for program, instrument in enumerate(instruments)
-        ]
+        entries = [_entry(instrument, offsets.get(program, 0)) for program, instrument in enumerate(instruments)]
         SNDBankData(entries).write(writer)
 
         for item in stored:
@@ -410,19 +381,14 @@ def _entry(instrument: Instrument | None, offset: int) -> InstOffset:
         return InstOffset(INST_KEY_SPLIT, offset)
 
     if instrument.type not in SINGLE_TYPES:
-        raise WriteError(f"A program can't play an SNDInstData of type {instrument.type}")
+        raise WriteError(f"a program can't play an SNDInstData of type {instrument.type}")
 
     return InstOffset(instrument.type, offset)
 
 
-#
-# Helpers
-#
-
-
 def _stored(instrument: Instrument | None) -> SNDInstParam | SNDDrumSet | SNDKeySplit:
     if instrument is None:
-        raise TypeError("Programs without an instrument store no data")
+        raise TypeError("programs without an instrument store no data")
 
     if isinstance(instrument, SNDInstData):
         return instrument.param

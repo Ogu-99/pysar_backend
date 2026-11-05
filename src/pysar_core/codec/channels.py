@@ -1,3 +1,9 @@
+"""Decode consecutive PCM or DSP-ADPCM channel blocks.
+
+Container decoders use PcmDecoder or DspAdpcmDecoder for each channel. The DSP decoder carries its predictor history
+across successful calls.
+"""
+
 from collections.abc import Sequence
 
 from pysar_core.binary import Buffer
@@ -26,7 +32,7 @@ class DspAdpcmDecoder:
                 data, self.coefficients, count, hist1=hist1, hist2=hist2
             )
         except ValueError as error:
-            raise FormatError(f"Cannot decode the DSP-ADPCM samples: {error}.") from error
+            raise FormatError(f"cannot decode {count!r} DSP-ADPCM samples") from error
 
         self.history = (hist1, hist2)
         return samples
@@ -35,22 +41,19 @@ class DspAdpcmDecoder:
 class PcmDecoder:
     def __init__(self, sample_size: int, byte_order: ByteOrder) -> None:
         if sample_size not in (PCM8_SAMPLE_SIZE, PCM16_SAMPLE_SIZE):
-            raise ValueError(f"PCM samples must be 1 or 2 bytes long, not {sample_size}.")
+            raise ValueError(f"sample_size for PCM must be 1 or 2 bytes, got {sample_size!r}")
 
         self.sample_size = sample_size
         self.byte_order = byte_order
 
     def decode(self, data: Buffer, count: int) -> SampleArray:
         if count < 0:
-            raise ValueError("The PCM sample count cannot be negative.")
+            raise ValueError(f"sample count for PCM must be nonnegative, got {count!r}")
 
         with memoryview(data).cast("B") as stored:
             size = count * self.sample_size
             if len(stored) < size:
-                raise FormatError(
-                    f"Cannot decode {count} PCM samples because they need {size} bytes "
-                    f"and only {len(stored)} are available."
-                )
+                raise FormatError(f"sample data for PCM has {len(stored)} bytes, expected {size} for {count} samples")
 
             with stored[:size] as samples:
                 if self.sample_size == PCM16_SAMPLE_SIZE:

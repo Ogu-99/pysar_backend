@@ -1,3 +1,9 @@
+"""Reproduce JAudio2 tick timing on audio subframes.
+
+JaiClock exposes playback times in seconds using the engine's single-precision tempo arithmetic.
+The JAudio1 clock subclasses it with that generation's tempo factor and subframe duration.
+"""
+
 import math
 import struct
 from collections.abc import Iterator
@@ -16,7 +22,7 @@ def f32(value: float) -> float:
     return rounded
 
 
-# The rate of the audio interface as JASDriver::setOutputRate() works it out for 32 kHz.
+# JASDriver::setOutputRate() derives this hardware rate for nominal 32 kHz output.
 DAC_RATE = f32(32000.0 * f32(1.0008897))
 SUBFRAME_SAMPLES = 80
 SUBFRAME_SECONDS = SUBFRAME_SAMPLES / DAC_RATE
@@ -54,7 +60,7 @@ class JaiClock:
             yield subframe
 
     def advance(self, ticks: int, tempo: int, timebase: int) -> None:
-        # A clock that stopped stays at its last tick
+        # Zero tempo freezes the clock at its last tick.
         step = self._step(tempo, timebase)
         state = _clock.advance(self.subframe, self.accumulator, step, ticks)
         self.subframe, self.accumulator, _ = state
@@ -72,7 +78,7 @@ class JaiClock:
         return _clock.count(self.subframe, self.accumulator, step, False, most, limit)
 
     def stopped(self, tempo: int, timebase: int) -> bool:
-        # The tempo tells at once, on every tick
+        # Tempo changes affect the very next tick rather than the next audio subframe.
         if self._step(tempo, timebase) > 0:
             return False
 
@@ -96,7 +102,7 @@ class JaiClock:
         if math.isinf(time):
             return LAST_SUBFRAME
 
-        # Where the division puts it, give or take the rounding of time_of()
+        # Correct the quotient for floating-point rounding in time_of().
         subframe = min(max(0, math.ceil(time / self.time_of(1)) - 1), LAST_SUBFRAME)
         while subframe < LAST_SUBFRAME and self.time_of(subframe) < time:
             subframe += 1

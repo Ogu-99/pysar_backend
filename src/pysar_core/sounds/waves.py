@@ -1,3 +1,9 @@
+"""Read wave collections lazily and cache decoded samples.
+
+FileWaves keeps parsed records beside their source buffers. DecodedCache shares a memory budget across collections.
+Callers must leave borrowed buffers and cached Audio unchanged.
+"""
+
 import threading
 import weakref
 from collections import OrderedDict
@@ -11,9 +17,7 @@ from pysar_core.codec.audio import Audio
 DSP_ADPCM = 2
 DECODED_BYTES = 64_000_000
 _decoded_lock = threading.Lock()
-_decoded: "OrderedDict[tuple[weakref.ref[DecodedCache], int], tuple[Audio, int]]" = (
-    OrderedDict()
-)
+_decoded: "OrderedDict[tuple[weakref.ref[DecodedCache], int], tuple[Audio, int]]" = OrderedDict()
 _decoded_bytes = 0
 
 
@@ -66,11 +70,9 @@ class WaveSummary:
 class Waves(Protocol):
     def __len__(self) -> int: ...
 
-    def summary(self, index: int) -> WaveSummary:
-        ...
+    def summary(self, index: int) -> WaveSummary: ...
 
-    def audio(self, index: int) -> Audio:
-        ...
+    def audio(self, index: int) -> Audio: ...
 
 
 class WaveReference(Protocol):
@@ -79,7 +81,7 @@ class WaveReference(Protocol):
 
 def check_loop(start: int, end: int, stored: int) -> None:
     if not 0 <= start < end <= stored:
-        raise ValueError(f"Loop {start} to {end} doesn't fit the wave's {stored} samples.")
+        raise ValueError(f"loop {(start, end)!r} must satisfy 0 <= start < end <= {stored}")
 
 
 ParsedWave = TypeVar("ParsedWave")

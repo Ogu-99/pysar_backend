@@ -1,7 +1,7 @@
-"""Write JAudio1 banks by converting JAudio2 instrument records.
+"""Serialize JAudio1 banks through shared wave-building code.
 
-write_bank() first builds the shared sample data through jaudio2_writing. to_version_0() converts the intermediate bank
-to JAudio1's instrument slots and records any settings that cannot be retained.
+write_bank() obtains an intermediate bank from jaudio2_writing. to_version_0() converts it to JAudio1 program slots and
+reports discarded settings.
 """
 
 from dataclasses import dataclass, field, replace
@@ -61,11 +61,11 @@ class _Converting:
                 if number in ibnk0.DRUM_SET_PROGRAMS:
                     programs[number] = self.drum_set(program)
                 else:
-                    self.warn(f"Drum set {number} is left out: JAudio1's are 0xE4 to 0xEF.")
+                    self.warn(f"drum set {number} omitted: JAudio1 drum programs must be 0xE4 through 0xEF")
             elif number in ibnk0.INSTRUMENT_PROGRAMS:
                 programs[number] = self.instrument(program)
             else:
-                self.warn(f"Instrument {number} is left out: JAudio1's are 0 to 0x7F.")
+                self.warn(f"instrument {number} omitted: JAudio1 instrument programs must be 0 through 0x7F")
 
         while programs and programs[-1] is None:
             programs.pop()
@@ -78,7 +78,7 @@ class _Converting:
         rands = [self.rand(each) for each in old.effects if isinstance(each, ibnk.Rand)]
         senses = [self.sense(each) for each in old.effects if isinstance(each, ibnk.Sense)]
         if max(len(oscillators), len(rands), len(senses)) > ibnk0.SLOTS:
-            self.warn("Instruments of JAudio1 have two oscillators and effects of each kind.")
+            self.warn("extra oscillator and effect slots omitted: JAudio1 keeps two of each kind")
 
         return ibnk0.Instrument(
             volume=old.volume,
@@ -99,7 +99,7 @@ class _Converting:
 
             rands = [self.rand(each) for each in key.effects if isinstance(each, ibnk.Rand)]
             if len(rands) != len(key.effects) or len(rands) > ibnk0.SLOTS:
-                self.warn("Drum keys of JAudio1 have two random effects and no others.")
+                self.warn("unsupported drum effects omitted: JAudio1 keeps only two random effects")
 
             keys[number] = ibnk0.PercussionKey(
                 volume=key.volume, pitch=key.pitch, rands=_slots(rands), velocities=list(key.velocities)
@@ -131,8 +131,8 @@ class _Converting:
                 points = self.old.envelope(offset)
             except ValueError as error:
                 raise WriteError(
-                    f"Cannot convert bank {self.old.bank_id}'s envelope at 0x{offset:X}: {error}"
-                ) from None
+                    f"cannot convert envelope at offset {offset:#x} in bank {self.old.bank_id!r}"
+                ) from error
 
             found = ibnk0.Envelope(list(points))
             self._envelopes[offset] = found

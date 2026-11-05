@@ -15,7 +15,7 @@ static JaiPlayerObject *player_of(PyObject *capsule)
     }
 
     if (player->busy) {
-        PyErr_SetString(PyExc_RuntimeError, "A native JaiSeq player runs in one thread at a time");
+        PyErr_SetString(PyExc_RuntimeError, "native JaiSeq player is already running in another call");
         return NULL;
     }
 
@@ -43,7 +43,7 @@ static PyObject *leave(JaiPlayerObject *player, int status, PyObject *result)
         }
 
         if (!PyErr_Occurred()) {
-            PyErr_SetString(PyExc_SystemError, "The native JaiSeq player failed");
+            PyErr_SetString(PyExc_SystemError, "native JaiSeq call returned failure without setting an exception");
         }
 
         result = NULL;
@@ -53,8 +53,7 @@ static PyObject *leave(JaiPlayerObject *player, int status, PyObject *result)
     return result;
 }
 
-static PyObject *run(PyObject *capsule, int (*play)(JaiCore *, int64_t, int64_t), int64_t first,
-                     int64_t second)
+static PyObject *run(PyObject *capsule, int (*play)(JaiCore *, int64_t, int64_t), int64_t first, int64_t second)
 {
     JaiPlayerObject *player = enter(capsule);
     if (player == NULL) {
@@ -65,7 +64,7 @@ static PyObject *run(PyObject *capsule, int (*play)(JaiCore *, int64_t, int64_t)
         return leave(player, -1, NULL);
     }
 
-    // The ticks let other threads run where they don't need Python
+    // Native ticks may release the GIL until a Python callback is needed.
     player->core.may_release = 1;
     int status = play(&player->core, first, second);
     jai_gil_take(&player->core);
@@ -207,8 +206,8 @@ static PyObject *state(PyObject *module, PyObject *capsule)
         PyObject *flows = tuple_of((const int64_t *)flow.data, flow.count);
         PyObject *contents = tuple_of((const int64_t *)content.data, content.count);
         if (flows != NULL && contents != NULL) {
-            result = Py_BuildValue("(LLOOL)", (long long)core->tempo, (long long)core->timebase, flows,
-                                   contents, (long long)core->random_flow);
+            result = Py_BuildValue("(LLOOL)", (long long)core->tempo, (long long)core->timebase, flows, contents,
+                                   (long long)core->random_flow);
         }
 
         Py_XDECREF(flows);
@@ -230,9 +229,8 @@ static PyObject *position(PyObject *module, PyObject *capsule)
     }
 
     JaiCore *core = &player->core;
-    PyObject *result =
-        Py_BuildValue("(LdNLLL)", (long long)core->tick, core->time, PyBool_FromLong(core->ended),
-                      (long long)core->tempo, (long long)core->timebase, (long long)core->loop_version);
+    PyObject *result = Py_BuildValue("(LdNLLL)", (long long)core->tick, core->time, PyBool_FromLong(core->ended),
+                                     (long long)core->tempo, (long long)core->timebase, (long long)core->loop_version);
     return leave(player, result == NULL ? -1 : 0, result);
 }
 
@@ -262,14 +260,18 @@ static PyObject *adopt(PyObject *module, PyObject *args)
     long long start_tick, end_tick;
     double start_time, end_time;
     int exact, random;
-    if (!PyArg_ParseTuple(args, "OLdLdpp:adopt", &capsule, &start_tick, &start_time, &end_tick, &end_time,
-                          &exact, &random)) {
+    if (!PyArg_ParseTuple(args, "OLdLdpp:adopt", &capsule, &start_tick, &start_time, &end_tick, &end_time, &exact,
+                          &random)) {
         return NULL;
     }
 
-    if (start_tick < 0 || end_tick < start_tick || !isfinite(start_time) || !isfinite(end_time) ||
-        start_time < 0.0 || end_time < start_time) {
-        PyErr_SetString(PyExc_ValueError, "Loop bounds must be finite, nonnegative and ordered");
+    if (start_tick < 0 || end_tick < start_tick || !isfinite(start_time) || !isfinite(end_time) || start_time < 0.0 ||
+        end_time < start_time) {
+        PyObject *bounds = Py_BuildValue("(LdLd)", start_tick, start_time, end_tick, end_time);
+        if (bounds != NULL) {
+            PyErr_Format(PyExc_ValueError, "loop bounds must be finite and satisfy 0 <= start <= end, got %R", bounds);
+            Py_DECREF(bounds);
+        }
         return NULL;
     }
 
@@ -386,8 +388,8 @@ static PyObject *clock_of(PyObject *module, PyObject *capsule)
     }
 
     JaiCore *core = &player->core;
-    PyObject *result = Py_BuildValue("(LdN)", (long long)core->subframe, (double)core->accumulator,
-                                     PyBool_FromLong(core->clock_free));
+    PyObject *result =
+        Py_BuildValue("(LdN)", (long long)core->subframe, (double)core->accumulator, PyBool_FromLong(core->clock_free));
     return leave(player, result == NULL ? -1 : 0, result);
 }
 
@@ -469,12 +471,12 @@ static PyObject *player(PyObject *module, PyObject *settings)
 {
     (void)module;
     if (!PyDict_Check(settings)) {
-        PyErr_SetString(PyExc_TypeError, "player() takes its settings as a dict");
+        PyErr_Format(PyExc_TypeError, "player() settings must be a dict, got %R", settings);
         return NULL;
     }
 
     if (jai_python.empty == NULL) {
-        PyErr_SetString(PyExc_RuntimeError, "Call setup() first");
+        PyErr_SetString(PyExc_RuntimeError, "player classes are not initialized. Call setup() before player()");
         return NULL;
     }
 
@@ -486,7 +488,7 @@ static PyObject *player(PyObject *module, PyObject *settings)
     jai_core_init(&made->core, 0);
     PyObject *capsule = capsule_of(made);
     if (capsule != NULL) {
-        // Conversions can call Python and mutate the caller's settings dictionary.
+        // Numeric conversions can mutate settings through caller-defined Python methods.
         PyObject *snapshot = PyDict_Copy(settings);
         if (snapshot == NULL || jai_read_settings(made, snapshot) < 0) {
             Py_CLEAR(capsule);
@@ -529,15 +531,11 @@ static PyObject *copy(PyObject *module, PyObject *args)
     return leave(player, result == NULL ? -1 : 0, result);
 }
 
-//
-// The module
-//
-
 static PyObject *setup(PyObject *module, PyObject *namespace_)
 {
     (void)module;
     if (!PyDict_Check(namespace_)) {
-        PyErr_SetString(PyExc_TypeError, "setup() takes a dict");
+        PyErr_Format(PyExc_TypeError, "setup() namespace must be a dict, got %R", namespace_);
         return NULL;
     }
 
@@ -580,6 +578,9 @@ static PyMethodDef methods[] = {
 static struct PyModuleDef module_definition = {
     .m_base = PyModuleDef_HEAD_INIT,
     .m_name = "pysar_core.sequence.jaiseq._core",
+    .m_doc = "Run JaiSeq playback with native state.\n\n"
+             "The Python native adapter supplies event classes through setup() before creating players.\n"
+             "Each player rejects overlapping calls. Event classes are shared across the process.",
     .m_size = 0,
     .m_methods = methods,
 };

@@ -1,3 +1,9 @@
+"""Describe JaiSeq MML words and argument forms for editors.
+
+vocabulary() builds completion data for a dialect. Label-argument information distinguishes references from numeric
+operands. Command parsing remains in the commands module.
+"""
+
 from collections.abc import Mapping
 
 from pysar_core.sequence.jaiseq.dialect import JaiDialect, Layout
@@ -104,13 +110,7 @@ ARGUMENTS_1: Mapping[str, tuple[str, ...]] = {
     "time_base": ("timebase",),
 }
 
-ALIASES = {
-    "jump": "jmp",
-    "fin": "finish",
-    "loop_start": "loop_s",
-    "loop_end": "loop_e",
-    "opentrack": "open_track",
-}
+ALIASES = {"jump": "jmp", "fin": "finish", "loop_start": "loop_s", "loop_end": "loop_e", "opentrack": "open_track"}
 
 FLOW_WORDS = (
     "call",

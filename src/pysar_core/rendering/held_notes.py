@@ -1,3 +1,9 @@
+"""Find audible loop boundaries while notes remain active.
+
+Holding examines future sequence events within a time budget. Its results distinguish an unresolved lookahead from a
+completed search with no held loop.
+"""
+
 import enum
 from collections.abc import Callable, Iterable, Mapping, Set
 
@@ -21,7 +27,6 @@ QUIET_GAP_FRAMES = 8
 
 
 class Holding:
-
     def __init__(
         self,
         foresee: Callable[[], SequencePlayer],
@@ -55,7 +60,6 @@ class Holding:
         if self._known is not None or len(self._tracks) < 2:
             return
 
-        # Unless what plays ahead for the loop of what's heard finds that
         if self._heard_ahead is not None or self._own is not None:
             return
 
@@ -127,9 +131,7 @@ class Holding:
             if ahead.loop is not None:
                 self._dated_loop = ahead.loop
 
-    def adopt_loop(
-        self, player: SequencePlayer, until_tick: int | None = None
-    ) -> int | None:
+    def adopt_loop(self, player: SequencePlayer, until_tick: int | None = None) -> int | None:
         if player.loop is not None:
             return until_tick
 
@@ -148,8 +150,7 @@ class Holding:
         return until_tick
 
     def _provisional_loop(self) -> Loop | None:
-        # The audible loop found while playing ahead takes precedence over
-        # a later-discovered loop of the complete sequence.
+        # Audible repetition can begin before the full sequence repeats.
         found_on: int | None
         ahead = self._heard_ahead
         if self._known is not None:
@@ -203,9 +204,7 @@ class Holding:
 
         return frame if first == player.tick else None
 
-    def _settle(
-        self, player: SequencePlayer, looping: Looping, frame: int, *, forced: bool
-    ) -> int | None:
+    def _settle(self, player: SequencePlayer, looping: Looping, frame: int, *, forced: bool) -> int | None:
         if self._held_since is not None:
             return self._held_since
 
@@ -215,21 +214,14 @@ class Holding:
         self._tell(player, looping, None if forced else self._budget.left())
         return self._held_since
 
-    def _tell(
-        self,
-        player: SequencePlayer,
-        looping: Looping,
-        seconds: float | None,
-        upto: int | None = None,
-    ) -> bool:
-        # Play ahead past the renderer before resolving a deferred hold, so
-        # the decision cannot change audio already produced.
+    def _tell(self, player: SequencePlayer, looping: Looping, seconds: float | None, upto: int | None = None) -> bool:
+        # Keep deferred decisions ahead of audio that has already been rendered.
         assert self._pending is not None
         tick, since, _ = self._pending
         foresight = self._foreseen()
         with file_values(), self._budget.spending():
             foresight.reach(player.tick if upto is None else upto)
-            # A tick that strikes or releases a note changes how they go round
+            # Starting or ending a note can change the audible loop period.
             if seconds is not None and foresight.strikes_on(player.tick):
                 seconds = None
 
@@ -240,9 +232,7 @@ class Holding:
 
         self._pending = None
         loop = foresight.loop
-        if first == tick and not (
-            loop is not None and self._settles_late(loop, looping)
-        ):
+        if first == tick and not (loop is not None and self._settles_late(loop, looping)):
             self._held_since = since
 
         return True
@@ -274,8 +264,7 @@ class Holding:
             return None, frame
 
         if self._pending is not None:
-            # Foresight plays as far as the next tick that does something, up
-            # to which the ticks that only count down go by, or tells first
+            # Stop foresight at the next tick that could end the idle interval.
             upto = player.tick + player.idle_ticks()
             if not self._tell(player, looping, 0.0, upto):
                 return None, self._pending[2]
@@ -295,25 +284,18 @@ class Holding:
             if others & set(player.held_voices):
                 return None, None
 
-        # As far as the ticks that only count down go by from here, and the
-        # one after them, which this step plays as it would once it's told
+        # Resume lookahead from the first active tick after the idle interval.
         upto = player.tick + player.idle_ticks() + 1
         first = self._first_hold(player, looping, self._budget.left(), upto)
         if first is _UNKNOWN:
-            # Like one from this tick on, which holds_now() tells
             return None, frame
 
         return first, (frame if first == player.tick else None)
 
     def _first_hold(
-        self,
-        player: SequencePlayer,
-        looping: Looping,
-        seconds: float | None = None,
-        upto: int | None = None,
+        self, player: SequencePlayer, looping: Looping, seconds: float | None = None, upto: int | None = None
     ) -> int | _Unknown | None:
-        # Foresight may exhaust its time budget before knowing whether the
-        # sequence only holds notes; distinguish that from no hold.
+        # A time limit leaves the result unknown. It does not prove that no note is held.
         holding = self.holding_loop(player, looping)
         if holding is not None:
             return player.tick if holding else None
@@ -321,7 +303,6 @@ class Holding:
         foresight = self._foreseen()
         with file_values(), self._budget.spending():
             if seconds is not None:
-                # As far as the renderer's player played, as it would to tell
                 foresight.reach(player.tick if upto is None else upto)
                 if not foresight.hold_known(player.tick, seconds):
                     return _UNKNOWN
@@ -355,8 +336,7 @@ def settles_late(loop: Loop, notes: Iterable[tuple[float, NoteLoop]]) -> bool:
 
 
 def _only_held_sound(player: SequencePlayer, sounding: Set[int], looping: Set[int], now: float) -> bool:
-    # Other notes may already have ended according to the voice model.
-    # Notes that never stop, including zero-pitch notes, still prevent a hold.
+    # Other notes may already have ended. Zero-pitch voices never finish and cannot define a repeating interval.
     if not looping:
         return False
 

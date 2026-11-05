@@ -1,3 +1,9 @@
+"""Read and write Nintendo-wrapped Opus streams.
+
+read() retains Opus packets and stream metadata. decode() converts them to Audio. encode() wraps encoded packets
+with Nintendo headers. The codec package handles packet coding and sample conversion.
+"""
+
 from dataclasses import dataclass
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer
@@ -56,63 +62,63 @@ class NxOpus:
 def read(data: Buffer) -> NxOpus:
     reader = BinaryReader(data, ByteOrder.LITTLE)
     if reader.size < size_of(_BasicInfo) or reader.u32_at(0) != BASIC:
-        raise FormatError("Not a Nintendo Opus stream")
+        raise FormatError("not a Nintendo Opus stream")
 
     info = _BasicInfo.read(reader, 0)
-    if info.version != 0 or info.channels not in (1, 2):
-        raise UnsupportedError("Nintendo Opus needs version 0 mono or stereo")
+    if info.version != 0:
+        raise UnsupportedError(f"nintendo Opus version {info.version} is unsupported, expected 0")
+    if info.channels not in (1, 2):
+        raise UnsupportedError(f"nintendo Opus channel count must be 1 or 2, got {info.channels}")
 
     header_end = size_of(_ChunkHeader) + info.size
-    if (
-        info.size < 24
-        or info.input_rate <= 0
-        or not header_end <= info.data_offset <= reader.size - size_of(_ChunkHeader)
-    ):
-        raise FormatError("Invalid Nintendo Opus header")
+    if info.size < 24:
+        raise FormatError(f"nintendo Opus basic-info size must be at least 24, got {info.size}")
+    if info.input_rate <= 0:
+        raise FormatError(f"nintendo Opus input rate must be positive, got {info.input_rate}")
+    if not header_end <= info.data_offset <= reader.size - size_of(_ChunkHeader):
+        raise FormatError(
+            f"nintendo Opus data offset {info.data_offset} is outside the payload region", offset=header_end
+        )
 
     seek_end = 0
     if info.seek_offset:
         if info.seek_offset < header_end:
-            raise FormatError("Invalid Nintendo Opus seek-table offset")
+            raise FormatError(f"nintendo Opus seek offset {info.seek_offset} overlaps its {header_end}-byte header")
         seek_end = _chunk_end(reader, info.seek_offset, SEEK, info.data_offset)
 
     data_end = _chunk_end(reader, info.data_offset, DATA, reader.size)
     count, loop = _read_context(reader, info, header_end, seek_end)
     packets, ranges = _read_packets(reader, info.data_offset + size_of(_ChunkHeader), data_end)
 
-    return NxOpus(
-        info.channels,
-        info.input_rate,
-        info.pre_skip,
-        packets,
-        ranges,
-        count,
-        loop,
-        data_end)
+    return NxOpus(info.channels, info.input_rate, info.pre_skip, packets, ranges, count, loop, data_end)
 
 
-def _read_context(reader: BinaryReader, info: _BasicInfo, header_end: int, seek_end: int) -> tuple[int | None, tuple[int, int] | None]:
+def _read_context(
+    reader: BinaryReader, info: _BasicInfo, header_end: int, seek_end: int
+) -> tuple[int | None, tuple[int, int] | None]:
     offset = info.context_offset
 
     if not offset:
         return None, None
 
     if offset < header_end:
-        raise FormatError("Invalid Nintendo Opus context offset")
+        raise FormatError(f"nintendo Opus context offset {offset} overlaps its {header_end}-byte header")
 
     context_end = _chunk_end(reader, offset, CONTEXT, info.data_offset, minimum=size_of(_ContextInfo))
 
     if info.seek_offset and offset < seek_end and info.seek_offset < context_end:
-        raise FormatError("Nintendo Opus seek and context chunks overlap")
+        raise FormatError("nintendo Opus seek and context chunks overlap")
 
     context = _ContextInfo.read(reader, offset + size_of(_ChunkHeader))
-    if context.sample_count < 0 or context.loop_enabled not in (0, 1):
-        raise FormatError("Invalid Nintendo Opus context length or loop flag")
+    if context.sample_count < 0:
+        raise FormatError(f"nintendo Opus sample count must be nonnegative, got {context.sample_count}")
+    if context.loop_enabled not in (0, 1):
+        raise FormatError(f"nintendo Opus loop flag must be 0 or 1, got {context.loop_enabled}")
 
     loop = None
     if context.loop_enabled:
         if not 0 <= context.loop_start < context.loop_end <= context.sample_count:
-            raise FormatError("Nintendo Opus loop is outside its samples")
+            raise FormatError("nintendo Opus loop is outside its samples")
         loop = context.loop_start, context.loop_end
 
     return context.sample_count, loop
@@ -125,12 +131,12 @@ def _read_packets(reader: BinaryReader, start: int, end: int) -> tuple[tuple[mem
     offset = start
     while offset < end:
         if offset + 8 > end:
-            raise FormatError("Truncated Nintendo Opus packet header", offset=offset)
+            raise FormatError("truncated Nintendo Opus packet header", offset=offset)
 
         packet_size, final_range = packet_reader.unpack_at(offset, "II")
         offset += 8
         if not packet_size or offset + packet_size > end:
-            raise FormatError("Truncated or empty Nintendo Opus packet", offset=offset)
+            raise FormatError("truncated or empty Nintendo Opus packet", offset=offset)
 
         packets.append(packet_reader.view_at(offset, packet_size))
         ranges.append(final_range)
@@ -141,12 +147,16 @@ def _read_packets(reader: BinaryReader, start: int, end: int) -> tuple[tuple[mem
 
 def _chunk_end(reader: BinaryReader, offset: int, kind: int, limit: int, *, minimum: int = 0) -> int:
     if offset + size_of(_ChunkHeader) > limit:
-        raise FormatError("Truncated Nintendo Opus chunk header", offset=offset)
+        raise FormatError("truncated Nintendo Opus chunk header", offset=offset)
 
     header = _ChunkHeader.read(reader, offset)
     end = offset + size_of(_ChunkHeader) + header.size
-    if header.kind != kind or header.size < minimum or end > limit:
-        raise FormatError("Invalid or truncated Nintendo Opus chunk", offset=offset)
+    if header.kind != kind:
+        raise FormatError(f"nintendo Opus chunk type is 0x{header.kind:X}, expected 0x{kind:X}", offset=offset)
+    if header.size < minimum:
+        raise FormatError(f"nintendo Opus chunk size is {header.size}, expected at least {minimum}", offset=offset)
+    if end > limit:
+        raise FormatError(f"nintendo Opus chunk ends at {end}, beyond container end {limit}", offset=offset)
 
     return end
 
@@ -156,16 +166,11 @@ def decode(stream: NxOpus, *, sample_count: int | None = None) -> Audio:
 
     count = stream.sample_count if sample_count is None else sample_count
     try:
-        audio = opus.decode(
-            stream.packets,
-            RATE,
-            stream.channels,
-            pre_skip=stream.pre_skip,
-            sample_count=count)
+        audio = opus.decode(stream.packets, RATE, stream.channels, pre_skip=stream.pre_skip, sample_count=count)
         audio.loop = stream.loop
         audio.check()
     except ValueError as error:
-        raise FormatError(f"Invalid Nintendo Opus audio: {error}") from error
+        raise FormatError(f"cannot decode Nintendo Opus stream ({stream.channels} channels)") from error
 
     return audio
 
@@ -175,7 +180,7 @@ def encode(audio: Audio, *, bitrate: int = 128000) -> bytes:
 
     audio.check()
     if audio.sample_rate != RATE:
-        raise UnsupportedError("Nintendo Opus encoding requires 48000 Hz audio")
+        raise UnsupportedError(f"nintendo Opus encoding requires 48000 Hz audio, got {audio.sample_rate}")
 
     encoded = opus.encode(audio, bitrate=bitrate)
     packets = BinaryWriter(ByteOrder.BIG)
@@ -189,10 +194,8 @@ def encode(audio: Audio, *, bitrate: int = 128000) -> bytes:
     data_offset = context_offset + size_of(_ChunkHeader) + context_size
     writer = BinaryWriter(ByteOrder.LITTLE)
     _BasicInfo(
-        channels=audio.channel_count,
-        data_offset=data_offset,
-        context_offset=context_offset,
-        pre_skip=encoded.pre_skip).write(writer)
+        channels=audio.channel_count, data_offset=data_offset, context_offset=context_offset, pre_skip=encoded.pre_skip
+    ).write(writer)
 
     _ChunkHeader(CONTEXT, context_size).write(writer)
     loop_start, loop_end = audio.loop if audio.loop is not None else (0, 0)
@@ -200,7 +203,8 @@ def encode(audio: Audio, *, bitrate: int = 128000) -> bytes:
         loop_enabled=int(audio.loop is not None),
         sample_count=audio.sample_count,
         loop_start=loop_start,
-        loop_end=loop_end).write(writer)
+        loop_end=loop_end,
+    ).write(writer)
 
     writer.zeros(context_size - size_of(_ContextInfo))
     _ChunkHeader(DATA, len(packets)).write(writer)

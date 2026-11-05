@@ -40,13 +40,11 @@ void render_jaudio1_start(RenderEngine *engine, Voice *voice, const RenderNote *
     }
 }
 
-void render_jaudio1_set_oscillators(RenderEngine *engine, Voice *voice,
-                                    const TableOscillatorData *oscillators, int count,
-                                    uint16_t direct_release)
+void render_jaudio1_set_oscillators(RenderEngine *engine, Voice *voice, const TableOscillatorData *oscillators,
+                                    int count, uint16_t direct_release)
 {
     Jaudio1Track *track1 = &engine->tracks[voice->track].jaudio1;
-    jaudio1_voice_set_oscillators(&voice->jaudio1, oscillators, count, direct_release, track1,
-                                  &engine->jaudio1);
+    jaudio1_voice_set_oscillators(&voice->jaudio1, oscillators, count, direct_release, track1, &engine->jaudio1);
 }
 
 void render_jaudio1_continue(Voice *voice, const RenderNote *note)
@@ -86,8 +84,8 @@ void render_jaudio1_mix(RenderEngine *engine, Voice *voice, float *out)
     const int samples = engine->system.frame_samples;
     const Jaudio1System *system = &engine->jaudio1;
     float resampled[RENDER_MAX_FRAME_SAMPLES];
-    voice_input_resample(&voice->inputs[0], voice->waves[0], &engine->system, voice->filter_set, voice->ratio,
-                         samples, resampled);
+    voice_input_resample(&voice->inputs[0], voice->waves[0], &engine->system, voice->filter_set, voice->ratio, samples,
+                         resampled);
     jaudio_mix_lines(voice->jaudio1.lines, system->dsp, system->output_scale, resampled, samples, out);
 }
 

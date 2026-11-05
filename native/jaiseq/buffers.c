@@ -244,8 +244,7 @@ int64_t jai_key_map_put2(JaiKeyMap *map, const uint8_t *first, size_t first_size
     }
 
     size_t offset = map->keys.size;
-    if (jai_bytes_append(&map->keys, first, first_size) < 0 ||
-        jai_bytes_append(&map->keys, second, second_size) < 0) {
+    if (jai_bytes_append(&map->keys, first, first_size) < 0 || jai_bytes_append(&map->keys, second, second_size) < 0) {
         return -1;
     }
 

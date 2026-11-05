@@ -128,8 +128,7 @@ static void apply(Jaudio1Effects *effects, int target, float value)
     }
 }
 
-static void start_slot(Jaudio1Voice *voice, int slot, const TableOscillatorData *data,
-                       const Jaudio1System *system)
+static void start_slot(Jaudio1Voice *voice, int slot, const TableOscillatorData *data, const Jaudio1System *system)
 {
     Jaudio1Oscillator *oscillator = &voice->slots[slot];
     uint16_t direct_release = oscillator->direct_release;
@@ -261,8 +260,7 @@ static float clamp01(float value)
     return !(value > 0.0f) ? 0.0f : value > 1.0f ? 1.0f : value;
 }
 
-static void set_lines(Jaudio1Voice *voice, const Jaudio1Effects *effects, const JaudioTrack *track,
-                      float level)
+static void set_lines(Jaudio1Voice *voice, const Jaudio1Effects *effects, const JaudioTrack *track, float level)
 {
     const float values[JAUDIO1_PAN_POWERS] = {voice->note.pan, effects->pans[PAN], track->pan};
 
@@ -319,8 +317,8 @@ static uint32_t pitch_ratio(const Jaudio1System *system, float pitch)
     return (uint32_t)(pitch * RATIO_16_ONE);
 }
 
-static uint32_t voice_ratio(const Jaudio1Voice *voice, const Jaudio1Effects *effects,
-                            const Jaudio1Track *track1, const Jaudio1System *system)
+static uint32_t voice_ratio(const Jaudio1Voice *voice, const Jaudio1Effects *effects, const Jaudio1Track *track1,
+                            const Jaudio1System *system)
 {
     float bend = jaudio1_bend_pitch(track1->bend);
     return pitch_ratio(system, voice->pitch * effects->pitch * bend);

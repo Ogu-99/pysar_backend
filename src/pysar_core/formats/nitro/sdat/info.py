@@ -1,18 +1,13 @@
+"""Define Nintendo DS archive playback records.
+
+INFO records connect sounds to banks and players. Group records identify resources loaded together.
+The SDAT archive reader and writer use these layouts for the stored INFO block.
+"""
+
 from dataclasses import field
 from typing import Annotated, Any
 
-from pysar_core.binary.structs import (
-    Count,
-    Kind,
-    Padding,
-    ReadContext,
-    Reserved,
-    Struct,
-    WriteContext,
-    u8,
-    u16,
-    u32,
-)
+from pysar_core.binary.structs import Count, Kind, Padding, ReadContext, Reserved, Struct, WriteContext, u8, u16, u32
 from pysar_core.errors import WriteError
 from pysar_core.formats.nw4r.fields import Offset, OptionalOffset, Table
 
@@ -36,11 +31,6 @@ STRM_FORCE_STEREO = 0x01
 U24_SIZE = 3
 
 
-#
-# Field types
-#
-
-
 class _U24(Kind):
     @property
     def format(self) -> str:
@@ -53,16 +43,11 @@ class _U24(Kind):
     def encode(self, context: WriteContext, value: Any, offset: int) -> tuple[Any, ...]:
         try:
             return (value.to_bytes(U24_SIZE, context.writer.byte_order.int_order),)
-        except OverflowError:
-            raise WriteError(f"{value} doesn't fit into 24 bits") from None
+        except OverflowError as error:
+            raise WriteError(f"value {value!r} is outside the unsigned 24-bit range") from error
 
 
 u24 = Annotated[int, _U24()]
-
-
-#
-# Entries
-#
 
 
 class SeqParam(Struct, size=0x08):
@@ -125,11 +110,6 @@ class StrmInfo(Struct, size=0x0C):
     player_no: u8 = 0
     flags: u8 = 0
     padding = Reserved(4)
-
-
-#
-# The block
-#
 
 
 class Info(Struct, size=0x38):

@@ -1,3 +1,9 @@
+"""Read and write JAudio1 initialization archives.
+
+read() retains AAF sections and their embedded resources. write() rebuilds the supported section layout.
+wave_system_data() separates WSYS data from archive padding for the sound adapters.
+"""
+
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
@@ -18,9 +24,7 @@ FX_SCENES = 7
 GAME_DATA = 8
 
 LIST_SECTIONS = frozenset({BANKS, WAVE_SYSTEMS})
-SINGLE_SECTIONS = frozenset(
-    {SOUND_TABLE, SEQUENCE_ARCHIVE, STREAM_LIST, SOUND_SCENES, FX_SCENES, GAME_DATA}
-)
+SINGLE_SECTIONS = frozenset({SOUND_TABLE, SEQUENCE_ARCHIVE, STREAM_LIST, SOUND_SCENES, FX_SCENES, GAME_DATA})
 
 END = 0
 
@@ -65,9 +69,7 @@ class Aaf:
     alignment: int = ALIGNMENT
 
     def section(self, section_id: int) -> AafSection | None:
-        return next(
-            (found for found in self.sections if found.section_id == section_id), None
-        )
+        return next((found for found in self.sections if found.section_id == section_id), None)
 
     def entries(self, section_id: int) -> list[AafEntry]:
         found = self.section(section_id)
@@ -94,17 +96,13 @@ def is_aaf(data: Buffer) -> bool:
                 return False
 
             ids.add(section_id)
-            found, position, _ = _read_entries(
-                reader, position + OFFSET_SIZE, section_id
-            )
+            found, position, _ = _read_entries(reader, position + OFFSET_SIZE, section_id)
             offsets += [offset for offset, _, _ in found]
     except FormatError:
         return False
 
     list_end = position + OFFSET_SIZE
-    placed = all(
-        offset >= list_end and not offset % MIN_ALIGNMENT for offset in offsets
-    )
+    placed = all(offset >= list_end and not offset % MIN_ALIGNMENT for offset in offsets)
 
     return SOUND_TABLE in ids and placed
 
@@ -116,23 +114,16 @@ def padded(data: Buffer) -> bytes:
 def wave_system_data(entry: AafEntry) -> memoryview:
     data = memoryview(entry.data)
     if not wsys.is_wsys(data) or len(data) < WSYS_SIZE_OFFSET + OFFSET_SIZE:
-        raise FormatError("The entry of a wave system doesn't hold a WSYS")
+        raise FormatError("the entry of a wave system doesn't hold a WSYS")
 
     size = int.from_bytes(data[WSYS_SIZE_OFFSET : WSYS_SIZE_OFFSET + 4], "big")
     if size > len(data):
-        message = f"The WSYS says it's {size} bytes, but its entry has {len(data)}"
-        raise FormatError(message)
+        raise FormatError(f"the WSYS says it's {size} bytes, but its entry has {len(data)}")
 
     if any(data[size:]):
-        message = "Wave systems with data after their end aren't supported"
-        raise UnsupportedError(message, offset=size)
+        raise UnsupportedError("wave systems with data after their end aren't supported", offset=size)
 
     return data[:size]
-
-
-#
-# Reading
-#
 
 
 def read(data: Buffer) -> Aaf:
@@ -143,12 +134,9 @@ def read(data: Buffer) -> Aaf:
     position = 0
     while (section_id := reader.u32_at(position)) != END:
         if section_id not in LIST_SECTIONS | SINGLE_SECTIONS:
-            message = f"AAF sections of the id {section_id} aren't supported"
-            raise UnsupportedError(message, offset=position)
+            raise UnsupportedError(f"aaf sections of the id {section_id} aren't supported", offset=position)
 
-        found, position, split = _read_entries(
-            reader, position + OFFSET_SIZE, section_id
-        )
+        found, position, split = _read_entries(reader, position + OFFSET_SIZE, section_id)
 
         section = AafSection(section_id, split=split)
         for offset, size, flag in found:
@@ -167,10 +155,7 @@ def read(data: Buffer) -> Aaf:
 
 def _read_entries(reader: BinaryReader, position: int, section_id: int) -> tuple[list[tuple[int, int, int]], int, bool]:
     if section_id == SOUND_TABLE and reader.u32_at(position + PAIR_SIZE) != END:
-        pairs = [
-            reader.unpack_at(position + index * PAIR_SIZE, PAIR_FORMAT)
-            for index in range(SPLIT_TABLES)
-        ]
+        pairs = [reader.unpack_at(position + index * PAIR_SIZE, PAIR_FORMAT) for index in range(SPLIT_TABLES)]
         for offset, size in pairs:
             reader.check(offset, size)
 
@@ -215,25 +200,15 @@ def _check_layout(reader: BinaryReader, list_end: int, stored: list[tuple[int, i
     for offset, size, _ in stored:
         start = align_up(end, alignment)
         if offset < end:
-            message = "AAFs whose entries overlap aren't supported"
-            raise UnsupportedError(message, offset=offset)
+            raise UnsupportedError("aafs whose entries overlap aren't supported", offset=offset)
 
         if offset != start or any(reader.view_at(end, start - end)):
-            message = "AAFs with data between their entries aren't supported"
-            raise UnsupportedError(message, offset=end)
+            raise UnsupportedError("aafs with data between their entries aren't supported", offset=end)
 
         end = offset + size
 
-    if reader.size != align_up(end, ALIGNMENT) or any(
-        reader.view_at(end, reader.size - end)
-    ):
-        message = "AAFs with data after their entries aren't supported"
-        raise UnsupportedError(message, offset=end)
-
-
-#
-# Writing
-#
+    if reader.size != align_up(end, ALIGNMENT) or any(reader.view_at(end, reader.size - end)):
+        raise UnsupportedError("aafs with data after their entries aren't supported", offset=end)
 
 
 def write(aaf: Aaf) -> bytes:
@@ -275,24 +250,23 @@ def write(aaf: Aaf) -> bytes:
 def _check_section(section: AafSection) -> int:
     section_id = section.section_id
     if section_id == END or section_id not in LIST_SECTIONS | SINGLE_SECTIONS:
-        raise WriteError(f"AAFs have no sections of the id {section_id}")
+        raise WriteError(f"aafs have no sections of the id {section_id}")
 
     count = len(section.entries)
     if section.split:
         if section_id != SOUND_TABLE or count != SPLIT_TABLES:
-            message = f"Only a sound table splits, in {SPLIT_TABLES} entries"
-            raise WriteError(message)
+            raise WriteError(f"only a sound table splits, in {SPLIT_TABLES} entries")
 
         if any(entry.flag for entry in section.entries):
-            raise WriteError("The parts of a split sound table have no flags")
+            raise WriteError("the parts of a split sound table have no flags")
 
         return OFFSET_SIZE + count * PAIR_SIZE
 
     if section_id in SINGLE_SECTIONS and count != 1:
-        raise WriteError(f"An AAF section of the id {section_id} has one entry")
+        raise WriteError(f"an AAF section of the id {section_id} has one entry")
 
     if section_id == SOUND_TABLE and section.entries[0].flag != END:
-        raise WriteError("The flag of a sound table that isn't split is 0")
+        raise WriteError("the flag of a sound table that isn't split is 0")
 
     size = OFFSET_SIZE + count * ENTRY_SIZE
     return size + OFFSET_SIZE if section_id in LIST_SECTIONS else size
@@ -304,6 +278,6 @@ def _order(aaf: Aaf) -> list[Place]:
         return places
 
     if sorted(aaf.order) != places:
-        raise WriteError("The order of an AAF's data needs every entry once")
+        raise WriteError("the order of an AAF's data needs every entry once")
 
     return aaf.order

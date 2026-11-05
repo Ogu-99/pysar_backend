@@ -1,3 +1,8 @@
+"""Describe sounds that play a single wave.
+
+WaveSoundData pairs playback entries with their shared wave collection. An entry with no wave is silent.
+"""
+
 from dataclasses import dataclass
 
 from pysar_core.sequence.commands import FULL_VOLUME, PAN_CENTER

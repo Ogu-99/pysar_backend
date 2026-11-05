@@ -14,10 +14,6 @@
 
 #define CAPSULE_NAME "pysar_core.rendering._engine.Engine"
 
-//
-// Arguments
-//
-
 Engine *render_module_enter(PyObject *capsule)
 {
     Engine *self = PyCapsule_GetPointer(capsule, CAPSULE_NAME);
@@ -26,11 +22,11 @@ Engine *render_module_enter(PyObject *capsule)
     }
 
     if (self->busy) {
-        PyErr_SetString(PyExc_RuntimeError, "The engine is already in use");
+        PyErr_SetString(PyExc_RuntimeError, "rendering engine is already in use");
         return NULL;
     }
 
-    // Nested numeric conversions can call Python before rendering releases the GIL.
+    // Numeric conversions can reenter the engine before the GIL is released.
     self->busy = 1;
     return self;
 }
@@ -47,7 +43,11 @@ PyObject *render_module_leave(Engine *self, PyObject *result)
 int render_module_check_float(double value, const char *what)
 {
     if (!(fabs(value) <= (double)FLT_MAX)) {
-        PyErr_Format(PyExc_ValueError, "The %s has to fit a 32-bit float", what);
+        PyObject *number = PyFloat_FromDouble(value);
+        if (number != NULL) {
+            PyErr_Format(PyExc_ValueError, "%s must fit a finite 32-bit float, got %R", what, number);
+            Py_DECREF(number);
+        }
         return -1;
     }
 
@@ -57,7 +57,8 @@ int render_module_check_float(double value, const char *what)
 static int check_track(const Engine *self, int track)
 {
     if (track < 0 || track >= render_track_count(self->engine)) {
-        PyErr_Format(PyExc_ValueError, "There is no track %d", track);
+        PyErr_Format(PyExc_ValueError, "track %d is outside the engine's %d tracks", track,
+                     render_track_count(self->engine));
         return -1;
     }
 
@@ -68,7 +69,7 @@ static int check_key(const Engine *self, int key, const char *what)
 {
     int most = render_plays_jaudio(self->engine) ? JAUDIO_KEY_MAX : RENDER_KEY_MAX;
     if (key < 0 || key > most) {
-        PyErr_Format(PyExc_ValueError, "The %s %d isn't a key from 0 to %d", what, key, most);
+        PyErr_Format(PyExc_ValueError, "%s %d is outside 0 through %d", what, key, most);
         return -1;
     }
 
@@ -78,15 +79,15 @@ static int check_key(const Engine *self, int key, const char *what)
 static int parse_envelope(PyObject *envelope, RenderNote *note)
 {
     int parts[ENVELOPE_PARTS];
-    if (!PyArg_ParseTuple(envelope, "iiiii;The envelope has to be a tuple of 5 integers", &parts[0],
-                          &parts[1], &parts[2], &parts[3], &parts[4])) {
+    if (!PyArg_ParseTuple(envelope, "iiiii;envelope must be a tuple of five integers", &parts[0], &parts[1], &parts[2],
+                          &parts[3], &parts[4])) {
         return -1;
     }
 
     for (int i = 0; i < ENVELOPE_PARTS; i++) {
         if (parts[i] < RENDER_KEEP || parts[i] > RENDER_ENVELOPE_MAX) {
-            PyErr_Format(PyExc_ValueError, "Envelope values go from 0 to %d, or -1 to keep, not %d",
-                         RENDER_ENVELOPE_MAX, parts[i]);
+            PyErr_Format(PyExc_ValueError, "envelope[%d] is %d, expected -1 through %d (-1 keeps the current value)", i,
+                         parts[i], RENDER_ENVELOPE_MAX);
             return -1;
         }
     }
@@ -104,9 +105,8 @@ static int parse_sweep(PyObject *sweep, RenderNote *note)
     double pitch;
     int length;
     int automatic;
-    if (!PyArg_ParseTuple(sweep,
-                          "dip;The sweep has to be a tuple of its pitch, length and whether it's automatic",
-                          &pitch, &length, &automatic)) {
+    if (!PyArg_ParseTuple(sweep, "dip;sweep must contain pitch and length followed by the automatic flag", &pitch,
+                          &length, &automatic)) {
         return -1;
     }
 
@@ -115,7 +115,7 @@ static int parse_sweep(PyObject *sweep, RenderNote *note)
     }
 
     if (length < 0) {
-        PyErr_Format(PyExc_ValueError, "The sweep length %d is negative", length);
+        PyErr_Format(PyExc_ValueError, "sweep length must be nonnegative, got %d", length);
         return -1;
     }
 
@@ -128,8 +128,7 @@ static int parse_sweep(PyObject *sweep, RenderNote *note)
 static int parse_waves(Engine *self, PyObject *waves, RenderNote *note)
 {
     int handles[RENDER_WAVE_CHANNELS];
-    if (!PyArg_ParseTuple(waves, "i|i;The waves have to be a tuple of one or two wave numbers", &handles[0],
-                          &handles[1])) {
+    if (!PyArg_ParseTuple(waves, "i|i;waves must be a tuple of one or two wave indices", &handles[0], &handles[1])) {
         return -1;
     }
 
@@ -137,7 +136,8 @@ static int parse_waves(Engine *self, PyObject *waves, RenderNote *note)
     note->channels = count;
     for (int channel = 0; channel < count; channel++) {
         if (handles[channel] < 0 || handles[channel] >= self->wave_count) {
-            PyErr_Format(PyExc_ValueError, "There is no wave %d", handles[channel]);
+            PyErr_Format(PyExc_ValueError, "wave index %d is outside the engine's %zd waves", handles[channel],
+                         self->wave_count);
             return -1;
         }
 
@@ -146,10 +146,6 @@ static int parse_waves(Engine *self, PyObject *waves, RenderNote *note)
 
     return 0;
 }
-
-//
-// Functions
-//
 
 static void free_engine(PyObject *capsule)
 {
@@ -175,29 +171,32 @@ static int check_system(const RenderSystem *system)
     }
 
     if (!(system->sample_rate > 0)) {
-        PyErr_SetString(PyExc_ValueError, "The sample rate has to be above 0");
+        PyObject *rate = PyFloat_FromDouble(system->sample_rate);
+        if (rate != NULL) {
+            PyErr_Format(PyExc_ValueError, "sample_rate must be positive, got %R", rate);
+            Py_DECREF(rate);
+        }
         return -1;
     }
 
     if (system->frame_samples < 1 || system->frame_samples > RENDER_MAX_FRAME_SAMPLES) {
-        PyErr_Format(PyExc_ValueError, "A frame has 1 to %d samples, not %d", RENDER_MAX_FRAME_SAMPLES,
+        PyErr_Format(PyExc_ValueError, "frame_samples must be 1 through %d, got %d", RENDER_MAX_FRAME_SAMPLES,
                      system->frame_samples);
         return -1;
     }
 
     if (system->update_milliseconds < 1) {
-        PyErr_SetString(PyExc_ValueError, "A frame has to move the voices on by 1 millisecond or more");
+        PyErr_Format(PyExc_ValueError, "update_milliseconds must be positive, got %d", system->update_milliseconds);
         return -1;
     }
 
     if (system->tracks < 0 || system->tracks > RENDER_MAX_TRACKS) {
-        PyErr_Format(PyExc_ValueError, "An engine has up to %d tracks, not %d", RENDER_MAX_TRACKS,
-                     system->tracks);
+        PyErr_Format(PyExc_ValueError, "track count must be 0 through %d, got %d", RENDER_MAX_TRACKS, system->tracks);
         return -1;
     }
 
     if (system->stop_release < 0 || system->stop_release > DIRECT_RELEASE_MAX) {
-        PyErr_Format(PyExc_ValueError, "A direct release has 16 bits, not %d", system->stop_release);
+        PyErr_Format(PyExc_ValueError, "direct release must fit unsigned 16 bits, got %d", system->stop_release);
         return -1;
     }
 
@@ -245,21 +244,25 @@ static PyObject *new_engine(PyObject *module, PyObject *args, PyObject *kwargs)
         .tracks = RENDER_TRACKS,
     };
     if (!PyArg_ParseTupleAndKeywords(
-            args, kwargs, "|diidiipppppppppddii:new", keywords, &volume, &pan_mode, &pan_curve,
-            &system.sample_rate, &system.frame_samples, &system.update_milliseconds, &system.ramps_envelope,
+            args, kwargs, "|diidiipppppppppddii:new", keywords, &volume, &pan_mode, &pan_curve, &system.sample_rate,
+            &system.frame_samples, &system.update_milliseconds, &system.ramps_envelope,
             &system.stops_when_envelope_silent, &system.smooth_lfo, &system.filters_follow_pitch,
-            &system.biquad_needs_value, &system.known_resampling_filters, &system.sinc_resampling,
-            &system.jaudio, &system.jaudio1, &input_gain, &output_gain, &system.tracks,
-            &system.stop_release) ||
+            &system.biquad_needs_value, &system.known_resampling_filters, &system.sinc_resampling, &system.jaudio,
+            &system.jaudio1, &input_gain, &output_gain, &system.tracks, &system.stop_release) ||
         render_module_check_float(volume, "volume") < 0 || check_system(&system) < 0) {
         return NULL;
     }
 
     double most_output = system.jaudio1 ? MOST_OUTPUT_GAIN : MOST_OUTPUT_GAIN / 4;
-    // The stored floats must stay below the fixed-point mixer's exclusive limits
+    // Float32 rounding can cross a fixed-point limit even when the original double fits.
     if (!(input_gain >= 0 && input_gain < MOST_INPUT_GAIN && output_gain >= 0 && output_gain < most_output &&
           (float)input_gain < MOST_INPUT_GAIN && (float)output_gain < most_output)) {
-        PyErr_SetString(PyExc_ValueError, "The gains of the mixer are too large for its levels");
+        PyObject *gains = Py_BuildValue("(dd)", input_gain, output_gain);
+        if (gains != NULL) {
+            PyErr_Format(PyExc_ValueError, "mixer gains %R exceed the fixed-point range after float32 conversion",
+                         gains);
+            Py_DECREF(gains);
+        }
         return NULL;
     }
 
@@ -296,17 +299,17 @@ static size_t sample_count(const Py_buffer *samples)
 static int check_wave(const Py_buffer *samples, long long sample_rate)
 {
     if (samples->len % (Py_ssize_t)sizeof(int16_t) != 0) {
-        PyErr_SetString(PyExc_ValueError, "The samples have to be a whole number of 16-bit samples");
+        PyErr_Format(PyExc_ValueError, "wave byte count must be divisible by 2, got %zd", samples->len);
         return -1;
     }
 
     if (sample_count(samples) > UINT32_MAX) {
-        PyErr_SetString(PyExc_ValueError, "The wave is too long");
+        PyErr_Format(PyExc_ValueError, "wave sample count %zu exceeds %u", sample_count(samples), UINT32_MAX);
         return -1;
     }
 
     if (sample_rate <= 0 || sample_rate > UINT32_MAX) {
-        PyErr_Format(PyExc_ValueError, "The sample rate %lld isn't valid", sample_rate);
+        PyErr_Format(PyExc_ValueError, "sample_rate must be 1 through %u, got %lld", UINT32_MAX, sample_rate);
         return -1;
     }
 
@@ -325,7 +328,7 @@ static int parse_loop(PyObject *loop_start, const Py_buffer *samples, long long 
     }
 
     if (*loop < 0 || (unsigned long long)*loop >= sample_count(samples)) {
-        PyErr_Format(PyExc_ValueError, "The loop start %lld isn't a sample of the wave", *loop);
+        PyErr_Format(PyExc_ValueError, "loop_start %lld is outside %zu wave samples", *loop, sample_count(samples));
         return -1;
     }
 
@@ -379,16 +382,16 @@ static PyObject *add_wave(PyObject *module, PyObject *args, PyObject *kwargs)
     Py_buffer samples;
     long long sample_rate;
     PyObject *loop_start = Py_None;
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "Oy*L|O:add_wave", keywords, &capsule, &samples,
-                                     &sample_rate, &loop_start)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "Oy*L|O:add_wave", keywords, &capsule, &samples, &sample_rate,
+                                     &loop_start)) {
         return NULL;
     }
 
     PyObject *result = NULL;
     long long loop = -1;
     Engine *self = render_module_enter(capsule);
-    if (self == NULL || check_wave(&samples, sample_rate) < 0 ||
-        parse_loop(loop_start, &samples, &loop) < 0 || make_room(self) < 0) {
+    if (self == NULL || check_wave(&samples, sample_rate) < 0 || parse_loop(loop_start, &samples, &loop) < 0 ||
+        make_room(self) < 0) {
         goto done;
     }
 
@@ -425,14 +428,15 @@ static PyObject *note_on(PyObject *module, PyObject *args)
     PyObject *envelope;
     PyObject *sweep;
     int interpolation = RENDER_POLYPHASE;
-    if (!PyArg_ParseTuple(args, "OiiO!iidddO!O!|i:note_on", &capsule, &voice, &note.track, &PyTuple_Type,
-                          &waves, &note.key, &note.original_key, &tune, &volume, &pan, &PyTuple_Type,
-                          &envelope, &PyTuple_Type, &sweep, &interpolation)) {
+    if (!PyArg_ParseTuple(args, "OiiO!iidddO!O!|i:note_on", &capsule, &voice, &note.track, &PyTuple_Type, &waves,
+                          &note.key, &note.original_key, &tune, &volume, &pan, &PyTuple_Type, &envelope, &PyTuple_Type,
+                          &sweep, &interpolation)) {
         return NULL;
     }
 
     if (interpolation < RENDER_POLYPHASE || interpolation > RENDER_NO_INTERPOLATION) {
-        PyErr_Format(PyExc_ValueError, "There is no interpolation %d", interpolation);
+        PyErr_Format(PyExc_ValueError, "interpolation %d is outside %d through %d", interpolation, RENDER_POLYPHASE,
+                     RENDER_NO_INTERPOLATION);
         return NULL;
     }
 
@@ -440,10 +444,9 @@ static PyObject *note_on(PyObject *module, PyObject *args)
 
     Engine *self = render_module_enter(capsule);
     if (self == NULL || check_track(self, note.track) < 0 || check_key(self, note.key, "key") < 0 ||
-        check_key(self, note.original_key, "original key") < 0 ||
-        render_module_check_float(tune, "tune") < 0 || render_module_check_float(volume, "volume") < 0 ||
-        render_module_check_float(pan, "pan") < 0 || parse_waves(self, waves, &note) < 0 ||
-        parse_envelope(envelope, &note) < 0 || parse_sweep(sweep, &note) < 0) {
+        check_key(self, note.original_key, "original key") < 0 || render_module_check_float(tune, "tune") < 0 ||
+        render_module_check_float(volume, "volume") < 0 || render_module_check_float(pan, "pan") < 0 ||
+        parse_waves(self, waves, &note) < 0 || parse_envelope(envelope, &note) < 0 || parse_sweep(sweep, &note) < 0) {
         return render_module_leave(self, NULL);
     }
 
@@ -469,9 +472,8 @@ static PyObject *continue_note(PyObject *module, PyObject *args)
     }
 
     Engine *self = render_module_enter(capsule);
-    if (self == NULL || check_key(self, note.key, "key") < 0 ||
-        render_module_check_float(volume, "volume") < 0 || parse_envelope(envelope, &note) < 0 ||
-        parse_sweep(sweep, &note) < 0) {
+    if (self == NULL || check_key(self, note.key, "key") < 0 || render_module_check_float(volume, "volume") < 0 ||
+        parse_envelope(envelope, &note) < 0 || parse_sweep(sweep, &note) < 0) {
         return render_module_leave(self, NULL);
     }
 
@@ -498,7 +500,7 @@ static PyObject *release(PyObject *module, PyObject *args)
 
     int most = render_plays_jaudio(self->engine) ? DIRECT_RELEASE_MAX : RENDER_ENVELOPE_MAX;
     if (envelope_release < RENDER_KEEP || envelope_release > most) {
-        PyErr_Format(PyExc_ValueError, "A release goes from 0 to %d, or -1 to keep, not %d", most,
+        PyErr_Format(PyExc_ValueError, "release must be -1 through %d (-1 keeps the current value), got %d", most,
                      envelope_release);
         return render_module_leave(self, NULL);
     }
@@ -545,14 +547,16 @@ static PyObject *set_track(PyObject *module, PyObject *args)
     }
 
     if (parameter < 0 || parameter >= RENDER_TRACK_PARAMETERS) {
-        PyErr_Format(PyExc_ValueError, "There is no track parameter %d", parameter);
+        PyErr_Format(PyExc_ValueError, "track parameter %d is outside 0 through %d", parameter,
+                     RENDER_TRACK_PARAMETERS - 1);
         return render_module_leave(self, NULL);
     }
 
-    // The mix lines of JaiSeq's tracks are numbered like LFOs
+    // The LFO argument selects a mix line for JaiSeq track mixing.
     int lfos = parameter == RENDER_JAI_MIX ? RENDER_JAI_MIX_LINES : RENDER_LFOS;
     if (lfo < 0 || lfo >= lfos) {
-        PyErr_Format(PyExc_ValueError, "There is no %s %d", lfos == RENDER_LFOS ? "LFO" : "mix line", lfo);
+        PyErr_Format(PyExc_ValueError, "%s index %d is outside 0 through %d", lfos == RENDER_LFOS ? "lfo" : "mix line",
+                     lfo, lfos - 1);
         return render_module_leave(self, NULL);
     }
 
@@ -616,7 +620,6 @@ static PyObject *sounding(PyObject *module, PyObject *capsule)
     return render_module_leave(self, PyLong_FromLong(render_sounding(self->engine)));
 }
 
-// Return a list of the voices of notes that stopped sounding.
 static PyObject *voice_list(const int *ended, uint32_t count)
 {
     PyObject *voices = PyList_New((Py_ssize_t)count);
@@ -627,7 +630,7 @@ static PyObject *voice_list(const int *ended, uint32_t count)
             break;
         }
 
-        PyList_SetItem(voices, (Py_ssize_t)i, voice); // steals the reference
+        PyList_SetItem(voices, (Py_ssize_t)i, voice);
     }
 
     return voices;
@@ -652,7 +655,8 @@ static PyObject *render(PyObject *module, PyObject *args)
     const Py_ssize_t samples = render_frame_samples(self->engine);
     const Py_ssize_t frame_size = RENDER_OUTPUT_CHANNELS * samples * (Py_ssize_t)sizeof(float);
     if (frames < 0 || frames > UINT32_MAX || frames > PY_SSIZE_T_MAX / frame_size) {
-        PyErr_Format(PyExc_ValueError, "Can't render %zd frames", frames);
+        PyErr_Format(PyExc_ValueError, "frame count %zd must fit unsigned 32 bits and the output allocation limit",
+                     frames);
         return render_module_leave(self, NULL);
     }
 
@@ -670,7 +674,7 @@ static PyObject *render(PyObject *module, PyObject *args)
     rendered = render_frames(self->engine, out, (uint32_t)frames, until_silent, ended, &ended_count);
     Py_END_ALLOW_THREADS
 
-    // Bytes objects can't shrink in the limited API so a shorter result is a copy
+    // The stable ABI cannot resize bytes in place. Copy partial renders into a shorter object.
     if (rendered < frames) {
         PyObject *shorter = PyBytes_FromStringAndSize((const char *)out, rendered * frame_size);
         Py_DECREF(audio);
@@ -705,7 +709,8 @@ static PyObject *mix_float(PyObject *module, PyObject *args)
         return NULL;
     }
     if (samples < 0 || samples > PY_SSIZE_T_MAX / (2 * (Py_ssize_t)sizeof(float))) {
-        PyErr_SetString(PyExc_ValueError, "Invalid stereo sample count");
+        PyErr_Format(PyExc_ValueError, "stereo sample count %zd is outside 0 through %zd", samples,
+                     PY_SSIZE_T_MAX / (2 * (Py_ssize_t)sizeof(float)));
         return NULL;
     }
     Py_ssize_t count = PySequence_Size(parts);
@@ -713,7 +718,7 @@ static PyObject *mix_float(PyObject *module, PyObject *args)
         return NULL;
     }
     if (count > 1024) {
-        PyErr_SetString(PyExc_ValueError, "Too many mixer inputs");
+        PyErr_Format(PyExc_ValueError, "mixer accepts at most 1024 inputs, got %zd", count);
         return NULL;
     }
     Py_ssize_t size = samples * 2 * (Py_ssize_t)sizeof(float);
@@ -728,8 +733,8 @@ static PyObject *mix_float(PyObject *module, PyObject *args)
             goto done;
         }
         if (!PyTuple_Check(item)) {
+            PyErr_Format(PyExc_TypeError, "mixer input %zd must be a tuple, got %R", i, item);
             Py_DECREF(item);
-            PyErr_SetString(PyExc_TypeError, "A mixer input has to be a tuple of samples and two gains");
             goto done;
         }
         Py_buffer buffer;
@@ -738,11 +743,19 @@ static PyObject *mix_float(PyObject *module, PyObject *args)
         if (!ok) {
             goto done;
         }
-        if (buffer.len != size || !isfinite(inputs[i].start) || !isfinite(inputs[i].end) ||
-            inputs[i].start < 0 || inputs[i].end < 0) {
+        if (buffer.len != size) {
+            PyErr_Format(PyExc_ValueError, "mixer input %zd has %zd bytes, expected %zd", i, buffer.len, size);
             PyBuffer_Release(&buffer);
-            PyErr_SetString(PyExc_ValueError,
-                            "Mixer inputs need equal stereo lengths and finite nonnegative gains");
+            goto done;
+        }
+        if (!isfinite(inputs[i].start) || !isfinite(inputs[i].end) || inputs[i].start < 0 || inputs[i].end < 0) {
+            PyBuffer_Release(&buffer);
+            PyObject *gains = Py_BuildValue("(dd)", inputs[i].start, inputs[i].end);
+            if (gains != NULL) {
+                PyErr_Format(PyExc_ValueError, "mixer input %zd gains must be finite and nonnegative, got %R", i,
+                             gains);
+                Py_DECREF(gains);
+            }
             goto done;
         }
         inputs[i].samples = malloc((size_t)(size ? size : 1));
@@ -778,10 +791,6 @@ done:
     return result;
 }
 
-//
-// Module
-//
-
 static PyMethodDef methods[] = {
     {"new", (PyCFunction)(void (*)(void))new_engine, METH_VARARGS | METH_KEYWORDS, NULL},
     {"add_wave", (PyCFunction)(void (*)(void))add_wave, METH_VARARGS | METH_KEYWORDS, NULL},
@@ -808,6 +817,8 @@ static PyMethodDef methods[] = {
 static struct PyModuleDef module_definition = {
     .m_base = PyModuleDef_HEAD_INIT,
     .m_name = "pysar_core.rendering._engine",
+    .m_doc = "Mix Nintendo voices into stereo PCM.\n\n"
+             "An engine owns its waves and oscillator tables. Calls on the same engine cannot overlap.",
     .m_size = 0,
     .m_methods = methods,
 };

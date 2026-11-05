@@ -107,9 +107,8 @@ static int image_of_content(JaiCore *core, int32_t slot, JaiBytes *bytes)
     }
 
     JaiTrack *track = JAI_TRACK(core, slot);
-    const int64_t settings[] = {track->transpose,      track->gate_rate, track->time_relation,
-                                track->direct_release, track->has_adsr,  track->routes[0],
-                                track->routes[1],      track->muted};
+    const int64_t settings[] = {track->transpose, track->gate_rate, track->time_relation, track->direct_release,
+                                track->has_adsr,  track->routes[0], track->routes[1],     track->muted};
     jai_image_ints(&image, settings, (int)(sizeof(settings) / sizeof(settings[0])));
     jai_image_ints(&image, track->adsr, 4);
     for (int index = 0; index < 2; index++) {
@@ -295,8 +294,8 @@ int jai1_check_for_loop(JaiCore *core)
 
     if (status == JAI_OK) {
         status = jai_finder_check(core, &JAI_AT(*flow, int64_t, 0), flow->count, (int64_t *)content->data,
-                                  content->count, (int32_t *)tracks->data, (int64_t *)parts->data,
-                                  tracks->count, (int32_t *)polling.data, polling.count);
+                                  content->count, (int32_t *)tracks->data, (int64_t *)parts->data, tracks->count,
+                                  (int32_t *)polling.data, polling.count);
     }
 
     jai_array_free(&polling);

@@ -1,3 +1,9 @@
+"""Run JAudio1 sequences and sound-effect port requests.
+
+Jai1Player configures the native interpreter for a JAudio1 dialect. PortRequest supplies the game-side port writes used
+by sound-effect engines. Track snapshots remain compatible with the shared sequence playback interface.
+"""
+
 import weakref
 from array import array
 from collections.abc import Collection, Mapping
@@ -57,29 +63,22 @@ class Jai1Player(JaiPlayer):
         ends_reported: bool = False,
     ) -> None:
         if voice_limit <= 0:
-            raise ValueError("The voice limit must be positive.")
+            raise ValueError(f"voice_limit must be positive, got {voice_limit!r}")
 
         if sync_answers is not None:
-            raise UnsupportedError(
-                "JAudio1 playback does not support sync_cpu answers."
-            )
+            raise UnsupportedError("sync_cpu replies are unsupported for JAudio1 playback")
 
         native.setup()
         code = sequence if isinstance(sequence, Bytecode) else Bytecode(sequence)
         dialect = code.sequence.dialect
         if dialect.generation != 1:
-            raise ValueError("Jai1Player requires a JAudio1 sequence; use JaiPlayer.")
+            raise ValueError(f"expected a JAudio1 sequence for Jai1Player, got generation {dialect.generation!r}")
 
-        if dialect.reader is not read_command or not native.same_operands(
-            dialect, JAUDIO1, _HANDLED
-        ):
-            raise ValueError(
-                f"The dialect {dialect.name} stores commands unlike JAudio1, "
-                "which Jai1Player can't play."
-            )
+        if dialect.reader is not read_command or not native.same_operands(dialect, JAUDIO1, _HANDLED):
+            raise ValueError(f"dialect {dialect.name!r} has operand layouts unsupported by Jai1Player")
 
         if random is not None and type(random) is not Jai1Random:
-            raise TypeError("Jai1Player requires a Jai1Random instance.")
+            raise TypeError(f"expected Jai1Random for random, got {type(random).__name__!r}")
 
         self.voice_model = voices if voices is not None else NoInstruments()
         self.ends_reported = ends_reported
@@ -89,7 +88,9 @@ class Jai1Player(JaiPlayer):
         self.ports = dict(ports or {})
         for port, value in self.ports.items():
             if not 0 <= port < MAX_CHILDREN or not 0 <= value <= U16:
-                raise ValueError(f"Port {port} can't hold {value}.")
+                raise ValueError(
+                    f"port assignment {port!r}: {value!r} is outside the supported port or unsigned 16-bit value range"
+                )
 
         self.sync_answers = None
         self.random1 = random if random is not None else Jai1Random()
@@ -137,24 +138,20 @@ class Jai1Player(JaiPlayer):
         return [track for track in self.tracks if isinstance(track, Jai1Track)]
 
 
-def _asked(
-    request: PortRequest | None,
-) -> tuple[bytes, list[tuple[int, int]], tuple[int, int] | None] | None:
+def _asked(request: PortRequest | None) -> tuple[bytes, list[tuple[int, int]], tuple[int, int] | None] | None:
     if request is None:
         return None
 
     if type(request) is not PortRequest:
-        raise TypeError("A sound effect request must be a PortRequest.")
+        raise TypeError(f"expected PortRequest for request, got {type(request).__name__!r}")
 
     if not all(type(index) is int and 0 <= index < 256 for index in request.path):
-        raise ValueError(f"No track has the path {request.path}.")
+        raise ValueError(f"track path must contain byte-sized child indexes, got {request.path!r}")
 
     ports = list(request.ports.items())
     done = request.done
-    if not all(map(native.ints, ports)) or not (
-        done is None or (len(done) == 2 and native.ints(done))
-    ):
-        raise TypeError("A request's ports and values must be integers.")
+    if not all(map(native.ints, ports)) or not (done is None or (len(done) == 2 and native.ints(done))):
+        raise TypeError("request port assignments and completion values must be integer pairs")
 
     return bytes(request.path), ports, done
 
@@ -215,8 +212,7 @@ def _more(track: JaiTrack, item: dict[str, Any]) -> None:
 
     track.oscillators = [TrackOscillator(*fields) for fields in item["oscillators"]]
     track.reported_oscillators = [
-        None if fields is None else TrackOscillator(*fields)
-        for fields in item["reported_oscillators"]
+        None if fields is None else TrackOscillator(*fields) for fields in item["reported_oscillators"]
     ]
 
 

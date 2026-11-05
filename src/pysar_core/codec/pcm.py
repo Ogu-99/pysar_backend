@@ -1,3 +1,9 @@
+"""Convert PCM sample formats and combine channels.
+
+Decoders return signed 16-bit sample arrays. Encoding helpers accept the same representation and apply the requested
+byte order.
+"""
+
 import sys
 from array import array
 from collections.abc import Sequence
@@ -25,7 +31,7 @@ def decode_pcm16(data: Buffer, byte_order: ByteOrder) -> SampleArray:
 
 def encode_pcm16(samples: SampleArray, byte_order: ByteOrder) -> bytes:
     if samples.typecode != "h":
-        raise ValueError("PCM16 encoding requires signed 16-bit sample arrays.")
+        raise ValueError(f"samples for PCM16 require array typecode 'h', got {samples.typecode!r}")
 
     if byte_order is NATIVE_ORDER:
         return samples.tobytes()
@@ -44,14 +50,14 @@ def decode_pcm8(data: Buffer) -> SampleArray:
 
 def encode_pcm8(samples: SampleArray) -> bytes:
     if samples.typecode != "h":
-        raise ValueError("PCM8 encoding requires signed 16-bit sample arrays.")
+        raise ValueError(f"input for PCM8 requires array typecode 'h', got {samples.typecode!r}")
 
     return samples.tobytes()[_HIGH_BYTE::2]
 
 
 def decode_float(data: Buffer, sample_size: int, byte_order: ByteOrder, *, dither: bool = False) -> SampleArray:
     if sample_size not in FLOAT_TYPES:
-        raise ValueError(f"Floating-point samples must be 4 or 8 bytes long, not {sample_size}")
+        raise ValueError(f"floating-point sample_size must be 4 or 8 bytes, got {sample_size!r}")
 
     if byte_order is not NATIVE_ORDER:
         swapped = array(FLOAT_TYPES[sample_size])
@@ -70,14 +76,14 @@ def decode_wide(data: Buffer, sample_size: int, *, dither: bool = False) -> Samp
 def mix_down(channels: Sequence[SampleArray]) -> SampleArray:
     count = len(channels)
     if not count:
-        raise ValueError("Mixing audio needs at least one channel.")
-
-    if any(channel.typecode != "h" for channel in channels):
-        raise ValueError("Mixing audio requires signed 16-bit sample arrays.")
+        raise ValueError("mixing requires at least one channel, got 0")
 
     frame_count = len(channels[0])
-    if any(len(channel) != frame_count for channel in channels):
-        raise ValueError("All audio channels need the same number of samples.")
+    for index, channel in enumerate(channels):
+        if channel.typecode != "h":
+            raise ValueError(f"channel {index} requires array typecode 'h', got {channel.typecode!r}")
+        if len(channel) != frame_count:
+            raise ValueError(f"channel {index} has {len(channel)} samples, expected {frame_count}")
 
     interleaved = array("h", [0]) * (count * frame_count)
     for index, channel in enumerate(channels):

@@ -1,3 +1,9 @@
+"""Read JaiSeq MML with scoped labels and line diagnostics.
+
+from_mml() returns a sequence or raises MmlError containing the collected mistakes. read_listing() also maps each item
+to its source line. Entry labels remain stored while local labels only resolve references within the text.
+"""
+
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -14,11 +20,7 @@ _LABEL = re.compile(r"(::)?([^\s:,]+):")
 _COMMENT = re.compile(r";|(?:^|\s)#")
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
 _NOT_CODE = re.compile(r"[^\t\x20-\x7e]")
-_WHAT = {
-    Points.CODE: "code",
-    Points.JUMP_TABLE: "a table",
-    Points.DATA: "an item",
-}
+_WHAT = {Points.CODE: "code", Points.JUMP_TABLE: "a table", Points.DATA: "an item"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +50,7 @@ def code_of(line: str) -> str:
     if '"' not in line:
         return _COMMENT.split(line, maxsplit=1)[0]
 
-    # Outside printf's text only
+    # Comment markers inside printf strings are literal bytes.
     quoted = False
     previous = " "
     position = 0
@@ -69,6 +71,7 @@ def code_of(line: str) -> str:
 
     return line
 
+
 _BROKEN: Command = Instruction()
 
 
@@ -86,7 +89,7 @@ class _Reference:
     index: int
     name: str
     points: Points
-    # The entry point the item is written under. Used for local labels
+    # Local label lookup uses the enclosing entry-point name.
     scope: str
     line: int
 
@@ -96,16 +99,15 @@ class _Parser:
     dialect: JaiDialect
     commands: CommandReader
     items: list[Item] = field(default_factory=list)
-    # The line of each item
+    # Keep source lines aligned with items for editor diagnostics.
     lines: list[int] = field(default_factory=list)
     mistakes: list[tuple[int, str]] = field(default_factory=list)
-    # The entry points by name
-    # and the local labels by name and scope
+    # Stored labels are global. Local labels are keyed by their entry-point scope.
     stored: dict[str, _Label] = field(default_factory=dict)
     local: dict[str, dict[str, _Label]] = field(default_factory=dict)
-    # The entry point that local labels belong to
+    # The latest entry label defines the scope of subsequent local labels.
     scope: str = ""
-    # The labels that wait for the next item
+    # Adjacent labels all name the next item.
     waiting: list[_Label] = field(default_factory=list)
     references: list[_Reference] = field(default_factory=list)
     table: JumpTable | None = None
@@ -136,8 +138,7 @@ class _Parser:
                 read = read_item(code)
             except Mistake as mistake:
                 mistakes.append((number, str(mistake)))
-                # The labels before a broken item still name it, so that the
-                # mistake isn't reported again where they're used
+                # Bind broken items to a sentinel to avoid a second error at each label reference.
                 if label is None:
                     self._name_waiting_labels(_BROKEN)
 
@@ -149,13 +150,11 @@ class _Parser:
         item = read.item
         references = read.references
         if isinstance(item, JumpTable) and self.table is not None and not self.waiting:
-            # The entries go on with those of the table before
+            # Consecutive table lines append entries to the same table.
             table = self.table
             shift = len(table.targets)
             table.targets += item.targets
-            references = [
-                (index + shift, name, points) for index, name, points in references
-            ]
+            references = [(index + shift, name, points) for index, name, points in references]
             item = table
         else:
             self._name_waiting_labels(item)
@@ -164,13 +163,12 @@ class _Parser:
             self.table = item if isinstance(item, JumpTable) else None
 
         self.references += [
-            _Reference(item, index, name, points, self.scope, line)
-            for index, name, points in references
+            _Reference(item, index, name, points, self.scope, line) for index, name, points in references
         ]
 
     def finish(self) -> Sequence:
         for label in self.waiting:
-            self.mistakes.append((label.line, f"No item follows {label.name}."))
+            self.mistakes.append((label.line, f"no item follows label {label.name!r}"))
 
         for reference in self.references:
             try:
@@ -183,12 +181,7 @@ class _Parser:
             if isinstance(label.item, Command):
                 labels[label.name] = label.item
             elif label.item is not None:
-                self.mistakes.append(
-                    (
-                        label.line,
-                        f"{label.name} is an entry point, which has to name code.",
-                    )
-                )
+                self.mistakes.append((label.line, f"entry point {label.name!r} refers to data instead of code"))
 
         if self.mistakes:
             raise MmlError(sorted(self.mistakes))
@@ -200,14 +193,14 @@ class _Parser:
         label = _Label(name, line, stored)
         if stored:
             if name in self.stored:
-                raise Mistake(f"The label {name} is declared twice.")
+                raise Mistake(f"label {name!r} is declared twice")
 
             self.stored[name] = label
             self.scope = name
         else:
             scoped = self.local.setdefault(name, {})
             if self.scope in scoped:
-                raise Mistake(f"The label {name} is declared twice.")
+                raise Mistake(f"label {name!r} is declared twice")
 
             scoped[self.scope] = label
 
@@ -227,10 +220,10 @@ class _Parser:
             return
 
         if reference.points is Points.CODE and not isinstance(target, Command):
-            raise Mistake(f"{name} names {_kind(target)}, not code.")
+            raise Mistake(f"label {name!r} names {_kind(target)}, expected code")
 
         if reference.points is Points.JUMP_TABLE and not isinstance(target, JumpTable):
-            raise Mistake(f"{name} names {_kind(target)}, not a table.")
+            raise Mistake(f"label {name!r} names {_kind(target)}, expected a table")
 
         item = reference.item
         if isinstance(item, JumpTable):
@@ -250,7 +243,7 @@ class _Parser:
             scoped = self.local[name]
             label = scoped.get(reference.scope)
             if label is None and len(scoped) > 1:
-                raise Mistake(f"There are several labels {name}, write ::{name}.")
+                raise Mistake(f"label {name!r} is ambiguous. Use ::{name} to select the stored label")
 
             if label is None:
                 label = next(iter(scoped.values()))
@@ -258,7 +251,7 @@ class _Parser:
             label = self.stored.get(name)
 
         if label is None or label.item is None:
-            raise Mistake(f"There is no label {name}.")
+            raise Mistake(f"no label named {name!r}")
 
         return label.item
 
@@ -271,8 +264,7 @@ def _kind(item: Item) -> str:
 
 
 def _not_code(character: str) -> str:
-    shown = f"“{character}”" if character.isprintable() else f"U+{ord(character):04X}"
-    return f"The text has only plain ASCII outside comments, not {shown}."
+    return f"expected ASCII outside comments, got {character!r}"
 
 
 __all__ = ["ReadListing", "code_of", "from_mml", "lines_of", "read_listing"]

@@ -1,3 +1,9 @@
+"""Expose Nintendo DS ROM reading and writing.
+
+read() loads the filesystem and executable sections. write() serializes a Rom model.
+The rom module defines stored records and the writing module plans their placement.
+"""
+
 from pysar_core.formats.nds.rom import (
     DIRECTORY_FLAG,
     DIRECTORY_IDS,

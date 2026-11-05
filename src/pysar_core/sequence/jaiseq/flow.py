@@ -1,3 +1,9 @@
+"""Follow JaiSeq branches and the tree of child tracks.
+
+follow() records reachable commands and track paths from an entry point. flow_of() exposes the result as editor edges.
+The analysis follows possible calls and interrupts without executing register arithmetic.
+"""
+
 import enum
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -49,7 +55,7 @@ _NAMES = {
     "set_interrupt": _Does.INTERRUPT,
     "set_int_table": _Does.INTERRUPT,
 }
-# The commands whose first operand is a condition.
+# These branch forms store their condition in operand zero.
 _CONDITIONAL = frozenset({"call_f", "jmp_f", "ret_f"})
 
 
@@ -71,7 +77,7 @@ _NEXT = _Move(_Does.NEXT)
 class _Kind(enum.IntEnum):
     CALL = 0
     LOOP = 1
-    # A loop that runs once
+    # A one-pass loop cannot create a backward flow edge.
     LOOP_ONCE = 2
 
 
@@ -81,18 +87,18 @@ class _Frame(NamedTuple):
     entry: int
 
 
-# A level by its frame and its depth
+# Frame identity and depth distinguish recursive visits to the same code.
 _Key = tuple[_Frame | None, int, int]
 
 
 @dataclass(slots=True)
 class _Level:
     places: set[int] = field(default_factory=set)
-    # Where the level below goes on once the track leaves this one
+    # Returns and loop exits resume these enclosing levels.
     exits: set[int] = field(default_factory=set)
-    # The levels it starts with its calls and loops
+    # Nested calls and loops retain their own reachability state.
     children: set[_Key] = field(default_factory=set)
-    # The places of the open_track and set_interrupt commands that run
+    # Track openings and interrupt registrations add reachable entry points.
     opens: set[int] = field(default_factory=set)
     interrupts: set[int] = field(default_factory=set)
 
@@ -110,11 +116,7 @@ class Followed:
     edges: frozenset[Edge]
 
 
-def flow_of(
-    sequence: Sequence,
-    start: str | Command,
-    positions: Mapping[Item, int] | None = None,
-) -> SequenceFlow:
+def flow_of(sequence: Sequence, start: str | Command, positions: Mapping[Item, int] | None = None) -> SequenceFlow:
     followed = follow(sequence, start, positions)
     numbers: dict[int, set[int]] = {}
     for path, places in followed.paths.items():
@@ -122,7 +124,7 @@ def flow_of(
         for place in places:
             numbers.setdefault(place, set()).add(number)
 
-    # Commands that run on the same tracks share their set of them
+    # Intern equal track sets to share reachability data across commands.
     shared: dict[frozenset[int], frozenset[int]] = {}
     tracks = {}
     for place, found in numbers.items():
@@ -132,11 +134,7 @@ def flow_of(
     return SequenceFlow(tracks, followed.edges)
 
 
-def follow(
-    sequence: Sequence,
-    start: str | Command,
-    positions: Mapping[Item, int] | None = None,
-) -> Followed:
+def follow(sequence: Sequence, start: str | Command, positions: Mapping[Item, int] | None = None) -> Followed:
     if positions is None:
         positions = sequence.positions()
 
@@ -169,13 +167,13 @@ def _first_place(sequence: Sequence, start: str | Command, positions: Mapping[It
     if isinstance(start, str):
         command = sequence.labels.get(start)
         if command is None:
-            raise ValueError(f"The sequence has no label {start}.")
+            raise ValueError(f"sequence has no label {start!r}")
     else:
         command = start
 
     place = positions.get(command)
     if place is None:
-        raise ValueError("The start isn't a command of the sequence.")
+        raise ValueError("entry-point command is absent from the sequence")
 
     return place
 
@@ -183,7 +181,7 @@ def _first_place(sequence: Sequence, start: str | Command, positions: Mapping[It
 def _opened(code: "Code", path: Path, opener: int, edges: set[Edge]) -> list[tuple[Path, int]]:
     move = code.move(opener)
     if move.sibling and not path:
-        # The first track has no parent to open a child of
+        # The root track has no parent for open_track_sibling.
         return []
 
     base = path[:-1] if move.sibling else path
@@ -198,11 +196,6 @@ def _opened(code: "Code", path: Path, opener: int, edges: set[Edge]) -> list[tup
                 opened.append((child_path, target))
 
     return opened
-
-
-#
-# Levels
-#
 
 
 class Code:
@@ -222,9 +215,7 @@ class Code:
 
         move = self.moves[place]
         if move is None:
-            move = self.moves[place] = _move_of(
-                self.commands[place], self.dialect, self.positions
-            )
+            move = self.moves[place] = _move_of(self.commands[place], self.dialect, self.positions)
 
         return move
 
@@ -315,9 +306,7 @@ class Code:
             self._edge(place, target, Branch.CALL, move.conditional)
             self._deeper(level, depth, _Frame(_Kind.CALL, following, target), pending)
 
-    def _deeper(
-        self, level: _Level, depth: int, frame: _Frame, pending: list[int]
-    ) -> None:
+    def _deeper(self, level: _Level, depth: int, frame: _Frame, pending: list[int]) -> None:
         if depth >= self.depth:
             pending.append(frame.resume)
             return
@@ -326,14 +315,7 @@ class Code:
         level.children.add(key)
         pending += self.level(key).exits
 
-    def _return(
-        self,
-        level: _Level,
-        frame: _Frame | None,
-        place: int,
-        conditional: bool,
-        pending: list[int],
-    ) -> None:
+    def _return(self, level: _Level, frame: _Frame | None, place: int, conditional: bool, pending: list[int]) -> None:
         if frame is None:
             pending.append(place + 1)
             return
@@ -341,9 +323,7 @@ class Code:
         self._edge(place, frame.resume, Branch.RETURN, conditional)
         level.exits.add(frame.resume)
 
-    def _loop_end(
-        self, level: _Level, frame: _Frame | None, place: int, pending: list[int]
-    ) -> None:
+    def _loop_end(self, level: _Level, frame: _Frame | None, place: int, pending: list[int]) -> None:
         following = place + 1
         if frame is None:
             pending.append(following)
@@ -354,16 +334,9 @@ class Code:
             self._edge(place, frame.resume, Branch.LOOP, False)
             pending.append(frame.resume)
 
-    def _edge(
-        self, source: int, target: int, branch: Branch, conditional: bool
-    ) -> None:
+    def _edge(self, source: int, target: int, branch: Branch, conditional: bool) -> None:
         if target != OUTSIDE:
             self.edges.add(Edge(source, target, branch, conditional))
-
-
-#
-# Commands
-#
 
 
 def _move_of(item: Item, dialect: JaiDialect, positions: Mapping[Item, int]) -> _Move:
@@ -387,8 +360,7 @@ def _move_of(item: Item, dialect: JaiDialect, positions: Mapping[Item, int]) -> 
         return _open_move(item, dialect, info.name, targets)
 
     if does is _Does.INTERRUPT:
-        # JAudio2's set_interrupt only sets a mask, the vectors are its
-        # set_int_table's
+        # JAudio2 interrupt commands select a mask. set_int_table supplies the vector addresses.
         return _Move(does, targets) if targets else _NEXT
 
     conditional = False
@@ -447,7 +419,7 @@ def _open_move(command: Instruction, dialect: JaiDialect, name: str, targets: tu
             child = None if first & CHILD_FROM_REGISTER else first & CHILD_MASK
 
     if child is not None and child >= MAX_CHILDREN:
-        # The game opens no child then
+        # This child selector opens no track in the game.
         return _NEXT
 
     sibling = name == "open_track_bros"

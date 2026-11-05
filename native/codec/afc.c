@@ -187,8 +187,7 @@ static int keep_closest(ClosePath *grown, int count, ClosePath *kept)
     for (int i = 0; i < count && kept_count < CLOSE_PATHS; i++) {
         bool same = false;
         for (int k = 0; k < kept_count && !same; k++) {
-            same = kept[k].history.hist1 == grown[i].history.hist1 &&
-                   kept[k].history.hist2 == grown[i].history.hist2;
+            same = kept[k].history.hist1 == grown[i].history.hist1 && kept[k].history.hist2 == grown[i].history.hist2;
         }
 
         if (!same) {
@@ -199,8 +198,8 @@ static int keep_closest(ClosePath *grown, int count, ClosePath *kept)
     return kept_count;
 }
 
-static void search_closely(const int64_t *frame, size_t count, int bits, int pair, int exponent,
-                           AfcHistory start, FrameAttempt *attempt)
+static void search_closely(const int64_t *frame, size_t count, int bits, int pair, int exponent, AfcHistory start,
+                           FrameAttempt *attempt)
 {
     ClosePath ways[AFC_SAMPLES_PER_FRAME][CLOSE_PATHS];
     int way_counts[AFC_SAMPLES_PER_FRAME];
@@ -216,8 +215,7 @@ static void search_closely(const int64_t *frame, size_t count, int bits, int pai
             AfcHistory history = before[from].history;
             int64_t prediction = predict(pair, history);
             int64_t lower = floor_divide(frame[i] - prediction, range.step);
-            int64_t candidates[CLOSE_CANDIDATES] = {clamp_residual(lower, range),
-                                                    clamp_residual(lower + 1, range)};
+            int64_t candidates[CLOSE_CANDIDATES] = {clamp_residual(lower, range), clamp_residual(lower + 1, range)};
             int candidate_count = candidates[0] == candidates[1] ? 1 : CLOSE_CANDIDATES;
             for (int candidate = 0; candidate < candidate_count; candidate++) {
                 int64_t residual = candidates[candidate];

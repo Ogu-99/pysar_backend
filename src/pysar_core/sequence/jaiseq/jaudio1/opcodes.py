@@ -1,12 +1,12 @@
+"""Describe JAudio1 instruction layouts and register operations.
+
+The opcode tables feed JaiSeq decoding and MML conversion. Some instructions choose their later operands from flag
+bytes or register selectors. The operand functions decode those variable layouts.
+"""
+
 import enum
 
-from pysar_core.sequence.jaiseq.dialect import (
-    CommandInfo,
-    Flow,
-    Layout,
-    OperandType,
-    Points,
-)
+from pysar_core.sequence.jaiseq.dialect import CommandInfo, Flow, Layout, OperandType, Points
 
 _U8 = OperandType.U8
 _U16 = OperandType.U16
@@ -37,7 +37,7 @@ class Opcode1(enum.IntEnum):
     CONNECT_NAME = 0xD0
     PARENT_WRITE_PORT = 0xD1
     CHILD_WRITE_PORT = 0xD2
-    # Two registers and no handler
+    # The decoder consumes two registers even though the game installs no handler.
     NOP_D3 = 0xD3
     SET_LAST_NOTE = 0xD4
     TIME_RELATE = 0xD5
@@ -61,7 +61,7 @@ class Opcode1(enum.IntEnum):
     SYNC_CPU = 0xE7
     FLUSH_ALL = 0xE8
     FLUSH_RELEASE = 0xE9
-    # wait with a u24
+    # This wait stores an unsigned 24-bit duration.
     WAIT_3 = 0xEA
     PAN_POW_SET = 0xEB
     IIR_SET = 0xEC
@@ -71,7 +71,7 @@ class Opcode1(enum.IntEnum):
     OSC_ROUTE = 0xF0
     IIR_CUT_OFF = 0xF1
     OSC_FULL = 0xF2
-    # Pikmin's table has an operand for it, Luigi's Mansion's none
+    # Pikmin stores one operand here. Luigi's Mansion stores none.
     CHECK_WAVE = 0xFA
     PRINTF = 0xFB
     NOP = 0xFC
@@ -149,9 +149,7 @@ def _info(
     second_address: int | None = None,
 ) -> tuple[int, CommandInfo]:
     name = opcode.name.lower()
-    info = CommandInfo(
-        name, operands, address, points, flow, condition, layout, second_address
-    )
+    info = CommandInfo(name, operands, address, points, flow, condition, layout, second_address)
     return opcode, info
 
 
@@ -162,58 +160,53 @@ COMMANDS: dict[int, CommandInfo] = dict(
     [
         *(_param(opcode) for opcode in range(PARAM, PARAM + 0x10)),
         *(_reg(opcode) for opcode in range(REG, REG + 0x10)),
-        # child and flags, start
+        # The child selector includes flags before the entry-point address.
         _info(Opcode1.OPEN_TRACK, _U8, _U24, address=1, points=_CODE),
         _info(Opcode1.OPEN_TRACK_BROS, _U8, _U24, address=1, points=_CODE),
         _info(Opcode1.CALL, _U24, address=0, points=_CODE),
-        # flags and condition, then what they say
+        # Branch flags select the operand forms that follow the condition.
         _info(Opcode1.CALL_F, flow=Flow.NEXT, condition=0, layout=Layout.CUSTOM),
         _info(Opcode1.RET, flow=Flow.ENDS),
         _info(Opcode1.RET_F, _U8, flow=Flow.ENDS_IF_ALWAYS, condition=0),
         _info(Opcode1.JMP, _U24, address=0, points=_CODE, flow=Flow.ENDS),
-        _info(
-            Opcode1.JMP_F,
-            flow=Flow.ENDS_IF_ALWAYS,
-            condition=0,
-            layout=Layout.CUSTOM,
-        ),
-        # count
+        _info(Opcode1.JMP_F, flow=Flow.ENDS_IF_ALWAYS, condition=0, layout=Layout.CUSTOM),
+        # Zero loop count repeats forever.
         _info(Opcode1.LOOP_S, _U16),
         _info(Opcode1.LOOP_E),
-        # port, register
+        # A port index is followed by the destination register.
         _info(Opcode1.READ_PORT, _U8, _U8),
-        # port, value
+        # A port index is followed by the value to write.
         _info(Opcode1.WRITE_PORT, _U8, _REG),
         _info(Opcode1.CHECK_PORT_IMPORT, _U8),
         _info(Opcode1.CHECK_PORT_EXPORT, _U8),
-        # ticks
+        # The wait duration is measured in sequence ticks.
         _info(Opcode1.WAIT_REG, _REG),
         _info(Opcode1.CONNECT_NAME, _U16, _U16),
         _info(Opcode1.PARENT_WRITE_PORT, _U8, _REG),
-        # child and port in a nibble each, value
+        # The first byte packs the child index and port into separate nibbles.
         _info(Opcode1.CHILD_WRITE_PORT, _U8, _REG),
         _info(Opcode1.NOP_D3, _REG, _REG),
         _info(Opcode1.SET_LAST_NOTE, _U8),
         _info(Opcode1.TIME_RELATE, _U8),
         _info(Opcode1.SIMPLE_OSC, _U8),
-        # 0 attack or 1 release, envelope
+        # Zero selects the attack table. One selects the release table.
         _info(Opcode1.SIMPLE_ENV, _U8, _U24, address=1, points=_DATA),
-        # attack, decay, sustain, release and the time of the last
+        # ADSR values are followed by the release duration.
         _info(Opcode1.SIMPLE_ADSR, _U16, _U16, _U16, _U16, _U16),
         _info(Opcode1.TRANSPOSE, _U8),
         _info(Opcode1.CLOSE_TRACK, _U8),
         _info(Opcode1.OUT_SWITCH, _U8),
         _info(Opcode1.UPDATE_SYNC, _U16),
-        # bus, mix
+        # The bus index precedes its mix level.
         _info(Opcode1.BUS_CONNECT, _U8, _U16),
         _info(Opcode1.PAUSE_STATUS, _U8),
-        # interrupt, the code it runs
+        # An interrupt index precedes its handler address.
         _info(Opcode1.SET_INTERRUPT, _U8, _U24, address=1, points=_CODE),
         _info(Opcode1.DIS_INTERRUPT, _U8),
         _info(Opcode1.CLR_I),
         _info(Opcode1.SET_I),
         _info(Opcode1.RET_I, flow=Flow.ENDS),
-        # count, interval
+        # Interrupt timers store a repeat count followed by a tick interval.
         _info(Opcode1.INT_TIMER, _U8, _U16),
         _info(Opcode1.CONNECT_OPEN),
         _info(Opcode1.CONNECT_CLOSE),
@@ -224,21 +217,13 @@ COMMANDS: dict[int, CommandInfo] = dict(
         _info(Opcode1.PAN_POW_SET, _U8, _U8, _U8, _U8, _U8),
         _info(Opcode1.IIR_SET, _U16, _U16, _U16, _U16),
         _info(Opcode1.FIR_SET, _U24, address=0, points=_DATA),
-        # The game writes into the 0x40 bytes the offset leads to
+        # The game writes 0x40 bytes at this address. Preserve the whole buffer as data.
         _info(Opcode1.EXT_SET, _U24, address=0, points=_DATA),
         _info(Opcode1.PAN_SW_SET, _U8, _U8, _U8),
         _info(Opcode1.OSC_ROUTE, _U8),
         _info(Opcode1.IIR_CUT_OFF, _U8),
-        # flags, attack envelope, release envelope
-        _info(
-            Opcode1.OSC_FULL,
-            _U8,
-            _U24,
-            _U24,
-            address=1,
-            points=_DATA,
-            second_address=2,
-        ),
+        # Flags select the attack and release envelope addresses that follow.
+        _info(Opcode1.OSC_FULL, _U8, _U24, _U24, address=1, points=_DATA, second_address=2),
         _info(Opcode1.CHECK_WAVE),
         _info(Opcode1.PRINTF, layout=Layout.TEXT),
         _info(Opcode1.NOP),

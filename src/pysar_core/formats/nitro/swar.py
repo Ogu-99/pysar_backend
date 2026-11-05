@@ -1,22 +1,15 @@
+"""Read and write Nintendo DS wave archives.
+
+read() loads embedded wave records in stored index order. write() rebuilds their offset table.
+Instrument banks address these waves through the archive indexes stored in SDAT.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer
-from pysar_core.binary.structs import (
-    Count,
-    Reserved,
-    Struct,
-    offset_of,
-    size_of,
-    u32,
-)
+from pysar_core.binary.structs import Count, Reserved, Struct, offset_of, size_of, u32
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
-from pysar_core.formats.nitro.common import (
-    BLOCK_ALIGNMENT,
-    FileHeader,
-    read_blocks,
-    write_block,
-    write_file_header,
-)
+from pysar_core.formats.nitro.common import BLOCK_ALIGNMENT, FileHeader, read_blocks, write_block, write_file_header
 from pysar_core.formats.nitro.swav import SNDWaveParam, wave_size
 from pysar_core.platform import ByteOrder
 from pysar_core.versions import Version, VersionRange
@@ -27,11 +20,6 @@ VERSIONS = VersionRange(Version(1, 0), Version(1, 0))
 BLOCK_MAGICS = ("DATA",)
 
 WAVE_OFFSET_SIZE = 4
-
-
-#
-# Structs
-#
 
 
 class SNDWaveArc(Struct):
@@ -47,11 +35,6 @@ class Swar:
     version: Version = VERSIONS.newest
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Swar:
     reader = BinaryReader(data, ByteOrder.LITTLE)
     header = FileHeader.read(reader, MAGIC, VERSIONS)
@@ -62,9 +45,9 @@ def read(data: Buffer) -> Swar:
     position = _first_wave(data_block.body, len(table.wave_offset))
     for offset in table.wave_offset:
         if offset != position:
-            message = "Waves that don't follow each other in the order of the"
-            message = f"{message} table are not supported"
-            raise UnsupportedError(message, offset=offset)
+            raise UnsupportedError(
+                "waves that don't follow each other in the order of the table are not supported", offset=offset
+            )
 
         size = wave_size(SNDWaveParam.read(reader, offset))
         waves.append(reader.view_at(offset, size))
@@ -72,18 +55,12 @@ def read(data: Buffer) -> Swar:
 
     end = data_block.offset + data_block.size
     if position > end:
-        raise FormatError("The waves run past the DATA block", offset=end)
+        raise FormatError("the waves run past the DATA block", offset=end)
 
     if position < end:
-        message = "SWAR files with data after their last wave are not supported"
-        raise UnsupportedError(message, offset=position)
+        raise UnsupportedError("swar files with data after their last wave are not supported", offset=position)
 
     return Swar(waves, header.version)
-
-
-#
-# Writing
-#
 
 
 def write(swar: Swar) -> bytes:
@@ -111,18 +88,12 @@ def write(swar: Swar) -> bytes:
 
 def _check_wave(wave: Buffer, index: int) -> None:
     if len(wave) < size_of(SNDWaveParam):
-        raise WriteError(f"Wave {index} is shorter than an SNDWaveParam")
+        raise WriteError(f"wave {index} is shorter than an SNDWaveParam")
 
     param = SNDWaveParam.from_bytes(wave, byte_order=ByteOrder.LITTLE)
     size = wave_size(param)
     if len(wave) != size:
-        message = f"Wave {index} takes 0x{size:X} bytes, but has 0x{len(wave):X}"
-        raise WriteError(message)
-
-
-#
-# Helpers
-#
+        raise WriteError(f"wave {index} takes 0x{size:X} bytes, but has 0x{len(wave):X}")
 
 
 def _first_wave(body: int, wave_count: int) -> int:

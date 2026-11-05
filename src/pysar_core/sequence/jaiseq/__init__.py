@@ -1,3 +1,9 @@
+"""Read and play JAudio sequence programs.
+
+The public helpers decode JaiSeq command graphs and expose editable MML. JaiPlayer plays JAudio2 sequences.
+The jaudio1 subpackage supplies JAudio1 dialects and playback. Both generations share the command representation.
+"""
+
 from pysar_core.sequence.jaiseq.bytecode import (
     Sequence,
     command_offsets,
@@ -22,21 +28,8 @@ from pysar_core.sequence.jaiseq.commands import (
     Register,
     Wait,
 )
-from pysar_core.sequence.jaiseq.dialect import (
-    JAUDIO2,
-    CommandInfo,
-    Flow,
-    JaiDialect,
-    OperandType,
-    Points,
-)
-from pysar_core.sequence.jaiseq.listing import (
-    Listing,
-    label_names,
-    listing,
-    reached,
-    reached_listing,
-)
+from pysar_core.sequence.jaiseq.dialect import JAUDIO2, CommandInfo, Flow, JaiDialect, OperandType, Points
+from pysar_core.sequence.jaiseq.listing import Listing, label_names, listing, reached, reached_listing
 from pysar_core.sequence.jaiseq.player import DSP_VOICES, Bytecode, JaiPlayer
 from pysar_core.sequence.jaiseq.registers import JaiRandom
 from pysar_core.sequence.jaiseq.rhythm import CHORD_TRACK, looks_rhythmic

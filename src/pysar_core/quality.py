@@ -1,3 +1,8 @@
+"""Choose console-matched rendering or the highest supported quality.
+
+Quality is shared by playback and audio export. BEST_RATE is the output sample rate in Hz for best-quality rendering.
+"""
+
 import enum
 
 

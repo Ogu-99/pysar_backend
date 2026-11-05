@@ -30,16 +30,16 @@
 #define BUS_BACK_LEFT   8
 #define BUS_STEREO_BACK 11
 
-#define CHANNEL_LEVEL   0x2EE0
+#define CHANNEL_LEVEL 0x2EE0
 
 #define AUTO_MIXER_STEPS 127.5f
 #define AUTO_MIXER_LAST  0x7F
 #define AUTO_MIXER_SHIFT 15
 
-#define DSP_PITCH_ONE     4096.0f
-#define DSP_PITCH_MAX     0x7FFF
-#define DSP_PITCH_TO_16   4
-#define RATIO_16_ONE      65536.0f
+#define DSP_PITCH_ONE   4096.0f
+#define DSP_PITCH_MAX   0x7FFF
+#define DSP_PITCH_TO_16 4
+#define RATIO_16_ONE    65536.0f
 
 #define LFO_STEPS_PER_CYCLE  72.0f
 #define SEMITONES_PER_OCTAVE 12.0f
@@ -62,7 +62,7 @@ void jaudio2_voice_start(Jaudio2Voice *voice, const JaudioNote *note, const Jaud
 }
 
 void jaudio2_voice_set_oscillators(Jaudio2Voice *voice, const TableOscillatorData *oscillators, int count,
-                                  uint16_t direct_release, uint16_t stop_release)
+                                   uint16_t direct_release, uint16_t stop_release)
 {
     for (int i = 0; i < JAUDIO_OSCILLATORS; i++) {
         jaudio2_oscillator_start(&voice->oscillators[i], i < count ? &oscillators[i] : NULL);
@@ -269,7 +269,7 @@ static uint32_t pitch_ratio(const Jaudio2System *system, float pitch)
 }
 
 int jaudio2_voice_update(Jaudio2Voice *voice, const JaudioTrack *track, const Jaudio2System *system, float pitch,
-                        float semitones, float envelope, JaudioFrame *frame)
+                         float semitones, float envelope, JaudioFrame *frame)
 {
     float effects[TABLE_TARGETS];
     default_effects(effects);
@@ -309,8 +309,7 @@ int jaudio2_voice_update(Jaudio2Voice *voice, const JaudioTrack *track, const Ja
     set_volumes(voice, !(volume > 0.0f) ? 0.0f : volume, clamp01(pan), clamp01(fx_mix), dolby);
 
     float vibrato = lfo_value(&voice->vibrato, track->vibrato_depth);
-    float exponent =
-        track->pitch + semitones / SEMITONES_PER_OCTAVE + effects[TABLE_TARGET_VIBRATO] * vibrato;
+    float exponent = track->pitch + semitones / SEMITONES_PER_OCTAVE + effects[TABLE_TARGET_VIBRATO] * vibrato;
     frame->ratio = pitch_ratio(system, effects[TABLE_TARGET_PITCH] * jaudio2_pow2(exponent) * pitch);
     voice->started = 1;
     return 1;
@@ -320,8 +319,7 @@ int jaudio2_voice_update(Jaudio2Voice *voice, const JaudioTrack *track, const Ja
 // Mixing
 //
 
-static void mix_auto(Jaudio2Voice *voice, const Jaudio2System *system, const float *samples, int count,
-                     float *out)
+static void mix_auto(Jaudio2Voice *voice, const Jaudio2System *system, const float *samples, int count, float *out)
 {
     int64_t whole[RENDER_MAX_FRAME_SAMPLES];
     jaudio_whole_samples(system->dsp, samples, count, whole);
@@ -340,8 +338,7 @@ static void mix_auto(Jaudio2Voice *voice, const Jaudio2System *system, const flo
     voice->auto_current = voice->auto_target;
 }
 
-void jaudio2_voice_mix(Jaudio2Voice *voice, const Jaudio2System *system, const float *samples, int count,
-                      float *out)
+void jaudio2_voice_mix(Jaudio2Voice *voice, const Jaudio2System *system, const float *samples, int count, float *out)
 {
     if (voice->mix[0] == JAUDIO2_AUTO_MIXER) {
         mix_auto(voice, system, samples, count, out);
@@ -355,8 +352,7 @@ float jaudio2_pow2(float x)
 {
     static const float SHIFTS[2] = {0.0f, 0.5f};
     static const float SCALES[2] = {1.0f, 0.70710677f};
-    static const float SERIES[6] = {0.6931472f,   0.24022661f,   0.055502914f,
-                                    0.009625022f, 0.0013131053f, 1.8300806e-4f};
+    static const float SERIES[6] = {0.6931472f, 0.24022661f, 0.055502914f, 0.009625022f, 0.0013131053f, 1.8300806e-4f};
     // Beyond the exponents of a float
     if (!(x > -126.0f)) {
         return 0.0f;
@@ -371,7 +367,6 @@ float jaudio2_pow2(float x)
     int below = fraction < 0.0f;
     float t = fraction + SHIFTS[below];
     float series =
-        t *
-        (t * (t * (t * (t * (t * SERIES[5] + SERIES[4]) + SERIES[3]) + SERIES[2]) + SERIES[1]) + SERIES[0]);
+        t * (t * (t * (t * (t * (t * SERIES[5] + SERIES[4]) + SERIES[3]) + SERIES[2]) + SERIES[1]) + SERIES[0]);
     return ldexpf(1.0f, exponent) * (0.75f * SCALES[below] + ((0.25f + series) * SCALES[below]));
 }

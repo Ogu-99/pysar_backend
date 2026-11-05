@@ -1,19 +1,16 @@
+"""Read and write NintendoWare instrument banks for newer consoles.
+
+read() loads programs with their key and velocity regions. write() emits the target bank version.
+Wave IDs refer to companion wave archives instead of embedded sample data.
+"""
+
 import enum
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import ClassVar, Generic, TypeVar
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer
-from pysar_core.binary.structs import (
-    Count,
-    RangeEnd,
-    Reserved,
-    Struct,
-    offset_of,
-    size_of,
-    u8,
-    u32,
-)
+from pysar_core.binary.structs import Count, RangeEnd, Reserved, Struct, offset_of, size_of, u8, u32
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
 from pysar_core.formats.nw.common import (
     NULL_OFFSET,
@@ -52,15 +49,12 @@ from pysar_core.versions import Version, VersionRange, by_family
 
 KIND = "BNK"
 VERSIONS = by_family(
-    {
-        Family.CTR: VersionRange(Version(1, 0), Version(1, 0, 1)),
-        Family.CAFE: VersionRange(Version(0, 1), Version(0, 1)),
-    }
+    {Family.CTR: VersionRange(Version(1, 0), Version(1, 0, 1)), Family.CAFE: VersionRange(Version(0, 1), Version(0, 1))}
 )
 
 BLOCK_TYPES = (ElementType.BNK_INFO_BLOCK,)
 
-# Keys and velocities go from 0 to 127.
+# Key and velocity ranges use inclusive MIDI bounds from 0 through 127.
 ALL_VALUES = range(128)
 RANGE_TABLE_RUNS = 11
 
@@ -77,6 +71,7 @@ class VelocityRegionOption(enum.IntEnum):
     INSTRUMENT_NOTE_PARAM = 4
     ENVELOPE = 9
 
+
 BASIC_PARAMS = frozenset(VelocityRegionOption)
 
 VELOCITY_REGION_FIELDS = {
@@ -84,18 +79,9 @@ VELOCITY_REGION_FIELDS = {
     VelocityRegionOption.VOLUME: ("volume",),
     VelocityRegionOption.PAN: ("pan", "surround_pan"),
     VelocityRegionOption.PITCH: ("pitch",),
-    VelocityRegionOption.INSTRUMENT_NOTE_PARAM: (
-        "ignore_note_off",
-        "key_group",
-        "interpolation_type",
-    ),
+    VelocityRegionOption.INSTRUMENT_NOTE_PARAM: ("ignore_note_off", "key_group", "interpolation_type"),
     VelocityRegionOption.ENVELOPE: ("adshr_curve",),
 }
-
-
-#
-# Structs
-#
 
 
 class _InfoBlockBody(Struct, size=0x10):
@@ -118,11 +104,6 @@ class _IndexTable(Struct):
     max = RangeEnd(u8, "min", "region_table")
     padding = Reserved(2)
     region_table: list[Reference] = field(default_factory=list)
-
-
-#
-# The bank
-#
 
 
 @dataclass(slots=True)
@@ -246,7 +227,7 @@ def region_table(parts: list[Part[R]]) -> RegionTable[R] | None:
     for values, region in parts:
         in_order = end <= values.start < values.stop <= ALL_VALUES.stop
         if values.step != 1 or not in_order:
-            raise ValueError(f"The parts of a table can't cover {values}")
+            raise ValueError(f"the parts of a table can't cover {values}")
 
         if values.start > end:
             runs.append((range(end, values.start), None))
@@ -294,11 +275,6 @@ def table_parts(table: RegionTable[R]) -> list[Part[R]]:
         parts.append((reachable, region))
 
     return parts
-
-
-#
-# Reading
-#
 
 
 def read(data: Buffer) -> Bank:
@@ -355,7 +331,7 @@ class _Reader:
             direct = _DirectTable.read(self.reader, start)
             (region,) = self._regions([direct.region], start, read_region)
             if region is None:
-                raise FormatError("A direct table has no region", offset=start)
+                raise FormatError("a direct table has no region", offset=start)
 
             return DirectTable(region)
 
@@ -369,14 +345,9 @@ class _Reader:
             regions = self._regions(index.region_table, start, read_region)
             return IndexTable(index.min, regions)
 
-        raise FormatError(f"Unknown type of region table 0x{reference.type_id:04X}", offset=owner)
+        raise FormatError(f"unknown type of region table 0x{reference.type_id:04X}", offset=owner)
 
-    def _regions(
-        self,
-        references: list[Reference],
-        table: int,
-        read_region: Callable[[int], R],
-    ) -> list[R | None]:
+    def _regions(self, references: list[Reference], table: int, read_region: Callable[[int], R]) -> list[R | None]:
         regions: list[R | None] = []
         found: dict[int, R] = {}
         for reference in references:
@@ -420,13 +391,7 @@ class _Reader:
         values_size = OPTION_SIZE * len(BASIC_PARAMS)
         expected = mask + OPTION_SIZE + values_size + size_of(Reference)
         if curve != expected:
-            message = "A velocity region's envelope isn't where the game reads it"
-            raise UnsupportedError(message, offset=offset)
-
-
-#
-# Writing
-#
+            raise UnsupportedError("a velocity region's envelope isn't where the game reads it", offset=offset)
 
 
 def write(bank: Bank) -> bytes:
@@ -465,7 +430,7 @@ class _Writer:
             if instrument is None:
                 writer.fill(slot, ElementType.BNK_NULL, NULL_OFFSET)
             elif not isinstance(instrument, Instrument):
-                raise WriteError(f"Not an instrument: {instrument!r}")
+                raise WriteError(f"not an instrument: {instrument!r}")
 
         for program, instrument in _stored_order(bank):
             point_reference(writer, slots[program], Instrument.TYPE, table)
@@ -476,7 +441,7 @@ class _Writer:
 
     def _table(self, table: RegionTable[R], region_type: type[R], write_region: Callable[[R], None]) -> None:
         if not isinstance(table, DirectTable | RangeTable | IndexTable):
-            raise WriteError(f"Not a table of regions: {table!r}")
+            raise WriteError(f"not a table of regions: {table!r}")
 
         writer = self.writer
         owner = writer.pos
@@ -491,16 +456,13 @@ class _Writer:
         offsets: dict[int, int] = {}
         for region in _distinct_regions(table):
             if not isinstance(region, region_type):
-                message = f"Expected a {region_type.__name__} in a table"
-                raise WriteError(f"{message}, got {region!r}")
+                raise WriteError(f"expected a {region_type.__name__} in a table, got {region!r}")
 
             offsets[id(region)] = writer.pos - start
             write_region(region)
 
         references = [
-            Reference(ElementType.BNK_NULL)
-            if region is None
-            else Reference(region.TYPE, offsets[id(region)])
+            Reference(ElementType.BNK_NULL) if region is None else Reference(region.TYPE, offsets[id(region)])
             for region in entries
         ]
         stored = table.stored(references)
@@ -524,17 +486,10 @@ class _Writer:
             write_envelope(writer, region.adshr_curve)
 
 
-#
-# Helpers
-#
-
-
 def _stored_order(bank: Bank) -> list[tuple[int, Instrument]]:
     ranks = {program: rank for rank, program in enumerate(bank.layout.instrument_order)}
     instruments = [
-        (program, instrument)
-        for program, instrument in enumerate(bank.instruments)
-        if instrument is not None
+        (program, instrument) for program, instrument in enumerate(bank.instruments) if instrument is not None
     ]
     instruments.sort(key=lambda item: ranks.get(item[0], len(ranks)))
     return instruments

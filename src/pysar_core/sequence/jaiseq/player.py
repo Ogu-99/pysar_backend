@@ -1,3 +1,9 @@
+"""Run JAudio2 sequences through the native interpreter.
+
+JaiPlayer accepts a decoded sequence or a Bytecode wrapper and exposes the shared sequence playback interface.
+Game input arrives through ports and sync_cpu replies. JAudio1 playback belongs to jaudio1.player.
+"""
+
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from functools import partial
@@ -45,13 +51,13 @@ class Bytecode:
         if isinstance(start, str):
             offset = self.labels.get(start)
             if offset is None:
-                raise ValueError(f"The sequence has no label {start}.")
+                raise ValueError(f"sequence has no label {start!r}")
 
             return offset
 
         offset = self.offsets.get(start)
         if offset is None:
-            raise ValueError("The start isn't a command of the sequence.")
+            raise ValueError("entry-point command is absent from the sequence")
 
         return offset
 
@@ -71,24 +77,19 @@ class JaiPlayer(native.NativePlayer):
         ends_reported: bool = False,
     ) -> None:
         if voice_limit <= 0:
-            raise ValueError("The voice limit must be positive.")
+            raise ValueError(f"voice_limit must be positive, got {voice_limit!r}")
 
         native.setup()
         code = sequence if isinstance(sequence, Bytecode) else Bytecode(sequence)
         dialect = code.sequence.dialect
         if dialect.generation != 2:
-            raise ValueError("JaiPlayer requires a JAudio2 sequence; use Jai1Player.")
+            raise ValueError(f"expected a JAudio2 sequence for JaiPlayer, got generation {dialect.generation!r}")
 
-        if dialect.reader is not None or not native.same_operands(
-            dialect, JAUDIO2, _HANDLED
-        ):
-            raise ValueError(
-                f"The dialect {dialect.name} stores commands unlike JAudio2, "
-                "which JaiPlayer can't play."
-            )
+        if dialect.reader is not None or not native.same_operands(dialect, JAUDIO2, _HANDLED):
+            raise ValueError(f"dialect {dialect.name!r} has operand layouts unsupported by JaiPlayer")
 
         if random is not None and type(random) is not JaiRandom:
-            raise TypeError("JaiPlayer requires a JaiRandom instance.")
+            raise TypeError(f"expected JaiRandom for random, got {type(random).__name__!r}")
 
         self.voice_model = voices if voices is not None else NoInstruments()
         self.ends_reported = ends_reported
@@ -102,12 +103,14 @@ class JaiPlayer(native.NativePlayer):
         self.ports = dict(ports or {})
         for port, value in self.ports.items():
             if not 0 <= port < PORTS or not 0 <= value <= U16:
-                raise ValueError(f"Port {port} can't hold {value}.")
+                raise ValueError(
+                    f"port assignment {port!r}: {value!r} is outside the supported port or unsigned 16-bit value range"
+                )
 
         self.sync_answers = None if sync_answers is None else dict(sync_answers)
         answers = self.sync_answers
         if answers is not None and not all(map(native.ints, answers.items())):
-            raise TypeError("sync_cpu queries and answers must be integers.")
+            raise TypeError("sync_cpu queries and replies must be integers")
 
         self.random = random if random is not None else JaiRandom()
         header, info = native.dialect_tables(dialect)
@@ -140,7 +143,7 @@ class JaiPlayer(native.NativePlayer):
         return answers.get(value, 0)
 
 
-# What sync_cpu gives in a game that registers no function for it
+# Games without a sync_cpu callback return this value.
 NO_SYNC = 0xFFFF
 
 __all__ = ["DSP_VOICES", "NO_SYNC", "TRACK_POOL", "Bytecode", "JaiPlayer"]

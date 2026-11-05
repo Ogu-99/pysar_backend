@@ -165,8 +165,8 @@ int64_t jai1_random_next(JaiCore *core)
 {
     int64_t v0 = core->random_v0, v1 = core->random_v1;
     int64_t product = jai_s32((int64_t)((uint64_t)v0 * 0x13579BDEu));
-    int64_t value = jai_s32((int64_t)((uint64_t)v1 * (uint64_t)(0x98765432LL - 0x100000000LL) +
-                                      (uint64_t)shift_right(product, 4)));
+    int64_t value =
+        jai_s32((int64_t)((uint64_t)v1 * (uint64_t)(0x98765432LL - 0x100000000LL) + (uint64_t)shift_right(product, 4)));
     core->random_v0 = v1;
     core->random_v1 = jai_s32(value + 1);
     return core->random_v1;
@@ -268,8 +268,7 @@ void jai1_write_result(JaiTrack *track, int64_t number, int64_t value, int64_t w
     }
 }
 
-static int value_of(JaiCore *core, int32_t slot, int64_t source, const JaiCommand *command, int index,
-                    int64_t *value)
+static int value_of(JaiCore *core, int32_t slot, int64_t source, const JaiCommand *command, int index, int64_t *value)
 {
     if (source == NONE) {
         *value = -1;
@@ -342,8 +341,7 @@ int jai1_reg_param(JaiCore *core, int32_t slot, const JaiCommand *command)
     }
 
     int64_t value, old;
-    if (value_of(core, slot, source, command, next, &value) < 0 ||
-        read_watched(core, slot, number, &old) < 0) {
+    if (value_of(core, slot, source, command, next, &value) < 0 || read_watched(core, slot, number, &old) < 0) {
         return JAI_FAILED;
     }
 

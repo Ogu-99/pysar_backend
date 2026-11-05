@@ -1,3 +1,9 @@
+"""Adapt DS sound files to playable banks and streams.
+
+The family registry uses this module for DS audio and sequence conversion. BankWaves combines archive samples with
+synthesized PSG waves under one set of wave indices.
+"""
+
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
@@ -42,14 +48,7 @@ from pysar_core.sounds.banks import (
 from pysar_core.sounds.nitro_banks import WaveData
 from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack
 from pysar_core.sounds.wave_sounds import WaveSoundData
-from pysar_core.sounds.waves import (
-    DSP_ADPCM,
-    DecodedCache,
-    FileWaves,
-    Waves,
-    WaveSummary,
-    check_loop,
-)
+from pysar_core.sounds.waves import DSP_ADPCM, DecodedCache, FileWaves, Waves, WaveSummary, check_loop
 
 PSG_RATE = codec.PSG_RATE
 PSG_DUTIES = codec.PSG_DUTIES
@@ -67,11 +66,6 @@ SINGLE_KINDS = {
 }
 
 
-#
-# Waves
-#
-
-
 class _Wave:
     def __init__(self, decode: Callable[[], Audio], summary: WaveSummary) -> None:
         self.decode = decode
@@ -80,10 +74,7 @@ class _Wave:
 
 class BankWaves:
     def __init__(
-        self,
-        stored: WaveArchiveSlots,
-        played: Sequence[tuple[int, int]],
-        unplayed: Sequence[tuple[int, int]] = (),
+        self, stored: WaveArchiveSlots, played: Sequence[tuple[int, int]], unplayed: Sequence[tuple[int, int]] = ()
     ) -> None:
         self._stored = stored
         self._archives: dict[int, swar.Swar] = {}
@@ -224,7 +215,7 @@ def _played_waves(bank: sbnk.Sbnk) -> list[tuple[int, int]]:
 
 def waves_of(contents: object, stored: WaveArchiveSlots) -> Waves:
     if not isinstance(contents, sbnk.Sbnk):
-        raise UnsupportedError("The DS has no wave sounds.")
+        raise UnsupportedError("archives for DS do not support wave sounds")
 
     return BankWaves(stored, _played_waves(contents), contents.unplayed_waves)
 
@@ -274,19 +265,12 @@ def wave_with_loop(data: Buffer, loop: tuple[int, int] | None) -> bytes:
     check_loop(start, end, stored)
 
     per_word = codec.SAMPLES_PER_WORD[param.format]
-    header_words = (
-        codec.IMA_ADPCM_HEADER_WORDS if param.format == codec.IMA_ADPCM else 0
-    )
+    header_words = codec.IMA_ADPCM_HEADER_WORDS if param.format == codec.IMA_ADPCM else 0
     end_word = header_words + end // per_word
     aligned = not start % per_word and not end % per_word
     if aligned and end_word >= codec.MIN_WAVE_WORDS:
         loop_word = header_words + start // per_word
-        looped = replace(
-            param,
-            loopflag=loop is not None,
-            loopstart=loop_word,
-            looplen=end_word - loop_word,
-        )
+        looped = replace(param, loopflag=loop is not None, loopstart=loop_word, looplen=end_word - loop_word)
         kept = bytes(wave.wave.samples[: end_word * codec.WORD_SIZE])
         wave.wave = swav.SNDWaveData(looped, kept)
         return swav.write(wave)
@@ -317,18 +301,13 @@ def wave_archive_files(contents: object) -> list[bytes | memoryview] | None:
     return contents.waves if isinstance(contents, swar.Swar) else None
 
 
-#
-# Banks
-#
-
-
 def bank_instruments(contents: object) -> list[sbnk.Instrument | None] | None:
     return contents.instruments if isinstance(contents, sbnk.Sbnk) else None
 
 
 def bank_of(bank: sbnk.Sbnk, waves: Waves) -> Bank:
     if not isinstance(waves, BankWaves):
-        raise TypeError("A DS bank needs the BankWaves returned by waves_of().")
+        raise TypeError(f"expected BankWaves from waves_of(), got {type(waves).__name__}")
 
     programs: list[Program | None] = []
     for instrument in bank.instruments:
@@ -388,13 +367,10 @@ def _instrument_of(data: SNDInstData, waves: BankWaves) -> Instrument | None:
 
 
 def stored_region(
-    program: Program | None,
-    bank: BankWaves,
-    contents: sbnk.Sbnk,
-    kind: ProgramKind | None = None,
+    program: Program | None, bank: BankWaves, contents: sbnk.Sbnk, kind: ProgramKind | None = None
 ) -> sbnk.Instrument | None:
     if not isinstance(bank, BankWaves):
-        raise TypeError("A DS bank needs the BankWaves returned by waves_of().")
+        raise TypeError(f"expected BankWaves from waves_of(), got {type(bank).__name__}")
 
     return nitro_banks.stored_instrument(program, bank.wave_data, kind)
 
@@ -406,18 +382,10 @@ def zone_areas(contents: sbnk.Sbnk, number: int) -> list[Area]:
     return [(range(region.low, region.high + 1), ALL_VALUES) for region in regions]
 
 
-def write_bank(
-    bank: Bank,
-    target: Target,
-    *,
-    sample_format: int = DSP_ADPCM,
-    closely: bool = False,
-) -> BankFiles:
+def write_bank(bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, closely: bool = False) -> BankFiles:
     waves = bank.waves
     psg_of = waves.psg_data if isinstance(waves, BankWaves) else _no_psg
-    made = nitro_banks.new_bank(
-        bank, psg_of, sample_format=sample_format, closely=closely
-    )
+    made = nitro_banks.new_bank(bank, psg_of, sample_format=sample_format, closely=closely)
     made.bank.version = target.version(FileKind.BANK)
     made.waves.version = target.version(FileKind.WAVE_ARCHIVE)
     return BankFiles(sbnk.write(made.bank), swar.write(made.waves), made.warnings)
@@ -427,19 +395,12 @@ def _no_psg(index: int) -> WaveData | None:
     return None
 
 
-#
-# Sequences
-#
-
-
 def sequence_labels(sequence: sseq.Sseq | ssar.Ssar) -> dict[str, int]:
     if isinstance(sequence, sseq.Sseq):
         return {SEQUENCE_LABEL: 0}
 
     return {
-        ARCHIVE_LABEL.format(number): info.offset
-        for number, info in enumerate(sequence.sequences)
-        if info is not None
+        ARCHIVE_LABEL.format(number): info.offset for number, info in enumerate(sequence.sequences) if info is not None
     }
 
 
@@ -451,16 +412,11 @@ def sequence_of(sequence: sseq.Sseq | ssar.Ssar) -> bytecode.Sequence:
 def write_sequence(sequence: AnySequence, target: Target) -> bytes:
     language = seq_language(Family.NITRO)
     if not isinstance(sequence, bytecode.Sequence) or not language.takes(sequence):
-        raise WriteError(f"The {sequence.dialect.name} dialect can't be stored as DS sequences.")
+        raise WriteError(f"cannot store sequence dialect {sequence.dialect.name!r} in a DS sequence")
 
     code, _ = language.encode(sequence)
     version = target.version(FileKind.SEQUENCE)
     return sseq.write(sseq.Sseq(code, version))
-
-
-#
-# Wave sounds, which the DS doesn't have
-#
 
 
 class _NoWaveSoundEntry:
@@ -475,16 +431,11 @@ def wave_sound_entries(contents: object) -> None:
 
 
 def empty_wave_sound_data(target: Target) -> tuple[bytes, bytes | None]:
-    raise UnsupportedError("The DS has no wave sounds.")
+    raise UnsupportedError("archives for DS do not support wave sounds")
 
 
 def wave_sound_data_of(data: object, waves: Waves) -> WaveSoundData:
-    raise UnsupportedError("The DS has no wave sounds.")
-
-
-#
-# Streams
-#
+    raise UnsupportedError("archives for DS do not support wave sounds")
 
 
 def _stream_track(stream: strm.Strm) -> StreamTrack:
@@ -510,11 +461,7 @@ def stream_of(stream: strm.Strm) -> Stream:
     timing = stream_timing(stream)
     loop_start = timing.loop[0] if timing.loop is not None else None
     audio = codec.decode_stream(
-        info.format,
-        stream.sample_data,
-        layout,
-        sample_rate=info.sample_rate,
-        loop_start=loop_start,
+        info.format, stream.sample_data, layout, sample_rate=info.sample_rate, loop_start=loop_start
     )
     return Stream(audio, [_stream_track(stream)])
 

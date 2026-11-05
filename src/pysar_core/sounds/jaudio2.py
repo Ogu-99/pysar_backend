@@ -1,7 +1,7 @@
-"""Adapt JAudio2 resources to playable sounds and editable banks.
+"""Connect JAudio2 resources to the shared sound API.
 
-The sound registry selects this adapter for Family.JAUDIO2. It uses JAudio2 sequence and instrument behavior even when
-an IBNK uses version 0. JAudio1 reuses the AW wave readers because both generations share the sample container.
+The family registry uses this adapter for JAudio2 playback. Both supported IBNK versions follow JAudio2 instrument
+rules. JAudio1 shares the AW readers but supplies its own bank interpretation.
 """
 
 from collections.abc import Sequence
@@ -24,13 +24,12 @@ from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, Stream
 from pysar_core.sounds.wave_sounds import WaveSoundData
 from pysar_core.sounds.waves import DSP_ADPCM, WaveReference, Waves
 
-NOT_SEQUENCES = "Only BMS files and the SE collection hold JAudio2's sequences."
-NO_WAVE_SOUNDS = "JAudio2 has no wave sounds."
-NO_WAVE_FILES = "JAudio waves are stored in the .aw files of their banks."
-LOOSE_WAVES = "Reading .aw waves requires the bank's wave system to describe them."
+NOT_SEQUENCES = "expected BMS data or an SE collection for a JAudio2 sequence"
+NO_WAVE_SOUNDS = "wave sounds are not supported by JAudio2"
+NO_WAVE_FILES = "standalone JAudio wave files are not supported. Read waves through their bank's AW files"
+LOOSE_WAVES = "reading AW samples requires the bank's wave-system metadata"
 
 
-# The banks JAudio2 plays, of either version (formats/jaudio/ibnks.py).
 BANKS = (ibnk.Ibnk, ibnk0.Ibnk0)
 
 
@@ -40,14 +39,11 @@ class AwWave:
     data: Buffer
 
 
-#
-# Banks
-#
-
-
 def waves_of(contents: Any, stored: Any) -> Waves:
     if not isinstance(contents, BANKS) or not isinstance(stored, WaveSystemData):
-        raise TypeError("JAudio2 banks require an IBNK and its wave-system data.")
+        raise TypeError(
+            f"expected JAudio2 IBNK and wave-system data, got {type(contents).__name__} and {type(stored).__name__}"
+        )
 
     return WaveSystemWaves(stored.system, stored.groups)
 
@@ -70,18 +66,17 @@ def bank_instruments(contents: object) -> list[Any] | None:
 
 def bank_of(bank: Any, waves: Waves) -> Bank:
     if not isinstance(waves, WaveSystemWaves):
-        raise TypeError("JAudio2 banks require the waves of their wave system.")
+        raise TypeError(f"expected WaveSystemWaves for a JAudio2 bank, got {type(waves).__name__}")
 
     return jaudio2_banks.bank_of(bank, waves)
 
 
 def stored_region(program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None) -> Any:
     if isinstance(contents, ibnk0.Ibnk0):
-        # Like Mario Kart: Double Dash!!'s, whose banks take SoundFonts whole
-        raise UnsupportedError("Programs of banks of version 0 aren't stored one by one yet.")
+        raise UnsupportedError("individual version-0 IBNK programs cannot be stored. Import the whole bank")
 
     if not isinstance(contents, ibnk.Ibnk):
-        raise TypeError("JAudio2's programs are stored in IBNKs.")
+        raise TypeError(f"expected an IBNK bank for JAudio2 programs, got {type(contents).__name__}")
 
     def wave_of(instrument: Instrument) -> jaudio2_writing.PlayedWave | None:
         if isinstance(bank, WaveSystemWaves):
@@ -129,11 +124,6 @@ def zone_areas(contents: Any, number: int) -> list[Area]:
 def _areas(keys: range, regions: Sequence[ibnk.VelocityRegion]) -> list[Area]:
     spans = jaudio2_banks.region_spans((each.velocity, each) for each in regions)
     return [(keys, velocities) for velocities, region in spans if region.wave_id != jaudio2_writing.NO_WAVE]
-
-
-#
-# Waves
-#
 
 
 def wave_audio(wave: Any) -> Audio:
@@ -200,13 +190,6 @@ def write_bank(bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, cl
     return jaudio2_writing.write_bank(bank, sample_format=sample_format, closely=closely)
 
 
-#
-# Sequences
-#
-
-
-# The label of a BMS file's start, and those of the starts of the sound
-# effects of the SE collection, by their offset.
 MUSIC_LABEL = "start"
 EFFECT_LABEL = "SE_{:06X}"
 
@@ -228,15 +211,12 @@ def effect_labels(collection: bsc.Bsc) -> dict[str, int]:
 
 def write_sequence(sequence: AnySequence, target: Target) -> bytes:
     if not isinstance(sequence, jaiseq.Sequence) or sequence.dialect.generation != 2:
-        raise UnsupportedError("JAudio2 files require a JAudio2 JaiSeq sequence.")
+        raise UnsupportedError(
+            f"sequences for JAudio2 require the JAudio2 sequence dialect, got {sequence.dialect.name!r}"
+        )
 
     data, _ = jaiseq.encode(sequence)
     return data
-
-
-#
-# Wave sounds, which JAudio2 doesn't have
-#
 
 
 class _NoWaveSoundEntry:
@@ -256,11 +236,6 @@ def empty_wave_sound_data(target: Target) -> tuple[bytes, bytes | None]:
 
 def wave_sound_data_of(data: Any, waves: Waves) -> WaveSoundData:
     raise UnsupportedError(NO_WAVE_SOUNDS)
-
-
-#
-# Streams
-#
 
 
 def stream_layout(data: Buffer) -> StreamLayout:

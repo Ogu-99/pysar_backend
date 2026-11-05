@@ -1,10 +1,16 @@
+"""Convert native JaiSeq track state into Python snapshots.
+
+tracks_of() rebuilds the track tree and its active voices from the C core's exported fields.
+Generation-specific callbacks add fields that are absent from the common JaiTrack representation.
+"""
+
 from collections.abc import Callable, Sequence
 from typing import Any
 
 from pysar_core.sequence.jaiseq.tracks import JaiTrack, Mover, track_number
 from pysar_core.sequence.voices import Voice, VoiceInfo
 
-# The fields of JaiTrack that the core hands over as they are
+# These fields use the same representation in JaiTrack and the native snapshot.
 _PLAIN = (
     "is_open",
     "position",
@@ -87,9 +93,7 @@ def tracks_of(
             setattr(track, name, list(value) if isinstance(value, list) else value)
 
         track.registers.values = list(item["registers"][:REGISTERS])
-        track.movers = [
-            Mover(value, target, ticks) for value, target, ticks in item["movers"]
-        ]
+        track.movers = [Mover(value, target, ticks) for value, target, ticks in item["movers"]]
         number = track_number(path)
         track.slots = [_voice(voice, number) for voice in item["slots"]]
         if more is not None:

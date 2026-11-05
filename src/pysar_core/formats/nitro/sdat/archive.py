@@ -1,13 +1,12 @@
+"""Read and lay out Nintendo DS sound archives.
+
+read() links SDAT metadata to embedded file payloads. write() assigns block positions and file allocations.
+The optional SYMB table supplies names while INFO supplies playback settings.
+"""
+
 from dataclasses import dataclass, field
 
-from pysar_core.binary import (
-    BinaryReader,
-    BinaryWriter,
-    Buffer,
-    Parts,
-    align_up,
-    largest_alignment,
-)
+from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, Parts, align_up, largest_alignment
 from pysar_core.binary.structs import Count, Reserved, Struct, offset_of, size_of, u32
 from pysar_core.errors import UnsupportedError, WriteError
 from pysar_core.formats.nitro import common
@@ -46,15 +45,10 @@ FILE_MAGIC = b"FILE"
 FILE_SIZE_FIELD = 0x08
 
 
-#
-# Structs
-#
-
-
 class _Header(Struct, size=0x30):
-    # 0 without SYMB.
+    # Zero when the archive has no SYMB block.
     symbol_data_offset: u32 = 0
-    # The size of SYMB without the padding at its end.
+    # Excludes the SYMB block's trailing alignment bytes.
     symbol_data_size: u32 = 0
     info_offset: u32 = 0
     info_size: u32 = 0
@@ -102,11 +96,6 @@ class Sdat:
     padded_sizes: bool = False
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Sdat:
     reader = BinaryReader(data, ByteOrder.LITTLE)
     file_header = FileHeader.read(reader, MAGIC, VERSIONS)
@@ -121,9 +110,7 @@ def read(data: Buffer) -> Sdat:
     info = Info.read(reader, info_body, base=header.info_offset)
 
     fat = _read_fat(reader, header)
-    files: list[bytes | memoryview] = [
-        reader.view_at(file.offset, file.size) for file in fat
-    ]
+    files: list[bytes | memoryview] = [reader.view_at(file.offset, file.size) for file in fat]
     alignment, own_sizes = _file_layout(reader, header, fat)
     if own_sizes is not None:
         pairs = zip(fat, own_sizes, strict=True)
@@ -150,7 +137,7 @@ def read(data: Buffer) -> Sdat:
 
 def _read_header(reader: BinaryReader, file_header: FileHeader) -> _Header:
     if file_header.header_size != HEADER_SIZE:
-        raise UnsupportedError(f"SDAT headers of 0x{file_header.header_size:X} bytes aren't supported")
+        raise UnsupportedError(f"sdat headers of 0x{file_header.header_size:X} bytes aren't supported")
 
     header = _Header.read(reader, common.HEADER_SIZE)
     named = header.symbol_data_offset != 0
@@ -159,8 +146,7 @@ def _read_header(reader: BinaryReader, file_header: FileHeader) -> _Header:
     if file_header.block_count != expected:
         kind = "with names" if named else "without names"
         count = file_header.block_count
-        message = f"SDATs {kind} that count {count} blocks aren't supported"
-        raise UnsupportedError(message)
+        raise UnsupportedError(f"sdats {kind} that count {count} blocks aren't supported")
 
     return header
 
@@ -172,9 +158,10 @@ def _read_fat(reader: BinaryReader, header: _Header) -> list[_FileInfo]:
     file_block = read_block(reader, header.file_image_offset, "FILE")
     count = _FileBlock.read(reader, file_block.body).count
     if count != len(fat.files):
-        message = f"SDATs whose FILE block counts {count} files and whose FAT"
-        message = f"{message} lists {len(fat.files)} aren't supported"
-        raise UnsupportedError(message, offset=file_block.offset)
+        raise UnsupportedError(
+            f"sdats whose FILE block counts {count} files and whose FAT lists {len(fat.files)} aren't supported",
+            offset=file_block.offset,
+        )
 
     return fat.files
 
@@ -217,7 +204,9 @@ def _own_sizes(reader: BinaryReader, fat: list[_FileInfo]) -> list[int] | None:
     return sizes
 
 
-def _alignments(start: int, end: int, fat: list[_FileInfo], own_sizes: list[int] | None = None) -> tuple[int, int] | None:
+def _alignments(
+    start: int, end: int, fat: list[_FileInfo], own_sizes: list[int] | None = None
+) -> tuple[int, int] | None:
     sizes = own_sizes if own_sizes is not None else [file.size for file in fat]
 
     multiples = [end]
@@ -247,34 +236,38 @@ def _nearest(alignments: tuple[int, int]) -> int:
 
 
 def _misaligned(start: int, end: int, fat: list[_FileInfo]) -> UnsupportedError:
-    unsupported = "aren't supported"
     position = start
     for file_id, file in enumerate(fat):
         if file.offset < position:
-            message = "SDATs whose files overlap or aren't in the order of FAT"
-            message = f"{message}, like file {file_id},"
-            return UnsupportedError(f"{message} {unsupported}", offset=file.offset)
+            return UnsupportedError(
+                f"sdat file {file_id} starts at 0x{file.offset:X} before the preceding data ends at 0x{position:X}",
+                offset=file.offset,
+            )
 
         position = file.offset + file.size
 
     if end < position:
-        message = "SDATs whose FILE block ends before its files do"
-        return UnsupportedError(f"{message} {unsupported}", offset=end)
+        return UnsupportedError(
+            f"sdat FILE block ends at 0x{end:X} before its final file ends at 0x{position:X}", offset=end
+        )
 
     multiples = [end, *(file.offset for file in fat)]
     largest = min(largest_alignment(each) for each in multiples)
-    aligned = f"SDATs whose files are aligned to 0x{largest:X}"
     position = start
     for file_id, file in enumerate(fat):
         gap = file.offset - position
         if gap >= largest:
-            message = f"{aligned} but leave 0x{gap:X} bytes before file {file_id}"
-            return UnsupportedError(f"{message} {unsupported}", offset=position)
+            return UnsupportedError(
+                f"sdat file {file_id} has 0x{gap:X} bytes before it, expected fewer than alignment 0x{largest:X}",
+                offset=position,
+            )
 
         position = file.offset + file.size
 
-    message = f"{aligned} but leave 0x{end - position:X} bytes after the last one"
-    return UnsupportedError(f"{message} {unsupported}", offset=position)
+    return UnsupportedError(
+        f"sdat final file has 0x{end - position:X} trailing padding bytes, expected fewer than alignment 0x{largest:X}",
+        offset=position,
+    )
 
 
 def _check_layout(reader: BinaryReader, sdat: Sdat, file_size: int) -> None:
@@ -282,15 +275,13 @@ def _check_layout(reader: BinaryReader, sdat: Sdat, file_size: int) -> None:
     stored = reader.view_at(0, min(len(head), reader.size))
     if stored != head:
         offset = _first_difference(stored, head)
-        message = "SDATs laid out otherwise than by Nintendo's tools"
-        raise UnsupportedError(f"{message} aren't supported", offset=offset)
+        raise UnsupportedError("sdats laid out otherwise than by Nintendo's tools aren't supported", offset=offset)
 
     ends = [start + len(file) for start, file in zip(starts, sdat.files, strict=True)]
     gaps = zip([len(head), *ends], [*starts, file_size], strict=True)
     for start, end in gaps:
         if any(reader.view_at(start, end - start)):
-            message = "SDATs with data between their files aren't supported"
-            raise UnsupportedError(message, offset=start)
+            raise UnsupportedError("sdats with data between their files aren't supported", offset=start)
 
 
 def _first_difference(stored: memoryview, written: bytes) -> int:
@@ -301,11 +292,6 @@ def _first_difference(stored: memoryview, written: bytes) -> int:
     return min(len(stored), len(written))
 
 
-#
-# Writing
-#
-
-
 def write(sdat: Sdat) -> bytes:
     return bytes(write_parts(sdat))
 
@@ -313,7 +299,7 @@ def write(sdat: Sdat) -> bytes:
 def write_parts(sdat: Sdat) -> Parts:
     alignment = sdat.file_alignment
     if alignment < 1 or alignment & (alignment - 1):
-        raise WriteError(f"Cannot align the files of an SDAT to 0x{alignment:X} because it isn't a power of two")
+        raise WriteError(f"cannot align the files of an SDAT to 0x{alignment:X} because it isn't a power of two")
 
     head, starts = _layout(sdat)
     writer = BinaryWriter(ByteOrder.LITTLE)
@@ -338,9 +324,7 @@ def _layout(sdat: Sdat) -> tuple[bytes, list[int]]:
     writer = BinaryWriter(ByteOrder.LITTLE)
     named = sdat.symbols is not None
     block_count = BLOCK_COUNT if named else UNNAMED_BLOCK_COUNT
-    file_size = write_file_header(
-        writer, MAGIC, sdat.version, VERSIONS, block_count, HEADER_SIZE
-    )
+    file_size = write_file_header(writer, MAGIC, sdat.version, VERSIONS, block_count, HEADER_SIZE)
 
     header = _Header()
     header.write(writer)
@@ -377,7 +361,8 @@ def _info_of(sdat: Sdat) -> Info:
         sdat.players,
         sdat.groups,
         sdat.stream_players,
-        sdat.streams)
+        sdat.streams,
+    )
 
 
 def _write_fat(writer: BinaryWriter, sdat: Sdat) -> tuple[list[int], int]:

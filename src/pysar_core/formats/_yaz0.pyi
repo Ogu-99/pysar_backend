@@ -1,14 +1,24 @@
+"""Type the native Yaz0 compression entry points.
+
+The Python yaz0 module adds header checks and project exceptions around these buffer-based calls.
+"""
+
 from typing_extensions import Buffer
 
 def decompress(data: Buffer, /) -> bytes:
-    """Return the data that Yaz0 compressed data holds.
+    """Decode a complete Yaz0 stream.
 
-    Raises ValueError for data that isn't Yaz0, or is broken.
+    Raises:
+        ValueError: If the header or compressed data is malformed.
     """
 
 def compress(data: Buffer, level: int, /) -> bytes:
-    """Return data compressed with Yaz0 at a level from 1 to 9.
+    """Encode a Yaz0 stream at the requested compression level.
 
-    Raises ValueError for an invalid level and OverflowError if the
-    uncompressed data is 4 GiB or larger.
+    Args:
+        level: Compression level from 1 through 9.
+
+    Raises:
+        ValueError: If the level is outside that range.
+        OverflowError: If the input is at least 4 GiB.
     """

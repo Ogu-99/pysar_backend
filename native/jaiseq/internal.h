@@ -99,8 +99,8 @@ int64_t jai_new_voice_number(JaiCore *core);
 
 int jai_make_room(JaiCore *core, int64_t priority, int *plays);
 int jai_add_voice(JaiCore *core, const JaiVoice *voice);
-int jai_release_voice(JaiCore *core, int32_t track, int64_t number, int immediately, int has_release,
-                      int64_t release, int has_at, double at);
+int jai_release_voice(JaiCore *core, int32_t track, int64_t number, int immediately, int has_release, int64_t release,
+                      int has_at, double at);
 int jai_voice_end_at(JaiCore *core, JaiVoice *voice, double end);
 int jai_drop_voice(JaiCore *core, int64_t number, double now);
 int jai_forget_ended_voices(JaiCore *core);

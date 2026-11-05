@@ -1,11 +1,13 @@
+"""Describe JAudio1 track registers and playback snapshots.
+
+Jai1Track extends the shared JaiTrack state with JAudio1 parameters and oscillators. Native playback populates these
+snapshots for inspection. Register1 and Timed1 name the engine's generation-specific control fields.
+"""
+
 import enum
 from dataclasses import dataclass, field
 
-from pysar_core.sequence.jaiseq.jaudio1.oscillators import (
-    EMPTY,
-    ENVELOPE,
-    TrackOscillator,
-)
+from pysar_core.sequence.jaiseq.jaudio1.oscillators import EMPTY, ENVELOPE, TrackOscillator
 from pysar_core.sequence.jaiseq.registers import U8
 from pysar_core.sequence.jaiseq.tracks import JaiTrack
 
@@ -73,6 +75,7 @@ class Timed1(enum.IntEnum):
     PAUSE_VOLUME = 16
     PAN_DELAY = 17
 
+
 TIMED_STARTS = {
     Timed1.PITCH: 0.0,
     Timed1.PAN: 0.5,
@@ -131,12 +134,8 @@ class Jai1Track(JaiTrack):
     saved_position: int = 0
     saved_wait: int = 0
     routes: list[int] = field(default_factory=lambda: [NO_ROUTE, NO_ROUTE])
-    oscillators: list[TrackOscillator] = field(
-        default_factory=lambda: [ENVELOPE, EMPTY]
-    )
-    reported_oscillators: list[TrackOscillator | None] = field(
-        default_factory=lambda: [None, None]
-    )
+    oscillators: list[TrackOscillator] = field(default_factory=lambda: [ENVELOPE, EMPTY])
+    reported_oscillators: list[TrackOscillator | None] = field(default_factory=lambda: [None, None])
 
     pan_types: list[int] = field(default_factory=lambda: [MIXED_PAN] * 3)
     parent_pan_types: list[int] = field(default_factory=lambda: [MIXED_PAN] * 3)
@@ -159,10 +158,6 @@ class Jai1Track(JaiTrack):
         self.bend_sense = regs[BEND_SENSE]
         self.note_on_priority = regs[PRIORITY] & U8
         self.release_priority = regs[PRIORITY] >> 8
-
-    #
-    # Registers
-    #
 
     def wide(self, index: int) -> int:
         first = WIDE_FIRST + 2 * index
@@ -216,10 +211,6 @@ class Jai1Track(JaiTrack):
     def pan_arguments(self) -> list[int]:
         return self.regs[PAN_ARGUMENTS : PAN_ARGUMENTS + 5]
 
-    #
-    # Inspecting state
-    #
-
     @property
     def stuck(self) -> bool:
         if self.tempo_set and self.parent is not None and self.tempo == 0:
@@ -228,7 +219,7 @@ class Jai1Track(JaiTrack):
         if not self.waits_for_note:
             return False
 
-        # A gate note of length 0 has no time of its own
+        # A zero-length gate note waits for its voice rather than a tick countdown.
         voice = self.slots[0]
         return voice is not None and voice.ends_at is None
 

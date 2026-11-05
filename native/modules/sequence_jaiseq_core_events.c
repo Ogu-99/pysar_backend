@@ -52,12 +52,12 @@ static PyObject *class_of(PyObject *namespace_, const char *name)
 {
     PyObject *item = PyDict_GetItemString(namespace_, name);
     if (item == NULL) {
-        PyErr_Format(PyExc_KeyError, "setup() needs %s", name);
+        PyErr_Format(PyExc_KeyError, "setup() is missing class '%s'", name);
         return NULL;
     }
 
     if (!PyType_Check(item)) {
-        PyErr_Format(PyExc_TypeError, "setup() needs %s to be a class", name);
+        PyErr_Format(PyExc_TypeError, "setup() entry '%s' must be a class, got %R", name, item);
         return NULL;
     }
 
@@ -68,7 +68,12 @@ static int members_of(PyObject *namespace_, const char *name, PyObject **members
 {
     PyObject *sequence = PyDict_GetItemString(namespace_, name);
     if (sequence == NULL || !PyTuple_Check(sequence) || PyTuple_Size(sequence) != count) {
-        PyErr_Format(PyExc_ValueError, "setup() needs %zd %s", count, name);
+        if (sequence == NULL) {
+            PyErr_Format(PyExc_ValueError, "setup() is missing tuple '%s' with %zd entries", name, count);
+        } else {
+            PyErr_Format(PyExc_ValueError, "setup() entry '%s' must be a tuple with %zd entries, got %R", name, count,
+                         sequence);
+        }
         return -1;
     }
 
@@ -112,13 +117,11 @@ static void release_python(JaiPython *python)
 int jai_setup_python(PyObject *namespace_)
 {
     JaiPython ready = {0};
-    PyObject **classes[] = {&ready.note_on,           &ready.note_off,      &ready.track_change,
-                            &ready.oscillator_change, &ready.player_change, &ready.track_start,
-                            &ready.track_end,         &ready.end,           &ready.sweep,
-                            &ready.player_warning};
-    const char *class_names[] = {"NoteOn",       "NoteOff",      "TrackChange", "OscillatorChange",
-                                 "PlayerChange", "TrackStart",   "TrackEnd",    "End",
-                                 "Sweep",        "PlayerWarning"};
+    PyObject **classes[] = {&ready.note_on,       &ready.note_off,      &ready.track_change, &ready.oscillator_change,
+                            &ready.player_change, &ready.track_start,   &ready.track_end,    &ready.end,
+                            &ready.sweep,         &ready.player_warning};
+    const char *class_names[] = {"NoteOn",   "NoteOff", "TrackChange", "OscillatorChange", "PlayerChange", "TrackStart",
+                                 "TrackEnd", "End",     "Sweep",       "PlayerWarning"};
     for (size_t index = 0; index < sizeof(classes) / sizeof(classes[0]); index++) {
         *classes[index] = class_of(namespace_, class_names[index]);
         if (*classes[index] == NULL) {
@@ -259,22 +262,21 @@ static PyObject *note_on_of(JaiCore *core, const JaiEvent *event)
     }
 
     uint8_t has = note->has;
-    int failed =
-        set_common(core, object, event, 1) < 0 || set_slot(object, NAME_VOICE, integer(note->voice)) < 0 ||
-        set_slot(object, NAME_KEY, integer(note->key)) < 0 ||
-        set_slot(object, NAME_VELOCITY, integer(note->velocity)) < 0 ||
-        set_slot(object, NAME_LENGTH, maybe(has & JAI_HAS_LENGTH, note->length)) < 0 ||
-        set_slot(object, NAME_PROGRAM, integer(note->program)) < 0 ||
-        set_slot(object, NAME_INITIAL_PAN, integer(0)) < 0 ||
-        set_slot(object, NAME_PRIORITY, integer(note->priority)) < 0 ||
-        set_slot(object, NAME_ATTACK, maybe(has & JAI_HAS_ATTACK, note->attack)) < 0 ||
-        set_slot(object, NAME_DECAY, maybe(has & JAI_HAS_DECAY, note->decay)) < 0 ||
-        set_slot(object, NAME_SUSTAIN, maybe(has & JAI_HAS_SUSTAIN, note->sustain)) < 0 ||
-        set_slot(object, NAME_RELEASE, maybe(has & JAI_HAS_RELEASE, note->release)) < 0 ||
-        set_slot(object, NAME_HOLD, maybe(has & JAI_HAS_HOLD, note->hold)) < 0 ||
-        set_slot(object, NAME_SWEEP, (has & JAI_HAS_SWEEP) ? sweep_of(note) : Py_NewRef(Py_None)) < 0 ||
-        set_slot(object, NAME_CONTINUES, PyBool_FromLong(note->continues)) < 0 ||
-        set_slot(object, NAME_BANK, integer(note->bank)) < 0;
+    int failed = set_common(core, object, event, 1) < 0 || set_slot(object, NAME_VOICE, integer(note->voice)) < 0 ||
+                 set_slot(object, NAME_KEY, integer(note->key)) < 0 ||
+                 set_slot(object, NAME_VELOCITY, integer(note->velocity)) < 0 ||
+                 set_slot(object, NAME_LENGTH, maybe(has & JAI_HAS_LENGTH, note->length)) < 0 ||
+                 set_slot(object, NAME_PROGRAM, integer(note->program)) < 0 ||
+                 set_slot(object, NAME_INITIAL_PAN, integer(0)) < 0 ||
+                 set_slot(object, NAME_PRIORITY, integer(note->priority)) < 0 ||
+                 set_slot(object, NAME_ATTACK, maybe(has & JAI_HAS_ATTACK, note->attack)) < 0 ||
+                 set_slot(object, NAME_DECAY, maybe(has & JAI_HAS_DECAY, note->decay)) < 0 ||
+                 set_slot(object, NAME_SUSTAIN, maybe(has & JAI_HAS_SUSTAIN, note->sustain)) < 0 ||
+                 set_slot(object, NAME_RELEASE, maybe(has & JAI_HAS_RELEASE, note->release)) < 0 ||
+                 set_slot(object, NAME_HOLD, maybe(has & JAI_HAS_HOLD, note->hold)) < 0 ||
+                 set_slot(object, NAME_SWEEP, (has & JAI_HAS_SWEEP) ? sweep_of(note) : Py_NewRef(Py_None)) < 0 ||
+                 set_slot(object, NAME_CONTINUES, PyBool_FromLong(note->continues)) < 0 ||
+                 set_slot(object, NAME_BANK, integer(note->bank)) < 0;
     if (failed) {
         Py_DECREF(object);
         return NULL;
@@ -313,12 +315,11 @@ static PyObject *event_of(JaiPlayerObject *player, JaiEvent *event)
     int failed = set_common(core, object, event, with_track) < 0;
     switch (event->kind) {
         case JAI_EVENT_NOTE_OFF:
-            failed =
-                failed || set_slot(object, NAME_VOICE, integer(event->u.off.voice)) < 0 ||
-                set_slot(object, NAME_IMMEDIATE, PyBool_FromLong(event->u.off.immediate)) < 0 ||
-                set_slot(object, NAME_RELEASE, maybe(event->u.off.has_release, event->u.off.release)) < 0 ||
-                set_slot(object, NAME_AT,
-                         event->u.off.has_at ? PyFloat_FromDouble(event->u.off.at) : Py_NewRef(Py_None)) < 0;
+            failed = failed || set_slot(object, NAME_VOICE, integer(event->u.off.voice)) < 0 ||
+                     set_slot(object, NAME_IMMEDIATE, PyBool_FromLong(event->u.off.immediate)) < 0 ||
+                     set_slot(object, NAME_RELEASE, maybe(event->u.off.has_release, event->u.off.release)) < 0 ||
+                     set_slot(object, NAME_AT,
+                              event->u.off.has_at ? PyFloat_FromDouble(event->u.off.at) : Py_NewRef(Py_None)) < 0;
             break;
         case JAI_EVENT_TRACK_CHANGE:
             failed = failed ||
@@ -329,15 +330,14 @@ static PyObject *event_of(JaiPlayerObject *player, JaiEvent *event)
             break;
         case JAI_EVENT_OSCILLATOR_CHANGE: {
             const JaiOscillator *oscillator = &event->u.oscillator.oscillator;
-            failed =
-                failed || set_slot(object, NAME_SLOT, integer(event->u.oscillator.slot)) < 0 ||
-                set_slot(object, NAME_TARGET, integer(oscillator->target)) < 0 ||
-                set_slot(object, NAME_RATE, PyFloat_FromDouble(oscillator->rate)) < 0 ||
-                set_slot(object, NAME_ATTACK, jai_table_object(player, oscillator->attack)) < 0 ||
-                set_slot(object, NAME_RELEASE, jai_table_object(player, oscillator->release)) < 0 ||
-                set_slot(object, NAME_WIDTH, PyFloat_FromDouble(oscillator->width)) < 0 ||
-                set_slot(object, NAME_VERTEX, PyFloat_FromDouble(oscillator->vertex)) < 0 ||
-                set_slot(object, NAME_RELEASE_CONTINUES, PyBool_FromLong(oscillator->release_continues)) < 0;
+            failed = failed || set_slot(object, NAME_SLOT, integer(event->u.oscillator.slot)) < 0 ||
+                     set_slot(object, NAME_TARGET, integer(oscillator->target)) < 0 ||
+                     set_slot(object, NAME_RATE, PyFloat_FromDouble(oscillator->rate)) < 0 ||
+                     set_slot(object, NAME_ATTACK, jai_table_object(player, oscillator->attack)) < 0 ||
+                     set_slot(object, NAME_RELEASE, jai_table_object(player, oscillator->release)) < 0 ||
+                     set_slot(object, NAME_WIDTH, PyFloat_FromDouble(oscillator->width)) < 0 ||
+                     set_slot(object, NAME_VERTEX, PyFloat_FromDouble(oscillator->vertex)) < 0 ||
+                     set_slot(object, NAME_RELEASE_CONTINUES, PyBool_FromLong(oscillator->release_continues)) < 0;
             break;
         }
         case JAI_EVENT_PLAYER_CHANGE:
@@ -347,13 +347,13 @@ static PyObject *event_of(JaiPlayerObject *player, JaiEvent *event)
                      set_slot(object, NAME_VALUE, integer(event->u.player.value)) < 0;
             break;
         case JAI_EVENT_TRACK_START:
-            failed = failed || set_slot(object, NAME_COMMAND,
-                                        PyObject_CallFunction(player->command_at, "L",
-                                                              (long long)event->u.position)) < 0;
+            failed =
+                failed || set_slot(object, NAME_COMMAND,
+                                   PyObject_CallFunction(player->command_at, "L", (long long)event->u.position)) < 0;
             break;
         case JAI_EVENT_END:
-            failed = failed || set_slot(object, NAME_REASON,
-                                        Py_NewRef(jai_python.end_reasons[event->u.reason - 1])) < 0;
+            failed =
+                failed || set_slot(object, NAME_REASON, Py_NewRef(jai_python.end_reasons[event->u.reason - 1])) < 0;
             break;
         default:
             break;
@@ -397,8 +397,8 @@ PyObject *jai_table_object(JaiPlayerObject *player, JaiTable table)
     Py_ssize_t count = (Py_ssize_t)place[1];
     PyObject *tuple = PyTuple_New(count);
     for (Py_ssize_t index = 0; tuple != NULL && index < count; index++) {
-        PyObject *point = Py_BuildValue("(LLL)", (long long)points[3 * index],
-                                        (long long)points[3 * index + 1], (long long)points[3 * index + 2]);
+        PyObject *point = Py_BuildValue("(LLL)", (long long)points[3 * index], (long long)points[3 * index + 1],
+                                        (long long)points[3 * index + 2]);
         if (point == NULL || PyTuple_SetItem(tuple, index, point) < 0) {
             Py_CLEAR(tuple);
         }
@@ -585,8 +585,8 @@ int jai_python_voice_info(JaiCore *core, JaiEvent *event, JaiVoice *voice, int *
     }
 
     event->object = note;
-    PyObject *info = PyObject_CallMethodObjArgs((PyObject *)core->voice_model,
-                                                jai_python.names[NAME_VOICE_INFO], note, NULL);
+    PyObject *info =
+        PyObject_CallMethodObjArgs((PyObject *)core->voice_model, jai_python.names[NAME_VOICE_INFO], note, NULL);
     if (info == NULL) {
         Py_CLEAR(*(PyObject **)&event->object);
         return failed_in_python(core);

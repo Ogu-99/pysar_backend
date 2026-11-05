@@ -1,3 +1,9 @@
+"""Expose JAudio1 dialects and sound-effect playback.
+
+Jai1Player runs JAudio1 sequences through the shared JaiSeq interface. read_se_engine() discovers the port requests
+needed to play sound effects from an archive's sequence engine.
+"""
+
 from pysar_core.sequence.jaiseq.jaudio1.clock import Jai1Clock
 from pysar_core.sequence.jaiseq.jaudio1.dialect import JAUDIO1
 from pysar_core.sequence.jaiseq.jaudio1.opcodes import COMMANDS, Opcode1

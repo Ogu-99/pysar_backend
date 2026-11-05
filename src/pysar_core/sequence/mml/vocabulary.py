@@ -1,13 +1,13 @@
+"""Describe SEQ MML commands for editor completion.
+
+vocabulary() reports the words and argument shapes supported by a dialect. The same opcode names are used by parsing
+and writing. This metadata does not validate a complete source line.
+"""
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from pysar_core.sequence.commands import (
-    U8_OPCODES,
-    U16_EX_OPCODES,
-    VARIABLE_EX_OPCODES,
-    ExOpcode,
-    encoding_of,
-)
+from pysar_core.sequence.commands import U8_OPCODES, U16_EX_OPCODES, VARIABLE_EX_OPCODES, ExOpcode, encoding_of
 from pysar_core.sequence.dialect import Dialect
 from pysar_core.sequence.mml import names
 from pysar_core.sequence.mml.names import ALIASES, CONSTANTS, NAMES, SWITCH_NAMES
@@ -44,29 +44,17 @@ class Vocabulary:
 
 
 def vocabulary(dialect: Dialect) -> Vocabulary:
-    commands = [
-        *_switches(dialect),
-        *_controls(),
-        *_simple_commands(dialect),
-        *_ex_commands(dialect),
-    ]
+    commands = [*_switches(dialect), *_controls(), *_simple_commands(dialect), *_ex_commands(dialect)]
     note = Word("note", NOTE_ARGUMENTS, (CONDITIONAL, *VALUE_SUFFIXES))
     return Vocabulary(tuple(commands), note, dict(ALIASES), dict(CONSTANTS))
 
 
 def _switches(dialect: Dialect) -> list[Word]:
-    return [
-        Word(name, (), (CONDITIONAL,))
-        for name, (opcode, _) in SWITCH_NAMES.items()
-        if dialect.knows(opcode)
-    ]
+    return [Word(name, (), (CONDITIONAL,)) for name, (opcode, _) in SWITCH_NAMES.items() if dialect.knows(opcode)]
 
 
 def _controls() -> list[Word]:
-    return [
-        Word(name, arguments, (CONDITIONAL,))
-        for name, arguments in CONTROL_ARGUMENTS.items()
-    ]
+    return [Word(name, arguments, (CONDITIONAL,)) for name, arguments in CONTROL_ARGUMENTS.items()]
 
 
 def _simple_commands(dialect: Dialect) -> list[Word]:

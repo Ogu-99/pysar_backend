@@ -1,7 +1,7 @@
-"""Interpret IBNK instruments with JAudio2 playback rules.
+"""Resolve JAudio2 instruments and AW sample archives.
 
-bank_of() combines an IBNK with its WSYS sample data. JAudio1 supplies its own instrument reader in jaudio1_banks.
-Both readers use the wave containers and region-range functions defined here.
+bank_of() translates IBNK records into shared instruments. Wave readers also serve JAudio1. Its instrument
+interpretation lives separately in jaudio1_banks.
 """
 
 from collections.abc import Iterable, Sequence
@@ -43,11 +43,6 @@ class WaveSystemData:
     groups: GroupData
 
 
-#
-# Waves
-#
-
-
 class WaveSystemWaves:
     def __init__(self, system: wsys.Wsys, groups: GroupData) -> None:
         self.system = system
@@ -65,7 +60,7 @@ class WaveSystemWaves:
     def record(self, index: int) -> wsys.Wave:
         place = self._places.get(index)
         if place is None:
-            raise RenderError(f"The wave system has no wave {index}.")
+            raise RenderError(f"wave system has no wave at index {index!r}")
 
         group, wave = place
         return self.system.groups[group].waves[wave]
@@ -90,14 +85,14 @@ class WaveSystemWaves:
         data = self._groups[group] if group < len(self._groups) else None
         if data is None:
             name = self.system.groups[group].name
-            raise RenderError(f"Wave {index} is in missing archive {name!r}.")
+            raise RenderError(f"wave {index!r} refers to missing archive {name!r}")
 
         try:
             audio = afc.decode_wave(record, aw.wave_data(data, record))
             audio.check()
             return audio
         except (FormatError, ValueError) as error:
-            raise RenderError(f"Wave {index} can't be decoded: {error}") from None
+            raise RenderError(f"cannot decode wave {index!r}") from error
 
 
 def wave_summary(record: wsys.Wave) -> WaveSummary:
@@ -107,11 +102,6 @@ def wave_summary(record: wsys.Wave) -> WaveSummary:
 
 def played_samples(record: wsys.Wave) -> int:
     return record.loop_end if record.loops else record.sample_count
-
-
-#
-# Banks
-#
 
 
 def bank_of(bank: ibnk.Ibnk | ibnk0.Ibnk0, waves: WaveSystemWaves) -> Bank:
@@ -217,7 +207,7 @@ class _Reading:
 
             volume = sound.volume * region.volume
             shape = Oscillators((DRUM_OSCILLATOR,), volume, sound.pan, sound.release, effects)
-            # The wave plays at its own pitch, whatever the key
+            # Drum samples keep their pitch when the triggering MIDI key changes.
             made = _instrument(region, key, sound.pitch, shape, sound.stored_pan)
             played.append(VelocityRegion(velocities, made))
 
@@ -277,7 +267,7 @@ class _Reading:
             try:
                 points = bank.envelope(offset)
             except ValueError as error:
-                raise RenderError(f"Bank {self.bank.bank_id} has an invalid oscillator table: {error}") from None
+                raise RenderError(f"cannot read oscillator table in bank {self.bank.bank_id!r}") from error
 
             table = tuple((point.mode, point.time, point.value) for point in points)
             self._tables[offset] = table

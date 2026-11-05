@@ -1,16 +1,14 @@
+"""Read and write NintendoWare wave files.
+
+read() retains channel metadata and encoded samples. write() emits the supported wave layout.
+Loop state and DSP codec parameters remain encoded for the sound adapters.
+"""
+
 from dataclasses import dataclass, field, replace
 from typing import ClassVar
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer
-from pysar_core.binary.structs import (
-    Padding,
-    Placement,
-    Reserved,
-    Struct,
-    bool8,
-    u8,
-    u32,
-)
+from pysar_core.binary.structs import Padding, Placement, Reserved, Struct, bool8, u8, u32
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
 from pysar_core.formats.nw.common import (
     DspAdpcmInfo,
@@ -38,8 +36,7 @@ VERSIONS = by_family(
 )
 
 ORIGINAL_LOOP_START = Feature(
-    "the original loop start",
-    since={Family.CTR: Version(2, 1, 1), Family.CAFE: Version(0, 1, 2)},
+    "the original loop start", since={Family.CTR: Version(2, 1, 1), Family.CAFE: Version(0, 1, 2)}
 )
 
 BLOCK_TYPES = (ElementType.WAV_INFO_BLOCK, ElementType.WAV_DATA_BLOCK)
@@ -91,7 +88,7 @@ class Wave:
 
 def check_encoding(encoding: int) -> None:
     if encoding > ENCODING_IMA_ADPCM:
-        raise UnsupportedError(f"Unknown encoding {encoding}")
+        raise UnsupportedError(f"unknown encoding {encoding}")
 
 
 def stored_size(encoding: int, sample_count: int) -> int:
@@ -126,11 +123,6 @@ def stored_sample_count(info: WaveInfo, platform: Platform) -> int:
     return info.loop_end + tail
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Wave:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND)
@@ -143,14 +135,14 @@ def read(data: Buffer) -> Wave:
     check_encoding(info.encoding)
 
     if not info.channels:
-        raise FormatError("The wave has no channels", offset=info_block.offset)
+        raise FormatError("the wave has no channels", offset=info_block.offset)
 
     samples = block_body(reader, data_block, "DATA")
     starts = []
     for channel in info.channels:
         start = channel.samples.resolve(0)
         if start is None:
-            raise FormatError("A channel has no samples")
+            raise FormatError("a channel has no samples")
 
         starts.append(start)
 
@@ -170,11 +162,6 @@ def _stored_sizes(info: WaveInfo, platform: Platform, starts: list[int], data_en
     return [end - start for start, end in zip(starts, ends, strict=True)]
 
 
-#
-# Writing
-#
-
-
 def write(wave: Wave) -> bytes:
     writer = BinaryWriter(wave.platform.byte_order)
     block_count = len(BLOCK_TYPES)
@@ -182,7 +169,7 @@ def write(wave: Wave) -> bytes:
     slots = dict(zip(BLOCK_TYPES, header.blocks, strict=True))
 
     if len(wave.samples) != len(wave.info.channels):
-        raise WriteError("A wave needs the samples of each of its channels")
+        raise WriteError("a wave needs the samples of each of its channels")
 
     sizes = [len(samples) for samples in wave.samples]
     starts = aligned_starts(sizes, FIRST_CHANNEL, CHANNEL_ALIGNMENT)

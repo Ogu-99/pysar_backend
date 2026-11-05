@@ -19,17 +19,15 @@ typedef struct {
 size_t dsp_adpcm_encoded_size(size_t sample_count);
 size_t dsp_adpcm_needed_size(size_t start_sample, size_t sample_count);
 
-int dsp_adpcm_decode(const uint8_t *data, size_t data_size,
-                     const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT], size_t sample_count,
-                     size_t start_sample, DspAdpcmHistory *history, int16_t *out);
+int dsp_adpcm_decode(const uint8_t *data, size_t data_size, const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT],
+                     size_t sample_count, size_t start_sample, DspAdpcmHistory *history, int16_t *out);
 
 void dsp_adpcm_encode(const int16_t *samples, size_t sample_count,
-                      const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT], DspAdpcmHistory *history,
-                      uint8_t *out);
+                      const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT], DspAdpcmHistory *history, uint8_t *out);
 
 void dsp_adpcm_encode_closely(const int16_t *samples, size_t sample_count,
-                              const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT],
-                              DspAdpcmHistory *history, uint8_t *out);
+                              const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT], DspAdpcmHistory *history,
+                              uint8_t *out);
 
 int dsp_adpcm_calculate_coefficients(const int16_t *samples, size_t sample_count,
                                      int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT]);

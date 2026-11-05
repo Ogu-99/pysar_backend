@@ -44,9 +44,8 @@ size_t dsp_adpcm_needed_size(size_t start_sample, size_t sample_count)
 // Decoding
 //
 
-int dsp_adpcm_decode(const uint8_t *data, size_t data_size,
-                     const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT], size_t sample_count,
-                     size_t start_sample, DspAdpcmHistory *history, int16_t *out)
+int dsp_adpcm_decode(const uint8_t *data, size_t data_size, const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT],
+                     size_t sample_count, size_t start_sample, DspAdpcmHistory *history, int16_t *out)
 {
     if (sample_count > 0 && data_size < dsp_adpcm_needed_size(start_sample, sample_count)) {
         return -1;
@@ -72,8 +71,7 @@ int dsp_adpcm_decode(const uint8_t *data, size_t data_size,
                 residual += NIBBLE_WRAP;
             }
 
-            int64_t prediction =
-                shift_right(coef1 * hist1 + coef2 * hist2 + COEFFICIENT_HALF, COEFFICIENT_BITS);
+            int64_t prediction = shift_right(coef1 * hist1 + coef2 * hist2 + COEFFICIENT_HALF, COEFFICIENT_BITS);
             int64_t sample = clamp16(prediction + residual * ((int64_t)1 << scale));
 
             out[written++] = (int16_t)sample;
@@ -101,8 +99,7 @@ typedef struct {
     DspAdpcmHistory history;
 } FrameAttempt;
 
-static int first_scale(const int64_t *frame, size_t count, int64_t coef1, int64_t coef2,
-                       DspAdpcmHistory start)
+static int first_scale(const int64_t *frame, size_t count, int64_t coef1, int64_t coef2, DspAdpcmHistory start)
 {
     int64_t distance = 0;
     int64_t older = start.hist2;
@@ -158,8 +155,7 @@ static int64_t quantize(const int64_t *frame, size_t count, int64_t coef1, int64
 
         attempt->residuals[i] = residual;
         int64_t residual_value = residual * step * COEFFICIENT_ONE;
-        int64_t decoded =
-            clamp16(shift_right(prediction + residual_value + COEFFICIENT_HALF, COEFFICIENT_BITS));
+        int64_t decoded = clamp16(shift_right(prediction + residual_value + COEFFICIENT_HALF, COEFFICIENT_BITS));
         double deviation = (double)(frame[i] - decoded);
         attempt->error += deviation * deviation;
         older = newer;
@@ -231,8 +227,7 @@ static int keep_closest(ClosePath *grown, int count, ClosePath *kept)
     for (int i = 0; i < count && kept_count < CLOSE_PATHS; i++) {
         bool same = false;
         for (int k = 0; k < kept_count && !same; k++) {
-            same = kept[k].history.hist1 == grown[i].history.hist1 &&
-                   kept[k].history.hist2 == grown[i].history.hist2;
+            same = kept[k].history.hist1 == grown[i].history.hist1 && kept[k].history.hist2 == grown[i].history.hist2;
         }
 
         if (!same) {
@@ -243,8 +238,8 @@ static int keep_closest(ClosePath *grown, int count, ClosePath *kept)
     return kept_count;
 }
 
-static FrameAttempt search_closely(const int64_t *frame, size_t count, int64_t coef1, int64_t coef2,
-                                   int scale, DspAdpcmHistory start)
+static FrameAttempt search_closely(const int64_t *frame, size_t count, int64_t coef1, int64_t coef2, int scale,
+                                   DspAdpcmHistory start)
 {
     ClosePath ways[DSP_ADPCM_SAMPLES_PER_FRAME][CLOSE_PATHS];
     int way_counts[DSP_ADPCM_SAMPLES_PER_FRAME];
@@ -276,8 +271,7 @@ static FrameAttempt search_closely(const int64_t *frame, size_t count, int64_t c
         way_counts[i] = keep_closest(grown, grown_count, ways[i]);
     }
 
-    FrameAttempt attempt = {
-        .error = ways[count - 1][0].error, .scale = scale, .history = ways[count - 1][0].history};
+    FrameAttempt attempt = {.error = ways[count - 1][0].error, .scale = scale, .history = ways[count - 1][0].history};
     int at = 0;
     for (size_t i = count; i-- > 0;) {
         attempt.residuals[i] = ways[i][at].residual;
@@ -288,8 +282,8 @@ static FrameAttempt search_closely(const int64_t *frame, size_t count, int64_t c
 }
 
 static DspAdpcmHistory encode_frame(const int64_t *frame, size_t count,
-                                    const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT],
-                                    DspAdpcmHistory history, bool closely, uint8_t *out)
+                                    const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT], DspAdpcmHistory history,
+                                    bool closely, uint8_t *out)
 {
     FrameAttempt best = {0};
     int best_predictor = 0;
@@ -346,15 +340,14 @@ static void encode_frames(const int16_t *samples, size_t sample_count,
 }
 
 void dsp_adpcm_encode(const int16_t *samples, size_t sample_count,
-                      const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT], DspAdpcmHistory *history,
-                      uint8_t *out)
+                      const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT], DspAdpcmHistory *history, uint8_t *out)
 {
     encode_frames(samples, sample_count, coefficients, history, false, out);
 }
 
 void dsp_adpcm_encode_closely(const int16_t *samples, size_t sample_count,
-                              const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT],
-                              DspAdpcmHistory *history, uint8_t *out)
+                              const int64_t coefficients[DSP_ADPCM_COEFFICIENT_COUNT], DspAdpcmHistory *history,
+                              uint8_t *out)
 {
     encode_frames(samples, sample_count, coefficients, history, true, out);
 }

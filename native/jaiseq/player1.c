@@ -307,8 +307,7 @@ static int send_request(JaiCore *core)
     }
 
     for (int64_t index = 0; index < core->request_port_count; index++) {
-        jai1_write_port(track_of(core, slot), core->request_port_numbers[index],
-                        core->request_port_values[index]);
+        jai1_write_port(track_of(core, slot), core->request_port_numbers[index], core->request_port_values[index]);
     }
 
     core->requested = slot;
@@ -318,8 +317,7 @@ static int send_request(JaiCore *core)
         return JAI_FAILED;
     }
 
-    for (int32_t above = track_of(core, slot)->parent; above != JAI_NONE;
-         above = track_of(core, above)->parent) {
+    for (int32_t above = track_of(core, slot)->parent; above != JAI_NONE; above = track_of(core, above)->parent) {
         if (track_of(core, above)->parent != JAI_NONE && track_of(core, above)->tempo_set) {
             core->direct = 0;
         }
@@ -428,8 +426,7 @@ static int tick(JaiCore *core, int32_t slot, int *finished)
         }
 
         if (core->ran) {
-            int quiet =
-                core->events.count == events && core->random_flow == random_flow && core->reached == reached;
+            int quiet = core->events.count == events && core->random_flow == random_flow && core->reached == reached;
             if (mark_dirty(core, path) < 0 || jai1_note_round(core, slot, quiet) < 0) {
                 return JAI_FAILED;
             }
@@ -478,8 +475,7 @@ static int follow(JaiCore *core)
         if (requested != JAI_NONE) {
             JaiTrack *wanted = track_of(core, requested);
             JaiPath *entry = JAI_PATH(core, wanted->path);
-            if (!path_starts(core, track_of(core, slot)->path, jai_path_of(core, wanted->path),
-                             (size_t)entry->depth)) {
+            if (!path_starts(core, track_of(core, slot)->path, jai_path_of(core, wanted->path), (size_t)entry->depth)) {
                 continue;
             }
         }
@@ -562,8 +558,8 @@ int jai1_polling(JaiCore *core, int64_t tick, JaiArray *polling)
     for (size_t index = 0; index < from->count; index++) {
         int32_t path = JAI_AT(*from, int32_t, index);
         JaiPath *entry = JAI_PATH(core, path);
-        int polls = core->skipping ? entry->spinning
-                                   : (entry->has_round && entry->round_spins && entry->round_tick == tick);
+        int polls =
+            core->skipping ? entry->spinning : (entry->has_round && entry->round_spins && entry->round_tick == tick);
         if (polls) {
             int32_t *item = jai_array_push(polling);
             if (item == NULL) {
@@ -612,8 +608,8 @@ int jai1_stall(JaiCore *core, int *reason)
 
         int waits = 1;
         for (size_t index = 0; index < count && waits; index++) {
-            waits = jai1_stuck(core, tracks[index]) ||
-                    JAI_PATH(core, track_of(core, tracks[index])->path)->polled == epoch;
+            waits =
+                jai1_stuck(core, tracks[index]) || JAI_PATH(core, track_of(core, tracks[index])->path)->polled == epoch;
         }
 
         if (ends || !waits || !any_stuck) {

@@ -1,3 +1,9 @@
+"""Read file sources and save binary output while preserving filesystem links.
+
+read_file() accepts a path or an in-memory buffer. save_file() normally replaces the destination through a temporary
+file in the same directory. Symlinks resolve to their targets. Hard-linked files are overwritten in place.
+"""
+
 import contextlib
 import errno
 import os
@@ -28,10 +34,14 @@ def read_file(source: FileSource) -> tuple[bytes, Path | None]:
 
 
 def save_file(path: StrPath, *parts: Buffer) -> None:
+    """Write and sync binary segments. Replacement preserves existing permissions.
+
+    Hard-linked destinations retain their inode. Their overwrite is not atomic.
+    """
     target = Path(os.path.realpath(path))
     if target.exists():
         if not os.access(target, os.W_OK):
-            raise PermissionError(errno.EACCES, "The file is read-only", str(target))
+            raise PermissionError(errno.EACCES, "file is read-only", str(target))
 
         if target.stat().st_nlink > 1:
             _overwrite(target, parts)
@@ -62,7 +72,8 @@ def _replace(target: Path, parts: tuple[Buffer, ...]) -> None:
         os.replace(temporary, target)
     except BaseException:
         with contextlib.suppress(OSError):
-            os.chmod(temporary, stat.S_IWRITE)  # Windows can't delete read-only files
+            # Windows requires write permission before removing the temporary file.
+            os.chmod(temporary, stat.S_IWRITE)
             os.unlink(temporary)
 
         raise

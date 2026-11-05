@@ -1,3 +1,10 @@
+"""Build bitwise name-search trees for Nintendo sound archives.
+
+StringTrie.build() constructs lookup nodes from names and their item values.
+Format-specific writers encode the nodes using their own record layouts.
+Branches test the first bit where candidate names differ.
+"""
+
 from dataclasses import dataclass
 from typing import Self
 
@@ -46,20 +53,17 @@ class StringTrie:
             self.root = leaf
             return
 
-        # The new branch tests the first bit in which the name differs from the
-        # closest name already in the trie.
+        # Branch at the first differing bit from the closest existing name.
         bit = _first_different_bit(name, names[self._find_leaf(name)])
 
-        # It goes above the first node on the way down that tests a later bit.
+        # Insert before the first existing branch that tests a later bit.
         parent = NONE
         went_right = False
         current = self.root
         while not self.nodes[current].is_leaf and self.nodes[current].bit < bit:
             parent = current
             went_right = _test_bit(name, self.nodes[current].bit)
-            current = (
-                self.nodes[current].right if went_right else self.nodes[current].left
-            )
+            current = self.nodes[current].right if went_right else self.nodes[current].left
 
         branch = len(self.nodes)
         if _test_bit(name, bit):
@@ -101,4 +105,4 @@ def _first_different_bit(a: bytes, b: bytes) -> int:
         if difference:
             return i * 8 + 8 - difference.bit_length()
 
-    raise WriteError(f"The name {a!r} appears twice")
+    raise WriteError(f"the name {a!r} appears twice")

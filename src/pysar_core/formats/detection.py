@@ -1,3 +1,9 @@
+"""Identify sound resources from their headers.
+
+detect() returns file kind and format metadata without constructing editable models. Signed NintendoWare formats use
+their header readers. JAudio formats also require format-specific recognition for unsigned files.
+"""
+
 import struct
 
 from pysar_core.binary import Buffer
@@ -24,16 +30,11 @@ _JAUDIO_SIZE_OFFSET = 4
 
 def detect(data: Buffer) -> Detected:
     if len(data) < MIN_HEADER_SIZE:
-        raise FormatError("The data is too short to be a sound file")
+        raise FormatError("the data is too short to be a sound file")
 
     if bytes(data[:4]) == b"BWAV":
         return Detected(
-            "BWAV",
-            FileKind.STREAM,
-            Family.ALTO,
-            Platform.SWITCH,
-            Version(1, 0).of(Family.ALTO),
-            bwav.byte_size(data),
+            "BWAV", FileKind.STREAM, Family.ALTO, Platform.SWITCH, Version(1, 0).of(Family.ALTO), bwav.byte_size(data)
         )
 
     jaudio = _jaudio_detected(data)
@@ -43,17 +44,15 @@ def detect(data: Buffer) -> Detected:
     magic = bytes(data[:4]).decode("ascii", "replace")
     try:
         family = Family.from_letter(magic[0])
-        kind = (
-            _NITRO_KINDS[magic[1:]] if family is Family.NITRO else FileKind(magic[1:])
-        )
+        kind = _NITRO_KINDS[magic[1:]] if family is Family.NITRO else FileKind(magic[1:])
         byte_order = ByteOrder.from_bom(bytes(data[4:6]))
-    except (KeyError, ValueError):
-        raise FormatError(f"Not a sound file, it starts with {bytes(data[:6])!r}", offset=0) from None
+    except (KeyError, ValueError) as error:
+        raise FormatError(f"not a sound file, it starts with {bytes(data[:6])!r}", offset=0) from error
 
     try:
         platform = Platform.from_family(family, byte_order)
     except ValueError as error:
-        raise FormatError(f"Invalid {magic} file: {error}", offset=4) from None
+        raise FormatError(f"cannot read byte order or version for {magic!r}", offset=4) from error
 
     if family in (Family.NITRO, Family.NW4R):
         raw_version, file_size = struct.unpack_from(byte_order.value + "HI", data, 6)

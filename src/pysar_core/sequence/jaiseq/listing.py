@@ -1,13 +1,13 @@
+"""Build diagnostic listings of JaiSeq bytecode.
+
+listing() shows commands with their stored offsets and generated names. reached_listing() limits the display to code
+reachable from one entry point. Editable round-trip text belongs to jaiseq.mml instead.
+"""
+
 from collections.abc import Mapping
 
 from pysar_core.sequence.commands import Command, Data
-from pysar_core.sequence.jaiseq.bytecode import (
-    Sequence,
-    command_offsets,
-    ends_flow,
-    layout,
-    references_of,
-)
+from pysar_core.sequence.jaiseq.bytecode import Sequence, command_offsets, ends_flow, layout, references_of
 from pysar_core.sequence.jaiseq.commands import (
     GATE_VOICE,
     VOICE_MASK,
@@ -25,8 +25,7 @@ from pysar_core.sequence.jaiseq.commands import (
 from pysar_core.sequence.jaiseq.dialect import JaiDialect, Layout, OperandType
 from pysar_core.sequence.jaiseq.jaudio1.listing import describe1
 
-# How many bytes of Data go on a line and how wide the column of bytes is
-# when the listing shows them.
+# Raw data uses fixed-width rows to align byte offsets across the listing.
 DATA_PER_LINE = 16
 BYTES_COLUMN = 30
 
@@ -115,11 +114,7 @@ class Listing:
         return "\n".join(lines) + "\n", numbers
 
 
-def reached(
-    sequence: Sequence,
-    start: str | Command,
-    positions: Mapping[Item, int] | None = None,
-) -> set[Item]:
+def reached(sequence: Sequence, start: str | Command, positions: Mapping[Item, int] | None = None) -> set[Item]:
     first = sequence.labels[start] if isinstance(start, str) else start
     commands = sequence.commands
     if positions is None:
@@ -224,10 +219,7 @@ def _describe_note(note: Note) -> str:
 def _describe_instruction(command: Instruction, names: dict[Item, list[str]], dialect: JaiDialect) -> str:
     info = dialect.info(command.opcode)
     kinds = list(info.operands) + [OperandType.U8] * len(command.operands)
-    texts = [
-        _operand(operand, kind, names)
-        for operand, kind in zip(command.operands, kinds, strict=False)
-    ]
+    texts = [_operand(operand, kind, names) for operand, kind in zip(command.operands, kinds, strict=False)]
 
     first = command.operands[0] if command.operands else None
     if info.layout is Layout.CUSTOM and isinstance(first, int):

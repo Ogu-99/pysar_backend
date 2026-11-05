@@ -8,34 +8,37 @@
 
 #include "compression/yaz0.h"
 
-static void raise_status(int status)
+static void raise_status(int status, Py_ssize_t input_size)
 {
     switch (status) {
         case YAZ0_NO_MEMORY:
             PyErr_NoMemory();
             break;
         case YAZ0_NOT_YAZ0:
-            PyErr_SetString(PyExc_ValueError, "The data isn't compressed with Yaz0");
+            PyErr_Format(PyExc_ValueError, "input of %zd bytes has no Yaz0 header", input_size);
             break;
         case YAZ0_BAD_DISTANCE:
-            PyErr_SetString(PyExc_ValueError, "The compressed data repeats bytes from before its start");
+            PyErr_Format(PyExc_ValueError, "back-reference precedes the start of the Yaz0 output (%zd input bytes)",
+                         input_size);
             break;
         case YAZ0_TOO_LARGE:
             PyErr_SetString(PyExc_OverflowError,
-                            "The data exceeds Yaz0's 4 GiB limit or the addressable buffer size");
+                            "output size for Yaz0 exceeds the 4 GiB format limit or addressable memory");
             break;
         case YAZ0_BAD_LEVEL:
-            PyErr_Format(PyExc_ValueError, "Yaz0 compresses at levels %d to %d", YAZ0_MIN_LEVEL,
+            PyErr_Format(PyExc_ValueError, "compression level must be between %d and %d", YAZ0_MIN_LEVEL,
                          YAZ0_MAX_LEVEL);
             break;
         case YAZ0_OUTPUT_TOO_SMALL:
-            PyErr_SetString(PyExc_ValueError, "The output buffer is smaller than the decompressed data");
+            PyErr_Format(PyExc_ValueError, "output buffer is shorter than the declared Yaz0 output (%zd input bytes)",
+                         input_size);
             break;
         case YAZ0_TRUNCATED:
-            PyErr_SetString(PyExc_ValueError, "The compressed data ends too early");
+            PyErr_Format(PyExc_ValueError, "compressed Yaz0 input ends before the stream is complete (%zd bytes)",
+                         input_size);
             break;
         default:
-            PyErr_Format(PyExc_RuntimeError, "Unknown Yaz0 status: %d", status);
+            PyErr_Format(PyExc_RuntimeError, "unexpected Yaz0 codec status %d", status);
             break;
     }
 }
@@ -61,12 +64,12 @@ static PyObject *decompress(PyObject *module, PyObject *args)
     size_t length;
     int status = yaz0_header(bytes, (size_t)data.len, &length);
     if (status != YAZ0_OK) {
-        raise_status(status);
+        raise_status(status, data.len);
         goto done;
     }
 
     if (length > (size_t)PY_SSIZE_T_MAX) {
-        PyErr_SetString(PyExc_OverflowError, "The decompressed data wouldn't fit into a Python bytes object");
+        PyErr_Format(PyExc_OverflowError, "decompressed size %zu exceeds Python\'s bytes limit", length);
         goto done;
     }
 
@@ -81,7 +84,7 @@ static PyObject *decompress(PyObject *module, PyObject *args)
     Py_END_ALLOW_THREADS
 
     if (status != YAZ0_OK) {
-        raise_status(status);
+        raise_status(status, data.len);
         goto done;
     }
 
@@ -101,11 +104,18 @@ static PyObject *compress(PyObject *module, PyObject *args)
     Py_buffer data;
     int level;
     if (!PyArg_ParseTuple(args, "y*i:compress", &data, &level)) {
-        // A level too large for a C int is still an invalid option, not an
-        // oversized input buffer. Keep those errors distinguishable in Python.
+        // Out-of-range levels remain ValueError even when they exceed a C int.
         if (PyErr_ExceptionMatches(PyExc_OverflowError)) {
-            raise_status(YAZ0_BAD_LEVEL);
+            PyErr_Format(PyExc_ValueError, "compression level must be %d-%d, got %R", YAZ0_MIN_LEVEL, YAZ0_MAX_LEVEL,
+                         PyTuple_GetItem(args, 1));
         }
+        return NULL;
+    }
+
+    if (level < YAZ0_MIN_LEVEL || level > YAZ0_MAX_LEVEL) {
+        PyErr_Format(PyExc_ValueError, "compression level must be %d-%d, got %d", YAZ0_MIN_LEVEL, YAZ0_MAX_LEVEL,
+                     level);
+        PyBuffer_Release(&data);
         return NULL;
     }
 
@@ -125,9 +135,9 @@ static PyObject *compress(PyObject *module, PyObject *args)
     Py_END_ALLOW_THREADS
 
     if (status != YAZ0_OK) {
-        raise_status(status);
+        raise_status(status, data.len);
     } else if (out_size > (size_t)PY_SSIZE_T_MAX) {
-        PyErr_SetString(PyExc_OverflowError, "The compressed data wouldn't fit into a Python bytes object");
+        PyErr_Format(PyExc_OverflowError, "compressed size %zu exceeds Python\'s bytes limit", out_size);
     } else {
         result = PyBytes_FromStringAndSize((const char *)out, (Py_ssize_t)out_size);
     }
@@ -138,10 +148,6 @@ static PyObject *compress(PyObject *module, PyObject *args)
     return result;
 }
 
-//
-// Module
-//
-
 static PyMethodDef methods[] = {
     {"decompress", decompress, METH_VARARGS, NULL},
     {"compress", compress, METH_VARARGS, NULL},
@@ -151,6 +157,8 @@ static PyMethodDef methods[] = {
 static struct PyModuleDef module_definition = {
     .m_base = PyModuleDef_HEAD_INIT,
     .m_name = "pysar_core.formats._yaz0",
+    .m_doc = "Compress and decompress Yaz0 data in native code.\n\n"
+             "Public callers use formats.yaz0. Input is snapshotted before the codec releases the GIL.",
     .m_size = 0,
     .m_methods = methods,
 };

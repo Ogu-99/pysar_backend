@@ -1,3 +1,9 @@
+"""Define DSP-ADPCM state records for Wii sound files.
+
+Wave and stream headers embed these coefficient and history records. Codec implementations consume the same values
+when decoding samples or resuming playback at a loop.
+"""
+
 from dataclasses import field
 from typing import Annotated
 

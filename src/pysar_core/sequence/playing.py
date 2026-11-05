@@ -1,3 +1,9 @@
+"""Coordinate sequence clocks and collect playback events.
+
+SequencePlayer is the interface shared by SEQ and JaiSeq engines. PlayerCore supplies common scheduling and voice
+tracking for Python players. perform() collects events until an ending or the requested loop and tick limits.
+"""
+
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
@@ -5,29 +11,9 @@ from itertools import islice
 from typing import NamedTuple, Protocol
 
 from pysar_core.sequence.clocks import Clock
-from pysar_core.sequence.events import (
-    End,
-    EndReason,
-    Event,
-    NoteOff,
-    NoteOn,
-    PlayerChange,
-    PlayerParameter,
-)
-from pysar_core.sequence.loops import (
-    RESTRIKE_SECONDS,
-    Loop,
-    LoopFinder,
-    LoopTrack,
-    Snapshot,
-)
-from pysar_core.sequence.voices import (
-    MAX_VOICES,
-    NoInstruments,
-    Voice,
-    VoiceModel,
-    Voices,
-)
+from pysar_core.sequence.events import End, EndReason, Event, NoteOff, NoteOn, PlayerChange, PlayerParameter
+from pysar_core.sequence.loops import RESTRIKE_SECONDS, Loop, LoopFinder, LoopTrack, Snapshot
+from pysar_core.sequence.voices import MAX_VOICES, NoInstruments, Voice, VoiceModel, Voices
 
 DEFAULT_TEMPO = 120
 DEFAULT_TIMEBASE = 48
@@ -44,7 +30,7 @@ class PlayerWarning:
 
 
 class Hang(Exception):
-    """Raised when a track runs commands forever without waiting"""
+    """Stop interpretation when a track repeats commands without yielding a tick."""
 
 
 class NumberedTrack(Protocol):
@@ -57,12 +43,10 @@ class SequencePlayer(Protocol):
     silences: list[tuple[float, float]]
 
     @property
-    def tick(self) -> int:
-        ...
+    def tick(self) -> int: ...
 
     @property
-    def time(self) -> float:
-        ...
+    def time(self) -> float: ...
 
     @property
     def ended(self) -> bool: ...
@@ -71,41 +55,30 @@ class SequencePlayer(Protocol):
     def loops(self) -> LoopFinder: ...
 
     @property
-    def loop(self) -> Loop | None:
-        ...
+    def loop(self) -> Loop | None: ...
 
-    def state(self) -> object:
-        ...
+    def state(self) -> object: ...
 
     @property
-    def sounding_until(self) -> float | None:
-        ...
+    def sounding_until(self) -> float | None: ...
 
     @property
-    def held_voices(self) -> list[int]:
-        ...
+    def held_voices(self) -> list[int]: ...
 
     @property
-    def unheld_until(self) -> float:
-        ...
+    def unheld_until(self) -> float: ...
 
-    def events(self) -> Iterator[Event]:
-        ...
+    def events(self) -> Iterator[Event]: ...
 
-    def step(self) -> list[Event]:
-        ...
+    def step(self) -> list[Event]: ...
 
-    def end_voice(self, number: int, at: float | None = None) -> None:
-        ...
+    def end_voice(self, number: int, at: float | None = None) -> None: ...
 
-    def idle_ticks(self, most: int | None = None) -> int:
-        ...
+    def idle_ticks(self, most: int | None = None) -> int: ...
 
-    def skip(self, ticks: int) -> None:
-        ...
+    def skip(self, ticks: int) -> None: ...
 
-    def next_tick_times(self) -> Iterator[float]:
-        ...
+    def next_tick_times(self) -> Iterator[float]: ...
 
 
 class LoopState(NamedTuple):
@@ -129,7 +102,7 @@ class PlayerCore(ABC):
         ends_reported: bool = False,
     ) -> None:
         if voice_limit <= 0:
-            raise ValueError("The voice limit must be positive.")
+            raise ValueError(f"voice_limit must be positive, got {voice_limit!r}")
 
         self.voice_model = voices if voices is not None else NoInstruments()
         self.ends_reported = ends_reported
@@ -142,9 +115,7 @@ class PlayerCore(ABC):
         self.ended = False
         self._events: list[Event] = []
         self._voice_count = 0
-        self._voices = Voices(
-            voice_limit, release_priority_fix, scheduled=not ends_reported
-        )
+        self._voices = Voices(voice_limit, release_priority_fix, scheduled=not ends_reported)
         self.loops = LoopFinder()
         self.silences: list[tuple[float, float]] = []
         self._started = False
@@ -156,11 +127,7 @@ class PlayerCore(ABC):
 
     @property
     def held_voices(self) -> list[int]:
-        return [
-            number
-            for number, voice in self._voices.sounding.items()
-            if voice.ends_at is None
-        ]
+        return [number for number, voice in self._voices.sounding.items() if voice.ends_at is None]
 
     @property
     def unheld_until(self) -> float:
@@ -180,7 +147,7 @@ class PlayerCore(ABC):
 
     def step(self) -> list[Event]:
         if self.ended:
-            raise RuntimeError("The sequence has ended")
+            raise RuntimeError("cannot advance a sequence after it has ended")
 
         if not self._started:
             self._started = True
@@ -188,10 +155,6 @@ class PlayerCore(ABC):
 
         self.ended = self._play_tick()
         return self._take_events()
-
-    #
-    # Ticks
-    #
 
     def _play_tick(self) -> bool:
         try:
@@ -297,30 +260,21 @@ class PlayerCore(ABC):
         number = track.number if track is not None else None
         self.warnings.append(PlayerWarning(self.tick, number, message))
 
-    #
-    # Values
-    #
-
     def change(self, parameter: PlayerParameter, value: int) -> None:
         current = self._set(parameter, value)
         if value != current:
             self._events.append(PlayerChange(self.tick, self.time, parameter, value))
 
     def _set(self, parameter: PlayerParameter, value: int) -> int:
-        # Languages keep player parameters beyond tempo and timebase
-        # themselves.
+        # Each language owns player controls other than tempo and timebase.
         if parameter is PlayerParameter.TEMPO:
             current, self.tempo = self.tempo, value
         elif parameter is PlayerParameter.TIMEBASE:
             current, self.timebase = self.timebase, value
         else:
-            raise ValueError(f"The player has no {parameter.name.lower()}")
+            raise ValueError(f"player parameter {parameter.name.lower()!r} is unsupported")
 
         return current
-
-    #
-    # Voices
-    #
 
     def _new_voice_number(self) -> int:
         self._voice_count += 1
@@ -371,17 +325,11 @@ class PlayerCore(ABC):
         self._voices.remove(voice, now)
         self._forget(voice)
 
-    #
-    # The hooks of a language
-    #
-
     @abstractmethod
     def _begin(self) -> None: ...
 
     @abstractmethod
-    def _run_tracks(self) -> None:
-        # Raise Hang when a track runs commands forever without waiting.
-        ...
+    def _run_tracks(self) -> None: ...
 
     @abstractmethod
     def _finished(self) -> bool: ...
@@ -391,7 +339,7 @@ class PlayerCore(ABC):
 
     @abstractmethod
     def _jumped(self) -> Set[int]:
-        # Only a jump can bring a sequence back to an earlier state.
+        # A previous execution state is reachable again only after a jump.
         ...
 
     @abstractmethod
@@ -399,8 +347,7 @@ class PlayerCore(ABC):
 
     @abstractmethod
     def _idle_ticks(self, most: int | None) -> int | None:
-        # None means every future tick is idle while most=None imposes no limit.
-        # A moving value or a command on the next tick makes the count zero.
+        # None denotes an indefinitely idle player. A pending command or control ramp returns zero.
         ...
 
     @abstractmethod
@@ -452,9 +399,5 @@ def perform(player: SequencePlayer, *, loops: int = 0, max_ticks: int = DEFAULT_
         player.warnings,
         player.time,
         player.sounding_until,
-        [
-            event
-            for event in events
-            if isinstance(event, NoteOn) and not event.continues and event.voice in held
-        ],
+        [event for event in events if isinstance(event, NoteOn) and not event.continues and event.voice in held],
     )

@@ -1,10 +1,10 @@
-"""Read and write SoundFont 2 instrument banks.
+"""Decode and encode SoundFont 2 banks.
 
-read_sf2() returns the preset tables and sample data. write_sf2() adds the required terminal records.
-The convert.soundfont package adapts these records to game instruments.
+read_sf2() loads preset records and sample data. write_sf2() appends the format's terminal records.
+The convert.soundfont package maps these file records to game instruments.
 
-Generator amounts retain their unsigned 16-bit representation. Use signed() for signed amounts.
-A first zone without an instrument or sample ID supplies defaults for the remaining zones.
+Stored generator amounts are unsigned 16-bit values. signed() interprets signed amounts.
+A leading zone without an instrument or sample reference provides defaults for the remaining zones.
 """
 
 from array import array
@@ -76,7 +76,7 @@ BYTE_MASK = 0xFF
 
 
 class _Name(Kind):
-    """Encode a name in a fixed 20-byte field."""
+    """Store a 20-byte ASCII name. Truncate longer names and replace non-ASCII characters."""
 
     @property
     def format(self) -> str:
@@ -86,7 +86,6 @@ class _Name(Kind):
         return riff.text(values[0])
 
     def encode(self, context: WriteContext, value: Any, offset: int) -> tuple[Any, ...]:
-
         name = value.encode("ascii", "replace")[:NAME_SIZE]
         return (name.ljust(NAME_SIZE, b"\0"),)
 
@@ -127,7 +126,7 @@ class _Generator(Struct, packed=True, size=4):
 
 
 class Modulator(Struct, packed=True, size=10):
-    """Connect a MIDI source to a generator using a signed amount."""
+    """Apply a signed modulation amount to a generator destination."""
 
     mod_src_oper: u16 = 0
     mod_dest_oper: u16 = 0
@@ -137,10 +136,10 @@ class Modulator(Struct, packed=True, size=10):
 
 
 class Sample(Struct, packed=True, size=46):
-    """Locate a sample and its loop in the shared PCM array.
+    """Describe a sample range within the shared PCM array.
 
-    All offsets count samples. End offsets are exclusive. pitch_correction uses cents.
-    sample_link identifies the other channel of a stereo pair.
+    Offsets count samples and end positions are exclusive. pitch_correction uses cents.
+    sample_link selects the matching channel of a stereo sample.
     """
 
     sample_name: Name = ""
@@ -160,13 +159,11 @@ class Sample(Struct, packed=True, size=46):
 
 @dataclass(slots=True)
 class Zone:
-    """Store generator amounts and modulators in file order."""
-
     generators: list[tuple[int, int]] = field(default_factory=list)
     modulators: list[Modulator] = field(default_factory=list)
 
     def get(self, generator: int) -> int | None:
-        """Return the first matching generator amount or None."""
+        """Find the first generator with this kind. Return None when absent."""
         for number, amount in self.generators:
             if number == generator:
                 return amount
@@ -176,8 +173,6 @@ class Zone:
 
 @dataclass(slots=True)
 class Preset:
-    """Assign instrument zones to a MIDI bank and preset."""
-
     name: str
     preset: int
     bank: int
@@ -186,16 +181,12 @@ class Preset:
 
 @dataclass(slots=True)
 class Instrument:
-    """Group sample zones under an instrument name."""
-
     name: str
     zones: list[Zone] = field(default_factory=list)
 
 
 @dataclass(slots=True)
 class SoundFont:
-    """Store preset tables and the signed 16-bit PCM array they reference."""
-
     name: str = DEFAULT_NAME
     presets: list[Preset] = field(default_factory=list)
     instruments: list[Instrument] = field(default_factory=list)
@@ -208,7 +199,7 @@ class SoundFont:
 
 
 def amount(number: int) -> int:
-    """Encode a signed 16-bit integer as a generator amount."""
+    """Store a signed 16-bit value in the unsigned generator representation."""
     if not -SIGN_BIT <= number < SIGN_BIT:
         raise ValueError(f"generator amount must be -32768..32767, got {number!r}")
 
@@ -216,17 +207,17 @@ def amount(number: int) -> int:
 
 
 def signed(amount: int) -> int:
-    """Decode a generator amount as a signed 16-bit integer."""
+    """Interpret an unsigned generator amount as signed 16-bit data."""
     return amount - (AMOUNT_MASK + 1) if amount & SIGN_BIT else amount
 
 
 def value_range(amount: int) -> range:
-    """Decode an inclusive key or velocity range."""
+    """Expand the stored inclusive key or velocity bounds."""
     return range(amount & BYTE_MASK, (amount >> BYTE_BITS) + 1)
 
 
 def range_amount(values: range) -> int:
-    """Encode a contiguous key or velocity range."""
+    """Pack a contiguous key or velocity interval into a generator amount."""
     return values.start | (values.stop - 1) << BYTE_BITS
 
 
@@ -235,7 +226,7 @@ Record = TypeVar("Record", bound=Struct)
 
 
 def read_sf2(data: Buffer) -> SoundFont:
-    """Read uncompressed SoundFont 2 tables and samples."""
+    """Parse uncompressed SoundFont 2 sample data and preset tables."""
     if riff.form_type(data) != b"sfbk":
         raise FormatError(f"expected RIFF form b'sfbk', got {riff.form_type(data)!r}", offset=0)
 
@@ -281,7 +272,7 @@ def read_sf2(data: Buffer) -> SoundFont:
 
 
 def _records(tables: Tables, chunk_id: bytes, record: type[Record]) -> list[Record]:
-    """Read a table including its terminal record."""
+    """Read fixed-size table entries together with the required terminal record."""
     table = tables.get(chunk_id)
     size = size_of(record)
     if table is None:
@@ -326,7 +317,7 @@ def _zones(tables: Tables, prefix: bytes, first_bags: list[int]) -> list[list[Zo
 
 
 def write_sf2(soundfont: SoundFont) -> bytes:
-    """Write a SoundFont 2 file with terminal records appended."""
+    """Serialize SoundFont 2 tables and append their required terminal entries."""
     writer = BinaryWriter(ByteOrder.LITTLE)
     with riff.write_list(writer, b"RIFF", b"sfbk"):
         with riff.write_list(writer, b"LIST", b"INFO"):

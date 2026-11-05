@@ -1,3 +1,9 @@
+"""Expose NintendoWare sound-archive records and I/O.
+
+read() and write() handle the 3DS and later archive layouts. INFO supplies item settings and STRG supplies names.
+The model adapters build editable archives from these stored records.
+"""
+
 from pysar_core.formats.nw.sar.archive import (
     ANY_CUT,
     BLOCK_TYPES,
@@ -9,7 +15,6 @@ from pysar_core.formats.nw.sar.archive import (
     write,
     write_parts,
 )
-
 from pysar_core.formats.nw.sar.info import (
     CTR_FRONT_BYPASS,
     OPTION_STRING_ID,
@@ -60,9 +65,7 @@ from pysar_core.formats.nw.sar.info import (
     WaveSoundGroupInfo,
     WaveSoundInfo,
 )
-
 from pysar_core.formats.nw.sar.strg import build_trie
-
 from pysar_core.formats.nw.sar.versions import (
     EMBEDDED_FILE_LOCATIONS,
     FILE_GROUPS,

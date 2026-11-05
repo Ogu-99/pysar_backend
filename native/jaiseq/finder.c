@@ -50,15 +50,13 @@ int jai_finder_copy(JaiFinder *to, const JaiFinder *from)
     to->has_last_tick = from->has_last_tick;
     to->last_tick = from->last_tick;
     to->last_time = from->last_time;
-    int failed =
-        jai_key_map_copy(&to->seen_map, &from->seen_map) < 0 || jai_array_copy(&to->seen, &from->seen) < 0 ||
-        jai_bytes_copy(&to->contents, &from->contents) < 0 ||
-        jai_key_map_copy(&to->places, &from->places) < 0 ||
-        jai_key_map_copy(&to->states, &from->states) < 0 || jai_array_copy(&to->firsts, &from->firsts) < 0 ||
-        jai_array_copy(&to->marked, &from->marked) < 0 ||
-        jai_int_map_copy(&to->notes_map, &from->notes_map) < 0 ||
-        jai_array_copy(&to->notes, &from->notes) < 0 || jai_int_map_copy(&to->starts, &from->starts) < 0 ||
-        jai_array_copy(&to->heard_paths, &from->heard_paths) < 0;
+    int failed = jai_key_map_copy(&to->seen_map, &from->seen_map) < 0 || jai_array_copy(&to->seen, &from->seen) < 0 ||
+                 jai_bytes_copy(&to->contents, &from->contents) < 0 ||
+                 jai_key_map_copy(&to->places, &from->places) < 0 || jai_key_map_copy(&to->states, &from->states) < 0 ||
+                 jai_array_copy(&to->firsts, &from->firsts) < 0 || jai_array_copy(&to->marked, &from->marked) < 0 ||
+                 jai_int_map_copy(&to->notes_map, &from->notes_map) < 0 ||
+                 jai_array_copy(&to->notes, &from->notes) < 0 || jai_int_map_copy(&to->starts, &from->starts) < 0 ||
+                 jai_array_copy(&to->heard_paths, &from->heard_paths) < 0;
     return failed ? -1 : 0;
 }
 
@@ -106,8 +104,7 @@ static int mark(JaiCore *core, int32_t path)
 static int same_sound(const JaiNote *one, const JaiNote *other)
 {
     uint8_t parts = JAI_HAS_ATTACK | JAI_HAS_HOLD | JAI_HAS_DECAY | JAI_HAS_SUSTAIN | JAI_HAS_RELEASE;
-    if (one->key != other->key || one->velocity != other->velocity ||
-        (one->has & parts) != (other->has & parts)) {
+    if (one->key != other->key || one->velocity != other->velocity || (one->has & parts) != (other->has & parts)) {
         return 0;
     }
 
@@ -446,9 +443,9 @@ static int count_rounds(JaiCore *core, const int32_t *going, size_t count)
     return rounds;
 }
 
-static int check_rounds(JaiCore *core, int64_t tick, double time, int64_t tempo, int64_t timebase,
-                        const int32_t *going, const int64_t *parts, size_t count, int64_t random_flow,
-                        int has_whole, int64_t whole, int *found)
+static int check_rounds(JaiCore *core, int64_t tick, double time, int64_t tempo, int64_t timebase, const int32_t *going,
+                        const int64_t *parts, size_t count, int64_t random_flow, int has_whole, int64_t whole,
+                        int *found)
 {
     JaiFinder *finder = &core->finder;
     *found = 0;
@@ -472,8 +469,7 @@ static int check_rounds(JaiCore *core, int64_t tick, double time, int64_t tempo,
             continue;
         }
 
-        if (!path->has_last_state && !path->has_pass && !path->has_round_repeat &&
-            mark(core, going[index]) < 0) {
+        if (!path->has_last_state && !path->has_pass && !path->has_round_repeat && mark(core, going[index]) < 0) {
             return JAI_FAILED;
         }
 
@@ -482,8 +478,7 @@ static int check_rounds(JaiCore *core, int64_t tick, double time, int64_t tempo,
         path->last_state = part;
         int64_t key[3] = {tempo, timebase, part};
         First first;
-        if (first_at(core, &finder->states, (const uint8_t *)key, sizeof(key), tick, time, random_flow,
-                     &first) < 0) {
+        if (first_at(core, &finder->states, (const uint8_t *)key, sizeof(key), tick, time, random_flow, &first) < 0) {
             return JAI_FAILED;
         }
 
@@ -517,8 +512,8 @@ static int check_rounds(JaiCore *core, int64_t tick, double time, int64_t tempo,
 
     for (size_t index = 0; index < count; index++) {
         JaiPath *path = JAI_PATH(core, going[index]);
-        repeats[index] = (Round){going[index], path->repeat_start_tick, path->repeat_start_time,
-                                 path->repeat_ticks, path->repeat_seconds};
+        repeats[index] = (Round){going[index], path->repeat_start_tick, path->repeat_start_time, path->repeat_ticks,
+                                 path->repeat_seconds};
     }
 
     int64_t ticks;
@@ -543,8 +538,7 @@ static int check_rounds(JaiCore *core, int64_t tick, double time, int64_t tempo,
         int64_t end_tick = latest->start_tick + ticks;
         JaiLoop loop = {0};
         if (held && end_tick < tick) {
-            loop = (JaiLoop){
-                1, latest->start_tick, latest->start_time, end_tick, latest->start_time + seconds, 0, 0};
+            loop = (JaiLoop){1, latest->start_tick, latest->start_time, end_tick, latest->start_time + seconds, 0, 0};
             jai_finder_found(core, &loop);
             *found = 1;
         } else {
@@ -623,8 +617,8 @@ int jai_finder_check(JaiCore *core, const int64_t *flow, size_t flow_count, cons
         int held = loop.end_time - loop.start_time > LONG_LOOP_SECONDS;
         int found = 0;
         if (held) {
-            status = check_rounds(core, tick, time, tempo, timebase, going, going_parts, going_count,
-                                  random_flow, 1, loop.end_tick - loop.start_tick, &found);
+            status = check_rounds(core, tick, time, tempo, timebase, going, going_parts, going_count, random_flow, 1,
+                                  loop.end_tick - loop.start_tick, &found);
         }
 
         if (status == JAI_OK && (!held || !found)) {
@@ -636,8 +630,8 @@ int jai_finder_check(JaiCore *core, const int64_t *flow, size_t flow_count, cons
 
     if (seen == NULL) {
         int added;
-        int64_t slot = jai_key_map_put(&finder->seen_map, (const uint8_t *)flow, flow_size,
-                                       (int64_t)finder->seen.count, &added);
+        int64_t slot =
+            jai_key_map_put(&finder->seen_map, (const uint8_t *)flow, flow_size, (int64_t)finder->seen.count, &added);
         seen = slot < 0 ? NULL : jai_array_push(&finder->seen);
     }
 
@@ -709,8 +703,8 @@ int jai_finder_check(JaiCore *core, const int64_t *flow, size_t flow_count, cons
 
     int found;
     if (status == JAI_OK) {
-        status = check_rounds(core, tick, time, tempo, timebase, going, going_parts, going_count, random_flow,
-                              0, 0, &found);
+        status =
+            check_rounds(core, tick, time, tempo, timebase, going, going_parts, going_count, random_flow, 0, 0, &found);
     }
 
     return status;

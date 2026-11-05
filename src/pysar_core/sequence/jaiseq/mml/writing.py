@@ -1,15 +1,16 @@
+"""Write JaiSeq MML with stable labels and source-line mappings.
+
+to_mml() writes a whole sequence. listing() also reports each item's line. part_listing() writes selected reachable
+items while retaining the names needed to reconnect their references.
+"""
+
 import re
 from collections.abc import Callable, Collection, Mapping
 from collections.abc import Sequence as Sequence_
 
 from pysar_core.errors import WriteError
 from pysar_core.sequence.commands import Command, Data
-from pysar_core.sequence.jaiseq.bytecode import (
-    Sequence,
-    command_offsets,
-    known_layout,
-    references_of,
-)
+from pysar_core.sequence.jaiseq.bytecode import Sequence, command_offsets, known_layout, references_of
 from pysar_core.sequence.jaiseq.commands import Item, JumpTable
 from pysar_core.sequence.jaiseq.mml.items import ItemWriter
 from pysar_core.sequence.mml import Listing
@@ -30,18 +31,14 @@ class _Names:
     ) -> None:
         self.declarations: dict[Item, list[str]] = {}
         self.names: dict[Item, str] = {}
-        labels = [
-            (name, command)
-            for name, command in sequence.labels.items()
-            if written is None or command in written
-        ]
+        labels = [(name, command) for name, command in sequence.labels.items() if written is None or command in written]
         self._taken = {name for name, _ in labels}
         if entry is not None and all(command is not entry[0] for _, command in labels):
             labels.insert(0, (self._free(entry[1]), entry[0]))
 
         for name, command in labels:
             if not _LABEL_NAME.fullmatch(name):
-                raise WriteError(f"The label {name!r} can't be written as text.")
+                raise WriteError(f"label {name!r} cannot be represented in MML")
 
             label = f"::{name}" if name.startswith("_") else name
             self.declarations.setdefault(command, []).append(f"{label}:")
@@ -64,7 +61,7 @@ class _Names:
     def name_of(self, item: Item) -> str:
         name = self.names.get(item)
         if name is None:
-            raise WriteError("An offset points at an item outside the sequence.")
+            raise WriteError("address target is absent from the sequence")
 
         return name
 
@@ -87,10 +84,7 @@ def listing(sequence: Sequence) -> Listing:
 
 
 def part_listing(
-    sequence: Sequence,
-    start: str | Command,
-    items: Collection[Item],
-    positions: Mapping[Item, int] | None = None,
+    sequence: Sequence, start: str | Command, items: Collection[Item], positions: Mapping[Item, int] | None = None
 ) -> Listing:
     command = sequence.labels[start] if isinstance(start, str) else start
     if positions is None:
@@ -136,7 +130,6 @@ def _listed(
         item = commands[place]
         declarations = names.declarations.get(item)
         if declarations:
-            # A blank line before every label but the first
             if lines:
                 lines.append("")
 

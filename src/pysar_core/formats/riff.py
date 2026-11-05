@@ -1,8 +1,7 @@
-"""Read and write RIFF chunks.
+"""Decode RIFF chunks and build aligned chunk containers.
 
-WAV and instrument-bank formats share these chunk readers and writers. Read views borrow contiguous input buffers.
-Noncontiguous inputs are copied. Lengths and offsets count bytes regardless of the input buffer's element format.
-Chunk payloads exclude their headers and alignment bytes. Duplicate IDs keep their first occurrence in by_id().
+WAV and instrument-bank readers share these byte-oriented operations. Chunk views borrow contiguous input buffers.
+Other buffer layouts are copied. Payload views exclude headers and padding. by_id() keeps the first duplicate ID.
 """
 
 from collections.abc import Iterable, Iterator

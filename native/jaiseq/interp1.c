@@ -106,8 +106,7 @@ int64_t jai1_dsp_time(JaiCore *core, JaiTrack *track, int64_t ticks, int64_t gat
 static int jump(JaiCore *core, int32_t slot, int64_t target)
 {
     if (jai1_jumps_into_command(core, target) &&
-        jai_warn(core, slot, "The track jumps to 0x%06llX, into the middle of a command", (long long)target) <
-            0) {
+        jai_warn(core, slot, "The track jumps to 0x%06llX, into the middle of a command", (long long)target) < 0) {
         return JAI_FAILED;
     }
 
@@ -478,8 +477,7 @@ static int note(JaiCore *core, int32_t slot, const JaiCommand *command, int *res
     }
 
     int played;
-    if (jai1_play(core, slot, index, key, velocity, subframes, ticks != -1, ticks, track->gate_mode,
-                  &played) < 0) {
+    if (jai1_play(core, slot, index, key, velocity, subframes, ticks != -1, ticks, track->gate_mode, &played) < 0) {
         return JAI_FAILED;
     }
 
@@ -596,8 +594,7 @@ static int run_command(JaiCore *core, int32_t slot, int *result)
     JaiCommand command = *prepared;
     if (command.kind == JAI_NOT_CODE) {
         *result = JAI1_FINISH;
-        return jai_warn(core, slot, "The track runs into bytes at 0x%06llX that aren't code",
-                        (long long)position);
+        return jai_warn(core, slot, "The track runs into bytes at 0x%06llX that aren't code", (long long)position);
     }
 
     JAI_TRACK(core, slot)->position = command.end;

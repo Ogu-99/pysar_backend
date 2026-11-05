@@ -1,3 +1,9 @@
+"""Encode shared JAudio tags and names.
+
+Tag and FixedName integrate JAudio record fields with the binary layout system. encode_name() validates ASCII text.
+Layout readers use check_zeros() when gaps must contain only padding.
+"""
+
 from typing import TYPE_CHECKING, Any
 
 from pysar_core.binary import BinaryReader
@@ -21,11 +27,11 @@ VERSIONS = VersionRange(VERSION, VERSION)
 def encode_name(name: str) -> bytes:
     try:
         encoded = name.encode(NAME_ENCODING)
-    except UnicodeEncodeError:
-        raise WriteError(f"The name {name!r} is not ASCII.") from None
+    except UnicodeEncodeError as error:
+        raise WriteError(f"the name {name!r} is not ASCII") from error
 
     if b"\0" in encoded:
-        raise WriteError(f"The name {name!r} contains a null character.")
+        raise WriteError(f"the name {name!r} contains a null character")
 
     return encoded
 
@@ -46,13 +52,11 @@ class Tag(Padding):
     def decode(self, context: "ReadContext", values: tuple[Any, ...], offset: int) -> Any:
         (found,) = values
         if found != self.tag:
-            raise FormatError( f"Expected a {self.tag.decode()} record, got {found!r}", offset=offset)
+            raise FormatError(f"expected a {self.tag.decode()} record, got {found!r}", offset=offset)
 
         return None
 
-    def encode(
-        self, context: "WriteContext", value: Any, offset: int
-    ) -> tuple[Any, ...]:
+    def encode(self, context: "WriteContext", value: Any, offset: int) -> tuple[Any, ...]:
         return (self.tag,)
 
 
@@ -68,21 +72,21 @@ class FixedName(Kind):
         (raw,) = values
         name, _, rest = raw.partition(b"\0")
         if any(rest):
-            raise UnsupportedError("Names with bytes after their end aren't supported", offset=offset)
+            raise UnsupportedError("names with bytes after their end aren't supported", offset=offset)
 
         try:
             return name.decode(NAME_ENCODING)
-        except UnicodeDecodeError:
-            raise FormatError("A name isn't ASCII", offset=offset) from None
+        except UnicodeDecodeError as error:
+            raise FormatError("a name isn't ASCII", offset=offset) from error
 
     def encode(self, context: "WriteContext", value: Any, offset: int) -> tuple[Any, ...]:
         try:
             raw = value.encode(NAME_ENCODING)
-        except UnicodeEncodeError:
-            raise WriteError(f"The name {value!r} isn't ASCII") from None
+        except UnicodeEncodeError as error:
+            raise WriteError(f"the name {value!r} isn't ASCII") from error
 
         if len(raw) > self.size or b"\0" in raw:
-            raise WriteError(f"Names of up to {self.size} letters fit, not {value!r}")
+            raise WriteError(f"names of up to {self.size} letters fit, not {value!r}")
 
         return (raw.ljust(self.size, b"\0"),)
 
@@ -90,12 +94,12 @@ class FixedName(Kind):
 def check_tag(reader: BinaryReader, offset: int, tag: bytes) -> None:
     found = reader.bytes_at(offset, len(tag))
     if found != tag:
-        raise FormatError(f"Expected a {tag.decode()} record, got {found!r}", offset=offset)
+        raise FormatError(f"expected a {tag.decode()} record, got {found!r}", offset=offset)
 
 
 def check_zeros(reader: BinaryReader, start: int, end: int, what: str) -> None:
     if end < start:
-        raise UnsupportedError(f"{what} files with overlapping parts aren't supported")
+        raise UnsupportedError(f"unsupported overlapping sections in {what} data")
 
     if reader.view_at(start, end - start) != bytes(end - start):
-        raise UnsupportedError(f"{what} files with data between their parts aren't supported", offset=start)
+        raise UnsupportedError(f"unsupported data between {what} sections", offset=start)

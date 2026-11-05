@@ -1,3 +1,9 @@
+"""Read and write JAudio stream ID lists.
+
+read() exposes stream identifiers from the supported list format. write() serializes the stored order.
+The archive adapter connects these entries to stream paths and sound-table records.
+"""
+
 from dataclasses import dataclass, field
 from typing import Annotated
 
@@ -5,12 +11,7 @@ from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, align_up
 from pysar_core.binary.structs import Reserved, Struct, size_of, u32
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
 from pysar_core.formats.jaudio.afc import AfcHeader
-from pysar_core.formats.jaudio.common import (
-    ALIGNMENT,
-    OFFSET_SIZE,
-    FixedName,
-    encode_name,
-)
+from pysar_core.formats.jaudio.common import ALIGNMENT, OFFSET_SIZE, FixedName, encode_name
 from pysar_core.platform import ByteOrder
 
 
@@ -46,15 +47,12 @@ def read(data: Buffer) -> StreamList:
     count = StreamListHeader.read(reader, 0).count
     end = HEADER_SIZE + count * ENTRY_SIZE
     if end > reader.size:
-        raise FormatError(f"The stream list has {count} streams, but room for fewer")
+        raise FormatError(f"the stream list has {count} streams, but room for fewer")
 
-    streams = [
-        StreamEntry.read(reader, HEADER_SIZE + index * ENTRY_SIZE)
-        for index in range(count)
-    ]
+    streams = [StreamEntry.read(reader, HEADER_SIZE + index * ENTRY_SIZE) for index in range(count)]
     padding = reader.view_at(end, reader.size - end)
     if reader.size != align_up(end, ALIGNMENT) or any(padding):
-        raise UnsupportedError("Stream lists with data after their streams aren't supported", offset=end)
+        raise UnsupportedError("stream lists with data after their streams aren't supported", offset=end)
 
     return StreamList(streams)
 
@@ -75,7 +73,7 @@ def _read_named(reader: BinaryReader) -> StreamList:
     streams = []
     for (offset,) in offsets:
         if offset != position:
-            raise UnsupportedError("Stream lists whose names aren't in order aren't supported", offset=offset)
+            raise UnsupportedError("stream lists whose names aren't in order aren't supported", offset=offset)
 
         name = reader.cstring_at(offset, NAME_ENCODING)
         streams.append(StreamEntry(name))
@@ -83,7 +81,7 @@ def _read_named(reader: BinaryReader) -> StreamList:
 
     padding = reader.view_at(position, reader.size - position)
     if reader.size != align_up(position, ALIGNMENT) or any(padding):
-        raise UnsupportedError("Stream lists with data after their streams aren't supported", offset=position)
+        raise UnsupportedError("stream lists with data after their streams aren't supported", offset=position)
 
     return StreamList(streams, named=True)
 
@@ -108,7 +106,7 @@ def _write_named(writer: BinaryWriter, stream_list: StreamList) -> None:
     position = OFFSET_SIZE + NAME_OFFSET_SIZE * len(names)
     for name in names:
         if position > 0xFFFF:
-            raise WriteError("A stream list's names take at most 64 KiB")
+            raise WriteError("a stream list's names take at most 64 KiB")
 
         writer.pack("H", position)
         position += len(name) + 1

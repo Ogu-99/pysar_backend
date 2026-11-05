@@ -1,3 +1,9 @@
+"""Read and write Wii animation sound triggers.
+
+read() loads RASD frame ranges and sound events. write() serializes the supported event table.
+Flags distinguish one-shot triggers from sounds played throughout a frame range.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer
@@ -23,17 +29,11 @@ BLOCK_MAGICS = ("DATA",)
 
 INVALID_ID = 0xFFFFFFFF
 
-# Play the sound once at the start frame. Without this flag, the sound plays
-# from the start to the end frame.
+# Without this flag playback spans the frame range. With it playback starts once at the first frame.
 FRAME_TRIGGER = 0x01
 
 FRAME_END_INFINITE = 0x02
-FRAME_START_INFINITE = 0x04 # The range began before the animation did.
-
-
-#
-# Structs
-#
+FRAME_START_INFINITE = 0x04
 
 
 class AnimEvent(Struct, size=0x20):
@@ -69,35 +69,21 @@ class Rasd:
     version: Version = VERSIONS.newest
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Rasd:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, MAGIC, VERSIONS)
     (data_block,) = read_blocks(reader, header, BLOCK_MAGICS)
 
     body = data_block.body
-    section_reader = BinaryReader(
-        reader.view_at(0, data_block.offset + data_block.size)
-    )
+    section_reader = BinaryReader(reader.view_at(0, data_block.offset + data_block.size))
     animation = _DataBlock.read(section_reader, body, base=body)
     return Rasd(animation.frame_size, animation.events, header.version)
-
-
-#
-# Writing
-#
 
 
 def write(rasd: Rasd) -> bytes:
     writer = BinaryWriter()
     block_count = len(BLOCK_MAGICS)
-    file_size = write_file_header(
-        writer, MAGIC, rasd.version, VERSIONS, HEADER_SIZE, block_count
-    )
+    file_size = write_file_header(writer, MAGIC, rasd.version, VERSIONS, HEADER_SIZE, block_count)
     block_directory = reserve_block_directory(writer, block_count)
     writer.align(HEADER_SIZE)
 

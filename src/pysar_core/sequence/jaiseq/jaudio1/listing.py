@@ -1,10 +1,11 @@
+"""Describe JAudio1 notes for diagnostic listings.
+
+describe1() supplies the generation-specific text used by the shared JaiSeq listing code.
+It returns None for items whose description belongs to the common instruction formatter.
+"""
+
 from pysar_core.sequence.jaiseq.commands import GATE_VOICE, Item, Note, NoteOff
-from pysar_core.sequence.jaiseq.jaudio1.stored import (
-    FROM_REGISTER,
-    KEY_FROM_REGISTER,
-    VOICE_FROM_REGISTER,
-    length_size,
-)
+from pysar_core.sequence.jaiseq.jaudio1.stored import FROM_REGISTER, KEY_FROM_REGISTER, VOICE_FROM_REGISTER, length_size
 
 NOTED_FLAGS = 0xE0
 

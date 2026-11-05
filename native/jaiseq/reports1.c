@@ -142,11 +142,11 @@ static int report_track(JaiCore *core, int32_t slot, const JaiCombined *parent)
 
             entry->has_reported = 1;
             memcpy(entry->reported, values, sizeof(values));
-            static const int parameters[19] = {
-                JAI_P_VOLUME,      JAI_P_PITCH,      JAI_P_PAN,       JAI_P_FX_MIX,   JAI_P_DOLBY,
-                JAI_P_DIST_FILTER, JAI_P_IIR_CUTOFF, JAI_P_MIX,       JAI_P_MIX,      JAI_P_MIX,
-                JAI_P_MIX,         JAI_P_MIX,        JAI_P_MIX,       JAI_P_BEND,     JAI_P_PAN_POWER,
-                JAI_P_PAN_POWER,   JAI_P_PAN_POWER,  JAI_P_OSC_ROUTE, JAI_P_OSC_ROUTE};
+            static const int parameters[19] = {JAI_P_VOLUME,    JAI_P_PITCH,       JAI_P_PAN,        JAI_P_FX_MIX,
+                                               JAI_P_DOLBY,     JAI_P_DIST_FILTER, JAI_P_IIR_CUTOFF, JAI_P_MIX,
+                                               JAI_P_MIX,       JAI_P_MIX,         JAI_P_MIX,        JAI_P_MIX,
+                                               JAI_P_MIX,       JAI_P_BEND,        JAI_P_PAN_POWER,  JAI_P_PAN_POWER,
+                                               JAI_P_PAN_POWER, JAI_P_OSC_ROUTE,   JAI_P_OSC_ROUTE};
             static const int lfos[19] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 0, 0, 1, 2, 0, 1};
             for (int place = 0; place < 19; place++) {
                 if (values[place] == before[place]) {
@@ -232,8 +232,7 @@ int jai1_report_values(JaiCore *core)
     for (size_t index = 1; index < found.count; index++) {
         int32_t slot = order[index];
         size_t place = index;
-        while (place > 0 &&
-               path_order(core, track_of(core, order[place - 1])->path, track_of(core, slot)->path) > 0) {
+        while (place > 0 && path_order(core, track_of(core, order[place - 1])->path, track_of(core, slot)->path) > 0) {
             order[place] = order[place - 1];
             place--;
         }
@@ -251,8 +250,7 @@ int jai1_report_values(JaiCore *core)
     int unknown = 0;
     for (size_t index = 0; index < tops; index++) {
         int32_t parent = track_of(core, order[index])->parent;
-        unknown =
-            unknown || (parent != JAI_NONE && !JAI_PATH(core, track_of(core, parent)->path)->has_combined);
+        unknown = unknown || (parent != JAI_NONE && !JAI_PATH(core, track_of(core, parent)->path)->has_combined);
     }
 
     if (unknown) {
@@ -269,8 +267,7 @@ int jai1_report_values(JaiCore *core)
 
     for (size_t index = 0; index < tops && status == JAI_OK; index++) {
         int32_t parent = track_of(core, order[index])->parent;
-        const JaiCombined *above =
-            parent == JAI_NONE ? NULL : &JAI_PATH(core, track_of(core, parent)->path)->combined;
+        const JaiCombined *above = parent == JAI_NONE ? NULL : &JAI_PATH(core, track_of(core, parent)->path)->combined;
         JaiCombined known;
         if (above != NULL) {
             known = *above;
@@ -347,7 +344,6 @@ int jai1_spins(JaiCore *core, int32_t slot, int *spins)
     }
 
     entry = JAI_PATH(core, track_of(core, slot)->path);
-    *spins = entry->round_state.size == state->size &&
-             memcmp(entry->round_state.data, state->data, state->size) == 0;
+    *spins = entry->round_state.size == state->size && memcmp(entry->round_state.data, state->data, state->size) == 0;
     return JAI_OK;
 }

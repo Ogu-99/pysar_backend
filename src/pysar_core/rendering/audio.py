@@ -1,3 +1,9 @@
+"""Read rendered audio with loop limits and release tails.
+
+Rendering yields float32 stereo chunks from one renderer. Playback exposes signed 16-bit sample reads. Both consume one
+shared playback position and are intended for a single reader.
+"""
+
 import math
 from array import array
 from collections.abc import Generator, Iterator
@@ -57,10 +63,7 @@ class Rendering:
 
         loop_pass = yield from renderer.play(lambda: self.loops, last_frame)
         if loop_pass is not None:
-            self.repeated = (
-                self.samples_at(loop_pass.start),
-                self.samples_at(loop_pass.end),
-            )
+            self.repeated = (self.samples_at(loop_pass.start), self.samples_at(loop_pass.end))
             if loop_pass.exact:
                 self.loop = self.repeated
 
@@ -82,7 +85,7 @@ class Rendering:
 
                 yield renderer.render(frames)
 
-            # Notes that fade out by themselves don't repeat their loops
+            # Notes with a finite fade should finish instead of repeating.
             if renderer.finished or renderer.frame != sounding_end:
                 self.repeated = None
 
@@ -93,7 +96,7 @@ class Rendering:
         yield from self._render_while_sounding(tail_end)
 
     def _sounding_end(self, last_frame: int | None) -> int | None:
-        # A final pass that would predate the held notes must move after them.
+        # The last pass must include notes held across the loop boundary.
         renderer = self.renderer
         loops = self.loops
         if loops:
@@ -115,8 +118,7 @@ class Rendering:
         return sounding_end
 
     def _passes_before(self, frame: int) -> int:
-        # The number of passes can be large, so find its boundary by doubling
-        # and then binary search.
+        # Exponential search bounds the work even when the requested loop count is large.
         renderer = self.renderer
 
         def before(passes: int) -> bool:
@@ -126,8 +128,6 @@ class Rendering:
         if not before(0):
             return 0
 
-        # The times through end later and later: double them until one ends
-        # at the frame or after it, then halve the steps back to the first
         ended, after = 0, 1
         while before(after) and after < MOST_PASSES:
             ended, after = after, after * 2
@@ -184,13 +184,16 @@ def render_to_end(
     max_seconds: float = DEFAULT_MAX_SECONDS,
     tail_seconds: float = DEFAULT_TAIL_SECONDS,
 ) -> Audio:
-    playback = Playback(
-        renderer, loops=loops, max_seconds=max_seconds, tail_seconds=tail_seconds
-    )
+    playback = Playback(renderer, loops=loops, max_seconds=max_seconds, tail_seconds=tail_seconds)
     return playback.read_to_end()
 
 
 class Playback:
+    """Read stereo samples from one rendering position.
+
+    Read counts are frames per channel. stop() releases voices and leaves their tails available to the reader.
+    """
+
     channels = CHANNELS
 
     def __init__(
@@ -201,9 +204,7 @@ class Playback:
         max_seconds: float | None = None,
         tail_seconds: float = DEFAULT_TAIL_SECONDS,
     ) -> None:
-        self._rendering = Rendering(
-            renderer, loops=loops, max_seconds=max_seconds, tail_seconds=tail_seconds
-        )
+        self._rendering = Rendering(renderer, loops=loops, max_seconds=max_seconds, tail_seconds=tail_seconds)
         self.sample_rate = renderer.system.output_rate
         self._frame_samples = renderer.system.frame_samples
         self._pieces = iter(self._rendering)
@@ -218,7 +219,7 @@ class Playback:
 
     def read(self, count: int) -> SampleArray:
         if count < 0:
-            raise ValueError("The sample count must be nonnegative.")
+            raise ValueError(f"sample count must be nonnegative, got {count!r}")
 
         if count == 0:
             return array("h")
@@ -257,7 +258,7 @@ class Playback:
         return Audio(channels, self.sample_rate, loop)
 
     def stop(self) -> None:
-        """Stop the sound the way the game stops it."""
+        """Release active notes and keep reading their remaining tails."""
         self._stop_asked = True
 
     def _stop_if_asked(self) -> None:

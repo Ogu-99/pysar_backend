@@ -1,3 +1,9 @@
+"""Read and write NintendoWare sound-archive blocks.
+
+read() loads the header and the INFO and STRG tables. write() assembles those tables with file payloads.
+Family-specific model code controls the archive contents and output versions.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, Parts
@@ -16,12 +22,7 @@ from pysar_core.formats.nw.common import (
     write_block,
     write_file_header,
 )
-from pysar_core.formats.nw.sar.info import (
-    OPTION_STRING_ID,
-    InfoBlock,
-    has_prefetch_room,
-    with_pointed_options,
-)
+from pysar_core.formats.nw.sar.info import OPTION_STRING_ID, InfoBlock, has_prefetch_room, with_pointed_options
 from pysar_core.formats.nw.sar.strg import build_trie, read_strings, write_strings
 from pysar_core.formats.nw.sar.versions import PREFETCH_FILE_IDS, VERSIONS
 from pysar_core.formats.string_trie import StringTrie
@@ -30,11 +31,7 @@ from pysar_core.versions import Version
 
 KIND = "SAR"
 
-BLOCK_TYPES = (
-    ElementType.SAR_STRING_BLOCK,
-    ElementType.SAR_INFO_BLOCK,
-    ElementType.SAR_FILE_BLOCK,
-)
+BLOCK_TYPES = (ElementType.SAR_STRING_BLOCK, ElementType.SAR_INFO_BLOCK, ElementType.SAR_FILE_BLOCK)
 
 FILE_ALIGNMENT = 0x20
 FIRST_FILE = 0x20
@@ -47,9 +44,7 @@ class SoundArchive:
     trie: StringTrie = field(default_factory=lambda: StringTrie.build([]))
     info: InfoBlock = field(default_factory=InfoBlock)
 
-    file_data: bytes | bytearray | memoryview | Parts = bytes(
-        FIRST_FILE - BLOCK_HEADER_SIZE
-    )
+    file_data: bytes | bytearray | memoryview | Parts = bytes(FIRST_FILE - BLOCK_HEADER_SIZE)
 
     cut_file_block_size: int | None = None
 
@@ -64,17 +59,12 @@ class SoundArchive:
 
         if not 0 <= string_id < len(self.strings):
             count = len(self.strings)
-            message = f"Reference to string {string_id}, but there are only {count}"
-            raise FormatError(message)
+            raise FormatError(f"reference to string {string_id}, but there are only {count}")
 
         return self.strings[string_id]
 
+
 ANY_CUT = 0xFFFFFFFF
-
-
-#
-# Reading
-#
 
 
 def read(data: Buffer) -> SoundArchive:
@@ -105,11 +95,6 @@ def read(data: Buffer) -> SoundArchive:
         archive.cut_file_block_size = file_block.size
 
     return archive
-
-
-#
-# Writing
-#
 
 
 def write(archive: SoundArchive) -> bytes:
@@ -145,9 +130,7 @@ def write_parts(archive: SoundArchive) -> Parts:
 
     writer.write(b"FILE")
     writer.u32(file_size)
-    point_sized_reference(
-        writer, file_slot, ElementType.SAR_FILE_BLOCK, 0, file_start, file_size
-    )
+    point_sized_reference(writer, file_slot, ElementType.SAR_FILE_BLOCK, 0, file_start, file_size)
     writer.fill(header.file_size, file_start + file_size)
     writer.attach(archive.file_data)
     return writer.parts()

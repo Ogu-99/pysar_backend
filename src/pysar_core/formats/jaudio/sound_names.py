@@ -1,3 +1,9 @@
+"""Read and write names attached to JAudio sound IDs.
+
+read() loads the supported sound-name table. write() encodes its identifiers and text.
+Game-profile discovery decides when an archive uses this companion format.
+"""
+
 from dataclasses import dataclass, field
 from typing import Annotated
 
@@ -51,12 +57,12 @@ def category_name(number: int, name: str | None) -> str:
 def read(data: Buffer) -> SoundNames:
     reader = BinaryReader(data, ByteOrder.BIG)
     if reader.size < HEADER_SIZE:
-        raise FormatError("Too short for the names of a sound table")
+        raise FormatError("too short for the names of a sound table")
 
     count = _Header.read(reader, 0).count
     end = HEADER_SIZE + (CATEGORY_COUNT + count) * RECORD_SIZE
     if end > reader.size:
-        raise FormatError(f"Expected {count} sounds, but it was less")
+        raise FormatError(f"expected {count} sounds, but it was less")
 
     names = SoundNames()
     for index in range(CATEGORY_COUNT):
@@ -69,14 +75,14 @@ def read(data: Buffer) -> SoundNames:
 
     rest = reader.view_at(end, reader.size - end)
     if reader.size != align_up(end, ALIGNMENT) or any(rest):
-        raise UnsupportedError("Names of sound tables with data after them aren't supported", offset=end)
+        raise UnsupportedError("names of sound tables with data after them aren't supported", offset=end)
 
     return names
 
 
 def write(names: SoundNames) -> bytes:
     if len(names.categories) != CATEGORY_COUNT:
-        raise FormatError(f"A sound table has {CATEGORY_COUNT} categories to name, not {len(names.categories)}")
+        raise FormatError(f"a sound table has {CATEGORY_COUNT} categories to name, not {len(names.categories)}")
 
     writer = BinaryWriter(ByteOrder.BIG)
     _Header(count=len(names.sounds)).write(writer)

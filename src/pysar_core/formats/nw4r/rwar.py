@@ -1,3 +1,9 @@
+"""Read and write Wii wave archives.
+
+read() exposes embedded RWAV payloads in stored index order. write() rebuilds the wave table and data block.
+The rwav module owns the format of each individual wave.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, align_up
@@ -41,19 +47,12 @@ class Rwar:
     version: Version = VERSIONS.newest
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Rwar:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, MAGIC, VERSIONS)
     table_block, data_block = read_blocks(reader, header, BLOCK_MAGICS)
 
-    table_reader = BinaryReader(
-        reader.view_at(0, table_block.offset + table_block.size)
-    )
+    table_reader = BinaryReader(reader.view_at(0, table_block.offset + table_block.size))
     table = _TableBlock.read(table_reader, table_block.body)
     first_entry_offset = table_block.body + offset_of(_TableBlock, "entries")
     payload_start = data_block.offset + WAVE_ALIGNMENT
@@ -61,23 +60,16 @@ def read(data: Buffer) -> Rwar:
     waves: list[bytes | memoryview] = []
     for index, entry in enumerate(table.entries):
         entry_offset = first_entry_offset + index * size_of(_WaveEntry)
-        wave_offset = entry.wave_file_ref.resolve(
-            data_block.offset, source_offset=entry_offset
-        )
+        wave_offset = entry.wave_file_ref.resolve(data_block.offset, source_offset=entry_offset)
         if wave_offset is None:
-            raise FormatError("A wave archive entry is a null reference", offset=entry_offset)
+            raise FormatError("a wave archive entry is a null reference", offset=entry_offset)
 
         if wave_offset < payload_start or wave_offset + entry.wave_file_size > payload_end:
-            raise FormatError("A wave archive entry extends outside the DATA payload", offset=entry_offset)
+            raise FormatError("a wave archive entry extends outside the DATA payload", offset=entry_offset)
 
         waves.append(reader.view_at(wave_offset, entry.wave_file_size))
 
     return Rwar(waves, header.version)
-
-
-#
-# Writing
-#
 
 
 def write(rwar: Rwar) -> bytes:
@@ -89,9 +81,7 @@ def write(rwar: Rwar) -> bytes:
 
     writer = BinaryWriter()
     block_count = len(BLOCK_MAGICS)
-    file_size = write_file_header(
-        writer, MAGIC, rwar.version, VERSIONS, HEADER_SIZE, block_count
-    )
+    file_size = write_file_header(writer, MAGIC, rwar.version, VERSIONS, HEADER_SIZE, block_count)
     block_directory = reserve_block_directory(writer, block_count)
     writer.align(HEADER_SIZE)
 

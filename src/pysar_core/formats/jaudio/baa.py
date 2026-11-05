@@ -1,3 +1,9 @@
+"""Read and write JAudio2 BAA initialization archives.
+
+read() retains tagged commands and the resources they reference. write() emits the supported command and payload
+layout. Embedded BAA collections are unpacked into their individual initialization archives.
+"""
+
 import struct
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -29,7 +35,6 @@ COMMANDS: dict[bytes, tuple[str, ...]] = {
     COLLECTION: ("start", "end"),
 }
 _FORMATS = {"value": "I", "file": "I", "start": "I", "end": "I", "byte": "B"}
-# The kinds of numbers that BaaCommand.values holds
 OWN_NUMBERS = ("value", "byte")
 
 SIZE_OFFSET = 4
@@ -68,14 +73,9 @@ def is_baa(data: Buffer) -> bool:
     return bytes(data[: len(MAGIC)]) == MAGIC
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer, *, origin: int = 0, trailing: bool = False) -> Baa:
     if not is_baa(data):
-        raise FormatError("Not a BAA: it doesn't start with AA_<")
+        raise FormatError("not a BAA: it doesn't start with AA_<")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     commands = []
@@ -87,8 +87,7 @@ def read(data: Buffer, *, origin: int = 0, trailing: bool = False) -> Baa:
 
         kinds = COMMANDS.get(tag)
         if kinds is None:
-            message = f"BAA commands {tag!r} aren't supported"
-            raise UnsupportedError(message, offset=position)
+            raise UnsupportedError(f"baa commands {tag!r} aren't supported", offset=position)
 
         numbers = reader.unpack_at(position + TAG_SIZE, _numbers_format(kinds))
         commands.append(_read_command(reader, tag, kinds, numbers, position))
@@ -105,11 +104,7 @@ def read(data: Buffer, *, origin: int = 0, trailing: bool = False) -> Baa:
 
 
 def _read_command(
-    reader: BinaryReader,
-    tag: bytes,
-    kinds: tuple[str, ...],
-    numbers: tuple[int, ...],
-    position: int,
+    reader: BinaryReader, tag: bytes, kinds: tuple[str, ...], numbers: tuple[int, ...], position: int
 ) -> BaaCommand:
     pairs = list(zip(kinds, numbers, strict=True))
     values = tuple(number for kind, number in pairs if kind in OWN_NUMBERS)
@@ -117,7 +112,7 @@ def _read_command(
     if "start" in named:
         start, end = named["start"], named["end"]
         if end < start:
-            raise FormatError(f"The BAA command {tag!r} ends before it starts", offset=position)
+            raise FormatError(f"the BAA command {tag!r} ends before it starts", offset=position)
 
         return BaaCommand(tag, values, reader.view_at(start, end - start), rank=start)
 
@@ -127,7 +122,7 @@ def _read_command(
     start = named["file"]
     file_tag = FILE_TAGS[tag]
     if reader.bytes_at(start, TAG_SIZE) != file_tag:
-        raise FormatError(f"The BAA command {tag!r} doesn't point at a {file_tag.decode()}", offset=start)
+        raise FormatError(f"the BAA command {tag!r} doesn't point at a {file_tag.decode()}", offset=start)
 
     size = _file_size(reader, tag, start)
     return BaaCommand(tag, values, reader.view_at(start, size), rank=start)
@@ -148,8 +143,7 @@ def _file_size(reader: BinaryReader, tag: bytes, start: int) -> int:
 
 def _place(baa: Baa, list_end: int, origin: int) -> None:
     files = sorted(
-        (command for command in baa.commands if command.data is not None),
-        key=lambda command: command.rank or 0,
+        (command for command in baa.commands if command.data is not None), key=lambda command: command.rank or 0
     )
     position = list_end
     for command in files:
@@ -170,7 +164,7 @@ def _read_collection(command: BaaCommand, origin: int) -> list[Baa]:
     base = origin + (command.rank or 0)
     for index, (start, end) in enumerate(zip(starts, ends, strict=True)):
         if not start <= end <= len(data):
-            raise FormatError("A BAA of the collection is out of it", offset=start)
+            raise FormatError("a BAA of the collection is out of it", offset=start)
 
         view = reader.view_at(start, end - start)
         last = index == len(starts) - 1
@@ -183,16 +177,11 @@ def _check_layout(reader: BinaryReader, baa: Baa, origin: int, trailing: bool) -
     written = write(baa, origin=origin)
     size = len(written)
     if size > reader.size or reader.view_at(0, size) != written:
-        raise UnsupportedError("BAAs laid out otherwise aren't supported")
+        raise UnsupportedError("baas laid out otherwise aren't supported")
 
     rest = reader.size - size
     if rest and (not trailing or reader.view_at(size, rest) != bytes(rest)):
-        raise UnsupportedError("BAAs with data after their files aren't supported")
-
-
-#
-# Writing
-#
+        raise UnsupportedError("baas with data after their files aren't supported")
 
 
 def write(baa: Baa, *, origin: int = 0) -> bytes:
@@ -212,7 +201,7 @@ def _layout(baa: Baa, origin: int) -> tuple[bytes, list[tuple[int, Buffer]], int
     for command in baa.commands:
         kinds = COMMANDS.get(command.tag)
         if kinds is None:
-            raise WriteError(f"BAAs have no command {command.tag!r}")
+            raise WriteError(f"baas have no command {command.tag!r}")
 
         list_size += _command_size(kinds)
 
@@ -220,9 +209,9 @@ def _layout(baa: Baa, origin: int) -> tuple[bytes, list[tuple[int, Buffer]], int
     for index, command in enumerate(baa.commands):
         if not command.has_file:
             if command.data is not None or command.archives is not None:
-                raise WriteError(f"The BAA command {command.tag!r} has no file")
+                raise WriteError(f"the BAA command {command.tag!r} has no file")
         elif command.data is None and command.archives is None:
-            raise WriteError(f"The BAA command {command.tag!r} needs a file")
+            raise WriteError(f"the BAA command {command.tag!r} needs a file")
         else:
             files.append((index, command))
 
@@ -269,14 +258,11 @@ def _pack_command(writer: BinaryWriter, command: BaaCommand, start: int, end: in
     kinds = COMMANDS[command.tag]
     own = sum(kind in OWN_NUMBERS for kind in kinds)
     if len(command.values) != own:
-        message = f"The BAA command {command.tag!r} stores {own} numbers"
-        raise WriteError(f"{message}, not {len(command.values)}")
+        raise WriteError(f"the BAA command {command.tag!r} stores {own} numbers, not {len(command.values)}")
 
     values = iter(command.values)
     positions = {"file": start, "start": start, "end": end}
-    numbers = [
-        next(values) if kind in OWN_NUMBERS else positions[kind] for kind in kinds
-    ]
+    numbers = [next(values) if kind in OWN_NUMBERS else positions[kind] for kind in kinds]
     writer.write(command.tag)
     writer.pack(_numbers_format(kinds), *numbers)
 

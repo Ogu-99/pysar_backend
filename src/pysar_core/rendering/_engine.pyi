@@ -1,3 +1,8 @@
+"""Native voice-engine contracts.
+
+Renderer owns engine capsules and loads their wave and oscillator resources. Audio output is stereo float32 bytes.
+"""
+
 from collections.abc import Sequence
 from typing import NewType
 

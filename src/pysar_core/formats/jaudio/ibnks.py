@@ -1,3 +1,9 @@
+"""Dispatch JAudio instrument-bank layouts.
+
+read() selects version 0 or version 1 IBNK parsing from the file header. write() serializes the matching bank records.
+The sound adapters use these common operations when the layout version is not known in advance.
+"""
+
 from collections.abc import Callable
 
 from pysar_core.binary import Buffer
@@ -40,9 +46,7 @@ def as_version_0(bank: ibnk.Ibnk) -> ibnk0.Ibnk0:
         if found is None:
             attack = envelope(each.attack_envelope)
             release = envelope(each.release_envelope)
-            found = ibnk0.Oscillator(
-                each.target, each.rate, attack, release, each.scale, each.vertex
-            )
+            found = ibnk0.Oscillator(each.target, each.rate, attack, release, each.scale, each.vertex)
             oscillators[id(each)] = found
             made.oscillators.append(found)
 
@@ -55,12 +59,12 @@ def as_version_0(bank: ibnk.Ibnk) -> ibnk0.Ibnk0:
 
         if isinstance(program, ibnk.Instrument):
             if number not in ibnk0.INSTRUMENT_PROGRAMS:
-                raise WriteError(f"Banks of version 0 have no instrument {number}")
+                raise WriteError(f"banks of version 0 have no instrument {number}")
 
             made.programs[number] = _instrument_0(program, oscillator, made)
         else:
             if number not in ibnk0.DRUM_SET_PROGRAMS:
-                raise WriteError(f"Banks of version 0 have no drum set {number}")
+                raise WriteError(f"banks of version 0 have no drum set {number}")
 
             made.programs[number] = _drum_set_0(program, made)
 
@@ -68,9 +72,7 @@ def as_version_0(bank: ibnk.Ibnk) -> ibnk0.Ibnk0:
 
 
 def _instrument_0(
-    instrument: ibnk.Instrument,
-    oscillator: Callable[[ibnk.Oscillator], ibnk0.Oscillator],
-    made: ibnk0.Ibnk0,
+    instrument: ibnk.Instrument, oscillator: Callable[[ibnk.Oscillator], ibnk0.Oscillator], made: ibnk0.Ibnk0
 ) -> ibnk0.Instrument:
     rands = [each for each in instrument.effects if isinstance(each, ibnk.Rand)]
     senses = [each for each in instrument.effects if isinstance(each, ibnk.Sense)]
@@ -80,7 +82,7 @@ def _instrument_0(
         (senses, "sensitivity effects"),
     ):
         if len(records) > ibnk0.SLOTS:
-            raise WriteError(f"Version 0 permits only two {name} per instrument.")
+            raise WriteError(f"version 0 permits only two {name} per instrument")
 
     stored = ibnk0.Instrument(volume=instrument.volume, pitch=instrument.pitch)
     for slot, each in enumerate(instrument.oscillators):
@@ -100,16 +102,13 @@ def _instrument_0(
         stored.senses[slot] = stored_sense
         made.senses.append(stored_sense)
 
-    stored.key_regions = [
-        ibnk0.KeyRegion(region.key, list(region.velocities))
-        for region in instrument.key_regions
-    ]
+    stored.key_regions = [ibnk0.KeyRegion(region.key, list(region.velocities)) for region in instrument.key_regions]
     return stored
 
 
 def _drum_set_0(drum_set: ibnk.DrumSet, made: ibnk0.Ibnk0) -> ibnk0.DrumSet:
     if len(drum_set.keys) > ibnk0.DRUM_KEYS:
-        raise WriteError("Version 0 drum sets cannot store more than 128 keys.")
+        raise WriteError("version 0 drum sets cannot store more than 128 keys")
 
     stored = ibnk0.DrumSet()
     pans = [PAN_MIDDLE] * ibnk0.DRUM_KEYS
@@ -120,9 +119,9 @@ def _drum_set_0(drum_set: ibnk.DrumSet, made: ibnk0.Ibnk0) -> ibnk0.DrumSet:
 
         rands = [each for each in sound.effects if isinstance(each, ibnk.Rand)]
         if len(rands) != len(sound.effects):
-            raise WriteError("Version 0 drum keys cannot store sensitivity effects.")
+            raise WriteError("version 0 drum keys cannot store sensitivity effects")
         if len(rands) > ibnk0.SLOTS:
-            raise WriteError("Version 0 drum keys permit only two random effects.")
+            raise WriteError("version 0 drum keys permit only two random effects")
 
         stored_key = ibnk0.PercussionKey(sound.volume, sound.pitch)
         for slot, rand in enumerate(rands):

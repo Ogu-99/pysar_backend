@@ -1,3 +1,9 @@
+"""Expose Wii sound-archive records and I/O.
+
+read() and write() support known beta and retail RSAR layouts. INFO contains settings and file placements.
+SYMB supplies names and lookup trees. Model adapters build editable archives from these records.
+"""
+
 from pysar_core.formats.nw4r.rsar.archive import (
     BLOCK_ALIGNMENT,
     BLOCK_COUNT,

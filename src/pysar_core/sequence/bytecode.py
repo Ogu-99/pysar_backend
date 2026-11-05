@@ -1,3 +1,9 @@
+"""Decode and encode Nintendo SDK sequence bytecode.
+
+decode() resolves labels and branch targets into a Sequence. encode() writes that command graph back to bytes.
+Unreachable bytes remain Data when they cannot be decoded safely. Encoding uses the sequence's own dialect.
+"""
+
 import bisect
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -35,23 +41,14 @@ VARIABLE_LENGTH_BITS = 7
 VALUE_BITS = (1 << VARIABLE_LENGTH_BITS) - 1
 MORE_BYTES = 0x80
 
-# Offsets in the bytecode are 24 bits long
+# Branch operands store unsigned 24-bit byte offsets.
 OFFSET_SIZE = 3
 MAX_OFFSET = (1 << 8 * OFFSET_SIZE) - 1
 
-# prefixes
 _SOURCES: dict[int, type] = {Opcode.RANDOM: Random, Opcode.VARIABLE: Variable}
-_TIMES: dict[int, type] = {
-    Opcode.TIME: int,
-    Opcode.TIME_RANDOM: Random,
-    Opcode.TIME_VARIABLE: Variable,
-}
+_TIMES: dict[int, type] = {Opcode.TIME: int, Opcode.TIME_RANDOM: Random, Opcode.TIME_VARIABLE: Variable}
 
-# The names of the opcodes and extended opcodes
-_NAMES: dict[int, str] = {
-    **{opcode: opcode.name.lower() for opcode in Opcode},
-    **dict.fromkeys(_TIMES, "time prefix"),
-}
+_NAMES: dict[int, str] = {**{opcode: opcode.name.lower() for opcode in Opcode}, **dict.fromkeys(_TIMES, "time prefix")}
 _EX_NAMES: dict[int, str] = {opcode: opcode.name.lower() for opcode in ExOpcode}
 
 
@@ -63,11 +60,6 @@ class Sequence:
 
     def positions(self) -> dict[Command | Data, int]:
         return {item: index for index, item in enumerate(self.commands)}
-
-
-#
-# Decoding
-#
 
 
 def decode(data: Buffer, labels: Mapping[str, int], dialect: Dialect = WII) -> Sequence:
@@ -84,8 +76,10 @@ def decode(data: Buffer, labels: Mapping[str, int], dialect: Dialect = WII) -> S
 
 
 def decode_command(data: Buffer, offset: int, dialect: Dialect = WII) -> tuple[Command, int]:
-    """Decode the command at offset and return (decoded_cmd, offset).
-       The targets of jumps aren't resolved and stay None"""
+    """Decode one command and return its end offset.
+
+    Jump targets remain None because this operation does not resolve the surrounding sequence.
+    """
     reader = BinaryReader(data, dialect.byte_order)
     reader.seek(offset)
     command, _ = _read_command(reader, dialect)
@@ -93,12 +87,12 @@ def decode_command(data: Buffer, offset: int, dialect: Dialect = WII) -> tuple[C
 
 
 def alloctrack_at(data: Buffer, offset: int, dialect: Dialect = WII) -> tuple[AllocTrack, int] | None:
-    """Return the alloctrack command at offset.
+    """Read an unconditional track allocation and its end offset.
 
-    Returns None if another command is there or a conditional alloctrack,
-    which doesn't always reserve the tracks.
+    Returns None for other commands or a conditional alloctrack.
 
-    Raises FormatError if no command can be read there.
+    Raises:
+        FormatError: If no complete command can be read at the offset.
     """
     command, end = decode_command(data, offset, dialect)
     if isinstance(command, AllocTrack) and not command.conditional:
@@ -109,7 +103,7 @@ def alloctrack_at(data: Buffer, offset: int, dialect: Dialect = WII) -> tuple[Al
 
 class _Found(NamedTuple):
     command: Command
-    # The offset after the command and the offset it jumps to
+    # end is exclusive. target is an unresolved byte offset.
     end: int
     target: int | None
 
@@ -135,7 +129,10 @@ class _Decoder:
         offset = start
         while offset not in self.found:
             if not 0 <= offset < len(self.data):
-                raise FormatError("A jump or label points outside the sequence data", offset=offset)
+                raise FormatError(
+                    f"jump or label offset {offset:#x} is outside sequence data of {len(self.data)} bytes",
+                    offset=offset,
+                )
 
             command, end, target = self.found[offset] = self._decode(offset)
             bisect.insort(self.starts, offset)
@@ -168,7 +165,7 @@ class _Decoder:
         position = 0
         for offset in sorted(self.found):
             if offset < position:
-                raise FormatError("A jump or label points into the middle of a command.", offset=offset)
+                raise FormatError(f"jump or label offset {offset:#x} falls inside a command", offset=offset)
 
             if offset > position:
                 gaps.append(self._decode_gap(position, offset))
@@ -187,10 +184,12 @@ class _Decoder:
 
     def command_at(self, offset: int) -> Command:
         if offset not in self.found:
-            raise FormatError("A label points to a place that isn't the start of a command.", offset=offset)
+            raise FormatError(f"label offset {offset:#x} does not start a command", offset=offset)
 
         if offset in self.broken:
-            raise FormatError("A label points to a jump into the middle of a command.", offset=offset)
+            raise FormatError(
+                f"label offset {offset:#x} names a jump with a target inside another command", offset=offset
+            )
 
         return self.found[offset].command
 
@@ -236,7 +235,7 @@ class _Decoder:
                 command.target = self.command_at(target)
 
     def in_order(self, gaps: list[_Gap]) -> list[Command | Data]:
-        # Copy raw bytes so they do not retain a view of the whole source file.
+        # Raw regions own their bytes to avoid keeping the complete input buffer alive.
         items: dict[int, Command | Data] = {}
         for offset, (command, end, _) in self.found.items():
             broken = offset in self.broken
@@ -309,15 +308,14 @@ def _read_command(reader: BinaryReader, dialect: Dialect) -> tuple[Command, int 
         command = Simple(opcode)
 
     if opcode == Opcode.IF or time_kind is not None or (source is not None and not arguments.used):
-        raise UnsupportedError("A prefix on a command that doesn't take it isn't supported", offset=start)
+        raise UnsupportedError(f"command opcode {opcode:#x} does not support its prefix", offset=start)
 
     command.conditional = conditional
     return command, target
 
 
 def _read_opcode(reader: BinaryReader, dialect: Dialect) -> tuple[int, int | None]:
-    # Nitro stores variable operations as top-level opcodes. Normalize them
-    # to extended commands so every dialect uses the same command types.
+    # Normalize Nitro variable opcodes to ExCommand for the shared interpreter.
     start = reader.pos
     byte = reader.u8()
     opcodes = dialect.opcodes
@@ -332,15 +330,10 @@ def _read_opcode(reader: BinaryReader, dialect: Dialect) -> tuple[int, int | Non
     if ex_opcode is not None:
         return Opcode.EX_COMMAND, ex_opcode
 
-    raise UnsupportedError(f"0x{byte:02X} isn't the opcode of a command of the {dialect.name}", offset=start)
+    raise UnsupportedError(f"opcode {byte:#04x} is not supported by {dialect.name!r}", offset=start)
 
 
-def _read_ex_command(
-    reader: BinaryReader,
-    arguments: _Arguments,
-    dialect: Dialect,
-    ex_opcode: int | None,
-) -> ExCommand:
+def _read_ex_command(reader: BinaryReader, arguments: _Arguments, dialect: Dialect, ex_opcode: int | None) -> ExCommand:
     opcode = reader.u8() if ex_opcode is None else ex_opcode
     if opcode in VARIABLE_EX_OPCODES:
         variable = reader.u8()
@@ -349,7 +342,7 @@ def _read_ex_command(
     if opcode in U16_EX_OPCODES:
         return ExCommand(opcode, argument=arguments.read(Encoding.U16))
 
-    # The game reads the byte itself so no prefix can replace it
+    # This operand is always read literally. Argument prefixes do not apply.
     if opcode in dialect.byte_ex_opcodes:
         return ExCommand(opcode, argument=reader.u8())
 
@@ -387,12 +380,7 @@ def _read_value(reader: BinaryReader, encoding: Encoding | None) -> int:
         if not byte & MORE_BYTES:
             return value
 
-    raise FormatError("A variable length number is too long.", offset=start)
-
-
-#
-# Encoding
-#
+    raise FormatError("variable-length integer exceeds four bytes", offset=start)
 
 
 def encode(sequence: Sequence) -> tuple[bytes, dict[str, int]]:
@@ -408,7 +396,7 @@ def command_offsets(sequence: Sequence) -> list[int]:
 
 def encode_command(command: Command, dialect: Dialect = WII) -> bytes:
     if isinstance(command, Jump | OpenTrack):
-        raise WriteError("A jump can only be encoded as part of a sequence.")
+        raise WriteError("cannot encode a branch without its sequence and target offsets")
 
     return _Encoder([command], dialect).writer.getvalue()
 
@@ -424,7 +412,7 @@ class _Encoder:
 
         for item in items:
             if item in self._offsets_by_item:
-                raise WriteError("A sequence cannot contain the same item more than once")
+                raise WriteError("sequence contains the same command or data object more than once")
 
             self.offsets.append(self.writer.pos)
             self._offsets_by_item[item] = self.writer.pos
@@ -440,20 +428,17 @@ class _Encoder:
 
     def offset_of(self, command: Command | None) -> int:
         if command is None or command not in self._offsets_by_item:
-            raise WriteError("A jump or label points to a command outside the sequence")
+            raise WriteError("jump or label target is absent from the sequence")
 
         offset = self._offsets_by_item[command]
         if offset > MAX_OFFSET:
-            raise WriteError(f"The sequence is too long for offsets of {OFFSET_SIZE} bytes")
+            raise WriteError(f"sequence offset {offset:#x} exceeds the {OFFSET_SIZE}-byte address range")
 
         return offset
 
 
 def _write_command(
-    writer: BinaryWriter,
-    command: Command,
-    jumps: list[tuple[int, Command | None]],
-    dialect: Dialect,
+    writer: BinaryWriter, command: Command, jumps: list[tuple[int, Command | None]], dialect: Dialect
 ) -> None:
     if command.conditional:
         _write_opcode(writer, Opcode.IF, dialect)
@@ -469,7 +454,7 @@ def _write_command(
 
     if isinstance(command, Note):
         if not 0 <= command.key <= MAX_KEY:
-            raise WriteError(f"Key {command.key} is outside the notes 0 to {MAX_KEY}.")
+            raise WriteError(f"note key must be 0..{MAX_KEY}, got {command.key!r}")
 
         writer.u8(command.key)
         writer.u8(command.velocity)
@@ -484,7 +469,7 @@ def _write_command(
     elif isinstance(command, Simple):
         _write_simple(writer, command, dialect)
     else:
-        raise WriteError(f"The command type {type(command).__name__} is unknown.")
+        raise WriteError(f"unsupported command type {type(command).__name__!r}")
 
 
 def _write_opcode(writer: BinaryWriter, opcode: int, dialect: Dialect) -> None:
@@ -493,7 +478,7 @@ def _write_opcode(writer: BinaryWriter, opcode: int, dialect: Dialect) -> None:
         byte = opcodes.bytes.get(opcode)
         if byte is None:
             name = _NAMES.get(opcode, f"opcode 0x{opcode:02X}")
-            raise WriteError(f"The {dialect.name}'s sequences have no {name}.")
+            raise WriteError(f"command {name!r} is unavailable in {dialect.name!r} sequences")
 
         opcode = byte
 
@@ -511,32 +496,29 @@ def _main_argument(command: Command) -> Argument | None:
 
 
 def _write_jump(
-    writer: BinaryWriter,
-    command: Jump | OpenTrack,
-    jumps: list[tuple[int, Command | None]],
-    dialect: Dialect,
+    writer: BinaryWriter, command: Jump | OpenTrack, jumps: list[tuple[int, Command | None]], dialect: Dialect
 ) -> None:
     if isinstance(command, OpenTrack):
         _write_opcode(writer, Opcode.OPEN_TRACK, dialect)
         writer.u8(command.track)
     else:
         if command.opcode not in (Opcode.JUMP, Opcode.CALL):
-            raise WriteError("A jump command must use the JUMP or CALL opcode.")
+            raise WriteError(f"branch opcode must be JUMP or CALL, got {command.opcode:#x}")
 
         _write_opcode(writer, command.opcode, dialect)
 
-    # The offset is filled in once every command has one
+    # Forward targets have no offset until the full command list has been written.
     jumps.append((writer.pos, command.target))
     writer.zeros(OFFSET_SIZE)
 
 
 def _write_ex_command(writer: BinaryWriter, command: ExCommand, dialect: Dialect) -> None:
     if command.variable is not None and command.opcode not in VARIABLE_EX_OPCODES:
-        raise WriteError(f"Extended command 0x{command.opcode:02X} takes no variable.")
+        raise WriteError(f"extended opcode {command.opcode:#x} does not accept variable {command.variable!r}")
 
     if command.opcode in dialect.byte_ex_opcodes:
         if not isinstance(command.argument, int):
-            raise WriteError(f"Extended command 0x{command.opcode:02X} needs a byte, which no prefix can replace")
+            raise WriteError(f"extended opcode {command.opcode:#x} requires a literal byte, got {command.argument!r}")
 
         writer.u8(Opcode.EX_COMMAND)
         writer.u8(command.opcode)
@@ -546,17 +528,17 @@ def _write_ex_command(writer: BinaryWriter, command: ExCommand, dialect: Dialect
     _write_ex_opcode(writer, command.opcode, dialect)
     if command.opcode in VARIABLE_EX_OPCODES:
         if command.variable is None or command.argument is None:
-            raise WriteError(f"Extended command 0x{command.opcode:02X} needs a variable")
+            raise WriteError(f"extended opcode {command.opcode:#x} requires a variable and argument")
 
         writer.u8(command.variable)
         _write_argument(writer, command.argument, Encoding.S16)
     elif command.opcode in U16_EX_OPCODES:
         if command.argument is None:
-            raise WriteError(f"Extended command 0x{command.opcode:02X} needs an argument")
+            raise WriteError(f"extended opcode {command.opcode:#x} requires an argument")
 
         _write_argument(writer, command.argument, Encoding.U16)
     elif command.argument is not None:
-        raise WriteError(f"Extended command 0x{command.opcode:02X} takes no argument")
+        raise WriteError(f"extended opcode {command.opcode:#x} does not accept argument {command.argument!r}")
 
 
 def _write_ex_opcode(writer: BinaryWriter, opcode: int, dialect: Dialect) -> None:
@@ -566,11 +548,11 @@ def _write_ex_opcode(writer: BinaryWriter, opcode: int, dialect: Dialect) -> Non
         writer.u8(opcode)
         return
 
-    # The DS's commands with variables have opcodes of their own
+    # Nitro variable operations omit the extended-command prefix.
     byte = opcodes.ex_bytes.get(opcode)
     if byte is None:
         name = _EX_NAMES.get(opcode, f"extended opcode 0x{opcode:02X}")
-        raise WriteError(f"The {dialect.name}'s sequences have no {name}.")
+        raise WriteError(f"command {name!r} is unavailable in {dialect.name!r} sequences")
 
     writer.u8(byte)
 
@@ -578,21 +560,21 @@ def _write_ex_opcode(writer: BinaryWriter, opcode: int, dialect: Dialect) -> Non
 def _write_simple(writer: BinaryWriter, command: Simple, dialect: Dialect) -> None:
     opcode = command.opcode
     if opcode <= MAX_KEY or opcode in _OWN_KINDS:
-        raise WriteError(f"Opcode 0x{opcode:02X} needs its own kind of command.")
+        raise WriteError(f"opcode {opcode:#x} requires its dedicated command class")
 
     if command.time is not None and opcode not in U8_OPCODES:
-        raise WriteError(f"Command 0x{opcode:02X} can't take a time.")
+        raise WriteError(f"opcode {opcode:#x} does not accept duration {command.time!r}")
 
     encoding = encoding_of(opcode)
     if encoding is None:
         if command.argument is not None:
-            raise WriteError(f"Command 0x{opcode:02X} takes no argument.")
+            raise WriteError(f"opcode {opcode:#x} does not accept argument {command.argument!r}")
 
         _write_opcode(writer, opcode, dialect)
         return
 
     if command.argument is None:
-        raise WriteError(f"Command 0x{opcode:02X} needs an argument.")
+        raise WriteError(f"opcode {opcode:#x} requires an argument")
 
     _write_opcode(writer, opcode, dialect)
     _write_argument(writer, command.argument, encoding)
@@ -601,16 +583,7 @@ def _write_simple(writer: BinaryWriter, command: Simple, dialect: Dialect) -> No
 
 
 _OWN_KINDS = frozenset(
-    {
-        Opcode.OPEN_TRACK,
-        Opcode.JUMP,
-        Opcode.CALL,
-        Opcode.EX_COMMAND,
-        Opcode.ALLOC_TRACK,
-        *_SOURCES,
-        *_TIMES,
-        Opcode.IF,
-    }
+    {Opcode.OPEN_TRACK, Opcode.JUMP, Opcode.CALL, Opcode.EX_COMMAND, Opcode.ALLOC_TRACK, *_SOURCES, *_TIMES, Opcode.IF}
 )
 
 
@@ -624,9 +597,7 @@ def _time_prefix(time: Argument) -> int:
     return Opcode.TIME
 
 
-def _write_argument(
-    writer: BinaryWriter, argument: Argument, encoding: Encoding
-) -> None:
+def _write_argument(writer: BinaryWriter, argument: Argument, encoding: Encoding) -> None:
     if isinstance(argument, Random):
         writer.s16(argument.minimum)
         writer.s16(argument.maximum)
@@ -646,7 +617,7 @@ def _write_argument(
 
 def _variable_length(value: int) -> bytes:
     if not 0 <= value <= Encoding.VARIABLE_LENGTH.maximum:
-        raise WriteError(f"{value} doesn't fit into a variable length number.")
+        raise WriteError(f"variable-length integer must be 0..0x0fffffff, got {value!r}")
 
     groups = []
     while True:
@@ -655,6 +626,6 @@ def _variable_length(value: int) -> bytes:
         if not value:
             break
 
-    # The most significant group comes first and all but the last are marked
+    # Variable-length integers store high groups first. The high bit marks a following group.
     groups.reverse()
     return bytes([group | MORE_BYTES for group in groups[:-1]] + [groups[-1]])

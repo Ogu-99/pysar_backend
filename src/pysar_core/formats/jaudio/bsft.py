@@ -1,3 +1,9 @@
+"""Read and write JAudio stream-path tables.
+
+read() resolves BSFT offsets to stream filenames. write() packs the supported path-table layout.
+size_of() locates the end of a table embedded in a larger resource.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, align_up
@@ -44,14 +50,14 @@ def read(data: Buffer) -> Bsft:
     for offset in sorted(stored):
         path = stored[offset]
         if offset != position or path in table.pool:
-            raise UnsupportedError("Tables of stream files laid out otherwise aren't supported", offset=offset)
+            raise UnsupportedError("tables of stream files laid out otherwise aren't supported", offset=offset)
 
         table.pool.append(path)
         position += len(path.encode(PATH_ENCODING)) + 1
 
     padding = reader.view_at(position, reader.size - position)
     if reader.size not in (position, align_up(position, ALIGNMENT)) or any(padding):
-        raise UnsupportedError("The stream path table has data after its names.")
+        raise UnsupportedError("the stream path table has data after its names")
 
     return table
 
@@ -79,7 +85,7 @@ def write(table: Bsft) -> bytes:
 
 def _reader(data: Buffer) -> BinaryReader:
     if not is_bsft(data):
-        raise FormatError("Not a table of stream files: it doesn't start with bsft")
+        raise FormatError("not a table of stream files: it doesn't start with bsft")
 
     return BinaryReader(data, ByteOrder.BIG)
 

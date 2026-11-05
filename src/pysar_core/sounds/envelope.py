@@ -1,3 +1,9 @@
+"""Translate Nintendo envelope settings into levels and timing.
+
+Adapters and renderers use these calculations for envelope values from 0 through 127. Timing helpers return
+milliseconds.
+"""
+
 import math
 
 MAX_VALUE = 127
@@ -8,11 +14,9 @@ ATTACK_DONE = -1 / 32
 ATTACK_STEPS = 256
 ATTACK_ROOT = 5
 FIRST_TABLE_ATTACK = 109
-FASTEST_ATTACK_STEPS = (
-    0, 1, 5, 14, 26, 38, 51, 63, 73, 84, 92, 100, 109, 116, 123, 127, 132, 137, 143,
-)
+FASTEST_ATTACK_STEPS = (0, 1, 5, 14, 26, 38, 51, 63, 73, 84, 92, 100, 109, 116, 123, 127, 132, 137, 143)
 
-# A hold lasts (hold + 1)² / 4 milliseconds, rounded down.
+# NintendoWare rounds hold durations down to whole milliseconds.
 HOLD_DIVISOR = 4
 SUSTAIN_SCALE = 400
 LOWEST_SUSTAIN_LEVELS = {0: -723, 1: -722}
@@ -22,7 +26,7 @@ LINEAR_FALL_BELOW = 50
 
 def _check(value: int) -> None:
     if not 0 <= value <= MAX_VALUE:
-        raise ValueError(f"Envelope values go from 0 to {MAX_VALUE}, not {value}.")
+        raise ValueError(f"envelope value must be from 0 through {MAX_VALUE}, got {value!r}")
 
 
 def attack_factor(attack: int) -> float:

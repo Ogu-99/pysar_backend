@@ -1,9 +1,15 @@
+"""Reproduce the JAudio1 random generator and parameter scale.
+
+Jai1Random advances the engine's 32-bit generator state. Timed parameters use PARAMETER_SCALE when converting between
+stored integers and normalized values. JAudio2 uses different constants and a different generator.
+"""
+
 from pysar_core.sequence.variables import s32
 
-# A timed parameter stores its value in 32768ths.
+# Timed parameter integers use a scale of 32768 per unit.
 PARAMETER_SCALE = 32768.0
 
-# The state JAudio1's generator starts with
+# This seed matches a newly started JAudio1 engine.
 RANDOM_STARTS = (0x0001000, 0x0005555)
 RANDOM_V0 = 0x13579BDE
 RANDOM_V1 = 0x98765432 - (1 << 32)

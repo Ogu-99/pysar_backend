@@ -1,14 +1,14 @@
+"""Read and write Nintendo DS sequence files.
+
+read() extracts SSEQ bytecode from its DATA block. write() wraps bytecode in the supported Nitro file layout.
+Instruction decoding belongs to sequence.bytecode.
+"""
+
 from dataclasses import dataclass
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer
 from pysar_core.errors import UnsupportedError
-from pysar_core.formats.nitro.common import (
-    BLOCK_ALIGNMENT,
-    FileHeader,
-    read_blocks,
-    write_block,
-    write_file_header,
-)
+from pysar_core.formats.nitro.common import BLOCK_ALIGNMENT, FileHeader, read_blocks, write_block, write_file_header
 from pysar_core.platform import ByteOrder
 from pysar_core.versions import Version, VersionRange
 
@@ -26,11 +26,6 @@ class Sseq:
     version: Version = VERSIONS.newest
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Sseq:
     reader = BinaryReader(data, ByteOrder.LITTLE)
     header = FileHeader.read(reader, MAGIC, VERSIONS)
@@ -38,17 +33,13 @@ def read(data: Buffer) -> Sseq:
 
     base_offset = reader.u32_at(data_block.body)
     if base_offset != SEQUENCE_DATA_OFFSET:
-        raise UnsupportedError(f"Bytecode that doesn't start right after its offset isn't"
-                               f" supported (at 0x{base_offset:X})")
+        raise UnsupportedError(
+            f"bytecode that doesn't start right after its offset isn't supported (at 0x{base_offset:X})"
+        )
 
     code_size = data_block.offset + data_block.size - SEQUENCE_DATA_OFFSET
     sequence_data = reader.view_at(SEQUENCE_DATA_OFFSET, code_size)
     return Sseq(sequence_data, header.version)
-
-
-#
-# Writing
-#
 
 
 def write(sseq: Sseq) -> bytes:

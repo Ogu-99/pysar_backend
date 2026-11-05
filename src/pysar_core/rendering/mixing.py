@@ -1,23 +1,22 @@
+"""Mix renderers that share one playback clock.
+
+MixRenderer takes loop boundaries and completion timing from its lead renderer. Other layers can keep playing release
+tails after the lead finishes.
+"""
+
 from array import array
 from collections.abc import Generator, Sequence
 
-from pysar_core.rendering.engine import (
-    DEFAULT_PAN_CURVE,
-    DEFAULT_PAN_MODE,
-    LoopPass,
-    Loops,
-    Renderer,
-)
+from pysar_core.rendering.engine import DEFAULT_PAN_CURVE, DEFAULT_PAN_MODE, LoopPass, Loops, Renderer
 
 
 class MixRenderer(Renderer):
     def __init__(self, lead: Renderer, others: Sequence[Renderer]) -> None:
-        if any(
-            other.system.sample_rate != lead.system.sample_rate
-            or other.system.frame_samples != lead.system.frame_samples
-            for other in others
-        ):
-            raise ValueError("Mixed renderers must use the same sample rate and frame size.")
+        lead_clock = (lead.system.sample_rate, lead.system.frame_samples)
+        for other in others:
+            clock = (other.system.sample_rate, other.system.frame_samples)
+            if clock != lead_clock:
+                raise ValueError(f"mixed renderer clock {clock!r} differs from lead clock {lead_clock!r}")
 
         super().__init__(1.0, DEFAULT_PAN_MODE, DEFAULT_PAN_CURVE, lead.system)
         self.lead = lead
@@ -56,7 +55,6 @@ class MixRenderer(Renderer):
 
         size = len(piece) or frames * self._frame_size
         if self.lead.finished and not piece:
-            # The others fade out after the lead ended
             mixed = self._mixed(b"", size)
             self.frame += len(mixed) // self._frame_size
             return mixed

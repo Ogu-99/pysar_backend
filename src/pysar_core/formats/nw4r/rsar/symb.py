@@ -1,3 +1,9 @@
+"""Read and write Wii archive names and lookup trees.
+
+read_symb() loads SYMB strings and the search nodes for named items. write_symb() rebuilds the tables.
+Archive item records refer to the strings by index.
+"""
+
 from dataclasses import field
 from typing import TYPE_CHECKING
 
@@ -22,11 +28,6 @@ TRIE_FIELDS = (
 )
 
 
-#
-# Structs
-#
-
-
 class _SymbolHeader(Struct, size=0x14):
     string_table_offset: u32 = 0
     sound_trie_offset: u32 = 0
@@ -45,11 +46,6 @@ class _StoredTrie(Struct):
     nodes: list[Node] = field(default_factory=list)
 
 
-#
-# Reading
-#
-
-
 def read_symb(reader: BinaryReader, body: int, rsar: "Rsar") -> None:
     header = _SymbolHeader()
     if STRING_TRIES.available_in(rsar.version):
@@ -59,9 +55,7 @@ def read_symb(reader: BinaryReader, body: int, rsar: "Rsar") -> None:
     offsets = table.string_offsets
     rsar.strings = [reader.cstring_at(body + offset) for offset in offsets]
 
-    trie_offsets = {
-        name: getattr(header, header_field) for name, header_field in TRIE_FIELDS
-    }
+    trie_offsets = {name: getattr(header, header_field) for name, header_field in TRIE_FIELDS}
     for name, offset in trie_offsets.items():
         if offset:
             rsar.tries[name] = _read_trie(reader, body + offset, len(rsar.strings))
@@ -92,11 +86,9 @@ def _read_trie(reader: BinaryReader, offset: int, string_count: int) -> StringTr
             continue
 
         if index >= len(trie.nodes):
-            raise FormatError(
-                f"String trie node {index} doesn't exist", offset=source_offset
-            )
+            raise FormatError(f"string trie node {index} doesn't exist", offset=source_offset)
         if index in active:
-            raise FormatError("A string trie contains a cycle", offset=source_offset)
+            raise FormatError("a string trie contains a cycle", offset=source_offset)
         if index in visited:
             continue
 
@@ -105,8 +97,8 @@ def _read_trie(reader: BinaryReader, offset: int, string_count: int) -> StringTr
         if node.is_leaf:
             if node.string_id >= string_count:
                 raise FormatError(
-                    f"String trie leaf refers to nonexistent string {node.string_id}",
-                    offset=node_offset + offset_of(Node, "string_id")
+                    f"string trie leaf refers to nonexistent string {node.string_id}",
+                    offset=node_offset + offset_of(Node, "string_id"),
                 )
             visited.add(index)
             continue
@@ -120,11 +112,6 @@ def _read_trie(reader: BinaryReader, offset: int, string_count: int) -> StringTr
     return trie
 
 
-#
-# Writing
-#
-
-
 def build_tries(rsar: "Rsar") -> dict[str, StringTrie]:
     if not STRING_TRIES.available_in(rsar.version):
         return {}
@@ -135,16 +122,16 @@ def build_tries(rsar: "Rsar") -> dict[str, StringTrie]:
             if string_id == NO_STRING:
                 continue
             if not 0 <= string_id < len(rsar.strings):
-                raise WriteError(f"The {kind} {item_id} refers to nonexistent string {string_id}")
+                raise WriteError(f"the {kind} {item_id} refers to nonexistent string {string_id}")
 
             name = rsar.strings[string_id]
             try:
                 encoded_name = name.encode("ascii")
-            except UnicodeEncodeError:
-                raise WriteError(f"The name {name!r} cannot be encoded as ASCII") from None
+            except UnicodeEncodeError as error:
+                raise WriteError(f"the name {name!r} cannot be encoded as ASCII") from error
 
             if b"\0" in encoded_name:
-                raise WriteError(f"The name {name!r} contains a zero byte")
+                raise WriteError(f"the name {name!r} contains a zero byte")
 
             entries.append((encoded_name, string_id, item_id))
 
@@ -177,9 +164,7 @@ def write_symb(writer: BinaryWriter, body: int, rsar: "Rsar") -> None:
         _write_tries(writer, body, string_table_offset, rsar)
 
 
-def _write_tries(
-    writer: BinaryWriter, body: int, string_table_offset: int, rsar: "Rsar"
-) -> None:
+def _write_tries(writer: BinaryWriter, body: int, string_table_offset: int, rsar: "Rsar") -> None:
     if rsar.layout.aligned_tries:
         writer.align(TRIE_ALIGNMENT, body)
 

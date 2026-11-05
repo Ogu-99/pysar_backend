@@ -8,15 +8,11 @@
 
 #define RANDOM_MASK 0xFFFFFFFFu
 
-//
-// Settings
-//
-
 static PyObject *setting(PyObject *settings, const char *name)
 {
     PyObject *value = PyDict_GetItemString(settings, name);
     if (value == NULL) {
-        PyErr_Format(PyExc_KeyError, "The player needs the setting %s", name);
+        PyErr_Format(PyExc_KeyError, "missing player setting '%s'", name);
     }
 
     return value;
@@ -42,26 +38,42 @@ static int read_dialect(JaiDialect *dialect, PyObject *settings)
     }
 
     if (!PyTuple_Check(header)) {
-        PyErr_SetString(PyExc_TypeError, "The dialect header must be a tuple");
+        PyErr_Format(PyExc_TypeError, "dialect must be a tuple, got %R", header);
         return -1;
     }
 
     int values[10];
-    if (!PyArg_ParseTuple(header, "iiiiiiiiii", &values[0], &values[1], &values[2], &values[3], &values[4],
-                          &values[5], &values[6], &values[7], &values[8], &values[9])) {
+    if (!PyArg_ParseTuple(header, "iiiiiiiiii", &values[0], &values[1], &values[2], &values[3], &values[4], &values[5],
+                          &values[6], &values[7], &values[8], &values[9])) {
         return -1;
     }
 
     for (int index = 0; index < 6; index += 2) {
         if (values[index] < 0 || values[index] > values[index + 1] || values[index + 1] > 256) {
-            PyErr_SetString(PyExc_ValueError, "The dialect's byte ranges must fit between 0 and 256");
+            PyErr_Format(PyExc_ValueError,
+                         "dialect range %d must satisfy 0 <= start <= stop <= 256, got start=%d stop=%d", index / 2,
+                         values[index], values[index + 1]);
             return -1;
         }
     }
 
-    if (values[6] < 0 || values[6] > 255 || values[7] < 0 || values[7] > 256 || values[8] < 0 ||
-        values[8] > 9 || values[9] < 0) {
-        PyErr_SetString(PyExc_ValueError, "The dialect's opcode or operand limits are invalid");
+    if (values[6] < 0 || values[6] > 255) {
+        PyErr_Format(PyExc_ValueError, "dialect first_opcode must be 0..255, got %d", values[6]);
+        return -1;
+    }
+
+    if (values[7] < 0 || values[7] > 256) {
+        PyErr_Format(PyExc_ValueError, "dialect extended_count must be 0..256, got %d", values[7]);
+        return -1;
+    }
+
+    if (values[8] < 0 || values[8] > 9) {
+        PyErr_Format(PyExc_ValueError, "dialect variable_length_bytes must be 0..9, got %d", values[8]);
+        return -1;
+    }
+
+    if (values[9] < 0) {
+        PyErr_Format(PyExc_ValueError, "dialect printf_buffer must be nonnegative, got %d", values[9]);
         return -1;
     }
 
@@ -82,21 +94,24 @@ static int read_dialect(JaiDialect *dialect, PyObject *settings)
     }
 
     if (size != 256 * (2 + JAI_MAX_OPERANDS)) {
-        PyErr_SetString(PyExc_ValueError, "The dialect's table has to describe 256 opcodes");
+        PyErr_Format(PyExc_ValueError, "dialect_info must contain %d bytes for 256 opcodes, got %zd",
+                     256 * (2 + JAI_MAX_OPERANDS), size);
         return -1;
     }
 
     for (int opcode = 0; opcode < 256; opcode++) {
         const uint8_t *entry = (const uint8_t *)bytes + opcode * (2 + JAI_MAX_OPERANDS);
         if (entry[0] > JAI_LAYOUT_CUSTOM || entry[1] > JAI_MAX_OPERANDS) {
-            PyErr_Format(PyExc_ValueError, "The dialect's opcode %d has an invalid layout or operand count",
-                         opcode);
+            PyErr_Format(PyExc_ValueError,
+                         "dialect opcode %d exceeds layout %d or operand count %d: layout=%d count=%d", opcode,
+                         JAI_LAYOUT_CUSTOM, JAI_MAX_OPERANDS, entry[0], entry[1]);
             return -1;
         }
 
         for (int index = 0; index < entry[1]; index++) {
             if (entry[index + 2] > JAI_REGISTER) {
-                PyErr_Format(PyExc_ValueError, "The dialect's opcode %d has an invalid operand kind", opcode);
+                PyErr_Format(PyExc_ValueError, "dialect opcode %d operand %d kind must be 0..%d, got %d", opcode, index,
+                             JAI_REGISTER, entry[index + 2]);
                 return -1;
             }
         }
@@ -150,7 +165,7 @@ static int read_paths(JaiCore *core, PyObject *settings)
 static int read_pair(PyObject *pair, long long *key, long long *value)
 {
     if (!PyTuple_Check(pair)) {
-        PyErr_SetString(PyExc_TypeError, "A setting's key and value must be a tuple");
+        PyErr_Format(PyExc_TypeError, "expected a key/value tuple, got %R", pair);
         return -1;
     }
 
@@ -168,7 +183,8 @@ static int read_pairs(PyObject *settings, const char *name, int64_t *keys, int64
     Py_ssize_t size = PySequence_Size(pairs);
     if (size < 0 || size > most) {
         if (!PyErr_Occurred()) {
-            PyErr_Format(PyExc_ValueError, "Too many %s", name);
+            PyErr_Format(PyExc_ValueError, "setting '%s' accepts at most %lld entries, got %zd", name, (long long)most,
+                         size);
         }
 
         return -1;
@@ -203,7 +219,7 @@ int jai_read_settings(JaiPlayerObject *player, PyObject *settings)
     }
 
     if (generation != JAI_GENERATION_1 && generation != JAI_GENERATION_2) {
-        PyErr_SetString(PyExc_ValueError, "The player's generation must be 1 or 2");
+        PyErr_Format(PyExc_ValueError, "generation must be 1 or 2, got %lld", (long long)generation);
         return -1;
     }
 
@@ -211,7 +227,7 @@ int jai_read_settings(JaiPlayerObject *player, PyObject *settings)
     PyObject *data = setting(settings, "data");
     if (data == NULL || !PyBytes_Check(data)) {
         if (!PyErr_Occurred()) {
-            PyErr_SetString(PyExc_TypeError, "The player's data has to be bytes");
+            PyErr_Format(PyExc_TypeError, "player data must be bytes, got %R", data);
         }
 
         return -1;
@@ -237,7 +253,7 @@ int jai_read_settings(JaiPlayerObject *player, PyObject *settings)
     }
 
     if (!isfinite(core->subframe_seconds) || core->subframe_seconds <= 0.0) {
-        PyErr_SetString(PyExc_ValueError, "The subframe duration must be finite and positive");
+        PyErr_Format(PyExc_ValueError, "subframe_seconds must be finite and positive, got %R", subframe);
         return -1;
     }
 
@@ -247,8 +263,7 @@ int jai_read_settings(JaiPlayerObject *player, PyObject *settings)
         integer_setting(settings, "ends_reported", &ends_reported) < 0 ||
         integer_setting(settings, "voice_limit", &core->voice_limit) < 0 ||
         integer_setting(settings, "start", &start) < 0 ||
-        read_pairs(settings, "ports", core->port_numbers, core->port_values, JAI_PORTS, &core->port_count) <
-            0) {
+        read_pairs(settings, "ports", core->port_numbers, core->port_values, JAI_PORTS, &core->port_count) < 0) {
         return -1;
     }
 
@@ -285,8 +300,7 @@ int jai_read_settings(JaiPlayerObject *player, PyObject *settings)
 
     if (generation == JAI_GENERATION_1) {
         core->clock_free = 1;
-        if (jai1_init_tables(core) < 0 || read_request(core, settings) < 0 ||
-            read_starts(core, settings) < 0) {
+        if (jai1_init_tables(core) < 0 || read_request(core, settings) < 0 || read_starts(core, settings) < 0) {
             if (!PyErr_Occurred()) {
                 PyErr_NoMemory();
             }
@@ -307,7 +321,7 @@ static int read_request(JaiCore *core, PyObject *settings)
     }
 
     if (!PyTuple_Check(request)) {
-        PyErr_SetString(PyExc_TypeError, "The player's request must be a tuple");
+        PyErr_Format(PyExc_TypeError, "player request must be a tuple, got %R", request);
         return -1;
     }
 
@@ -323,7 +337,7 @@ static int read_request(JaiCore *core, PyObject *settings)
     }
 
     if (depth > INT32_MAX) {
-        PyErr_SetString(PyExc_OverflowError, "The request's track path is too long");
+        PyErr_Format(PyExc_OverflowError, "request path exceeds %d track indexes, got %zd", INT32_MAX, depth);
         return -1;
     }
 
@@ -347,7 +361,7 @@ static int read_request(JaiCore *core, PyObject *settings)
     Py_ssize_t count = PySequence_Size(ports);
     if (count < 0 || count > 64) {
         if (!PyErr_Occurred()) {
-            PyErr_SetString(PyExc_ValueError, "A request writes 64 ports at most");
+            PyErr_Format(PyExc_ValueError, "request accepts at most 64 ports, got %zd", count);
         }
 
         return -1;
@@ -393,7 +407,8 @@ static int read_starts(JaiCore *core, PyObject *settings)
     }
 
     if (size % (Py_ssize_t)sizeof(int64_t) != 0 || size / (Py_ssize_t)sizeof(int64_t) != count) {
-        PyErr_SetString(PyExc_ValueError, "The starts of the items don't match their kinds");
+        PyErr_Format(PyExc_ValueError, "starts requires %zd bytes for %zd item kinds, got %zd",
+                     count * (Py_ssize_t)sizeof(int64_t), count, size);
         return -1;
     }
 

@@ -1,3 +1,9 @@
+"""Read playable BWAV recordings from Alto resources.
+
+The sound adapter decodes PCM and compressed recordings. Playback needs the full recording when a resource contains only
+its prefetch data.
+"""
+
 from array import array
 from collections.abc import Sequence
 from typing import Any
@@ -12,33 +18,21 @@ from pysar_core.formats.support import Target
 from pysar_core.platform import ByteOrder, Family, Platform
 from pysar_core.sequence.languages import AnySequence
 from pysar_core.sounds.banks import Area, Bank, BankFiles, Program, ProgramKind
-from pysar_core.sounds.streams import (
-    Stream,
-    StreamLayout,
-    StreamTiming,
-    StreamTrack,
-    stereo_pairs,
-)
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData, WaveSoundEntry
 from pysar_core.sounds.waves import DSP_ADPCM, WaveReference, Waves
 
 WAVE_SOUND_ENTRY = WaveSoundEntry
-RECORDINGS_ONLY = "Only BWAV recordings are supported for Alto."
+RECORDINGS_ONLY = "playback for Alto supports only BWAV recordings"
 
 
 def stream_of(stream: bwav.Bwav) -> Stream:
-    if stream.prefetch or any(
-        channel.sample_count < channel.original_sample_count
-        for channel in stream.channels
-    ):
+    if stream.prefetch or any(channel.sample_count < channel.original_sample_count for channel in stream.channels):
         raise UnsupportedError(
-            "This BWAV contains only a prefetch prefix. Open its BARS beside the "
-            "game's Resource/Stream folder, or open the full external BWAV."
+            "recording contains only a prefetch prefix. Open its BARS beside Resource/Stream or open the full BWAV"
         )
 
-    decoded = [
-        _decode_channel(channel, stream.byte_order) for channel in stream.channels
-    ]
+    decoded = [_decode_channel(channel, stream.byte_order) for channel in stream.channels]
     timing = stream_timing(stream)
     audio = Audio(decoded, timing.sample_rate, timing.loop)
     audio.check()
@@ -50,8 +44,7 @@ def _decode_channel(channel: bwav.Channel, byte_order: ByteOrder) -> SampleArray
         return pcm.decode_pcm16(channel.samples, byte_order)
 
     if channel.codec == bwav.FORMAT_ADPCM:
-        # BWAV may omit the unused end of its final DSP frame. The
-        # decoder reads whole frames, but never emits those samples.
+        # The DSP decoder needs complete frames even when the recording ends inside one.
         frame_count = (channel.sample_count + dsp_adpcm.SAMPLES_PER_FRAME - 1) // dsp_adpcm.SAMPLES_PER_FRAME
         frame_bytes = frame_count * dsp_adpcm.FRAME_SIZE
         encoded = channel.samples
@@ -66,7 +59,7 @@ def _decode_channel(channel: bwav.Channel, byte_order: ByteOrder) -> SampleArray
         stream = nxopus.read(channel.samples)
         return nxopus.decode(stream, sample_count=channel.sample_count).channels[0]
 
-    raise UnsupportedError(f"BWAV codec {channel.codec} cannot play yet.")
+    raise UnsupportedError(f"unsupported BWAV codec {channel.codec!r}")
 
 
 def encode_opus(audio: Audio, *, bitrate: int = 96000) -> bytes:
@@ -103,13 +96,11 @@ def stream_timing(stream: bwav.Bwav) -> StreamTiming:
 
 def stream_layout(data: Buffer) -> StreamLayout:
     stream = bwav.read(data)
-    return StreamLayout(
-        Family.ALTO, Platform.SWITCH, len(stream.channels), stream_tracks(stream)
-    )
+    return StreamLayout(Family.ALTO, Platform.SWITCH, len(stream.channels), stream_tracks(stream))
 
 
 def keep_channels(stream: bwav.Bwav, channels: Sequence[int]) -> bwav.Bwav:
-    raise UnsupportedError("Selecting channels from BWAV recordings is not supported.")
+    raise UnsupportedError(f"cannot select channels {tuple(channels)!r} from BWAV recordings")
 
 
 def wave_audio(wave: Any) -> Audio:
@@ -168,9 +159,7 @@ def bank_of(bank: Any, waves: Waves) -> Bank:
     raise UnsupportedError(RECORDINGS_ONLY)
 
 
-def stored_region(
-    program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None
-) -> Any:
+def stored_region(program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None) -> Any:
     raise UnsupportedError(RECORDINGS_ONLY)
 
 
@@ -206,7 +195,5 @@ def wave_sound_data_of(data: Any, waves: Waves) -> WaveSoundData:
     raise UnsupportedError(RECORDINGS_ONLY)
 
 
-def write_bank(
-    bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, closely: bool = False
-) -> BankFiles:
+def write_bank(bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, closely: bool = False) -> BankFiles:
     raise UnsupportedError(RECORDINGS_ONLY)

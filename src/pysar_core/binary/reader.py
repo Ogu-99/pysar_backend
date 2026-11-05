@@ -1,3 +1,9 @@
+"""Read bounded values and strings from binary buffers.
+
+BinaryReader keeps a byte cursor and provides offset-based reads that leave it unchanged.
+Malformed data raises FormatError with its byte offset. Compiled struct formats are shared across readers.
+"""
+
 import builtins
 import mmap
 import struct
@@ -11,18 +17,25 @@ from pysar_core.platform import ByteOrder
 
 Buffer = bytes | bytearray | memoryview | mmap.mmap
 
-CSTRING_CHUNK = 64       # How many bytes cstring() looks at a time while searching for the terminator
-COMPILED_FORMATS = 1024  # How many compiled formats the program keeps
+CSTRING_CHUNK = 64
+COMPILED_FORMATS = 1024
 
 
 @lru_cache(maxsize=COMPILED_FORMATS)
 def compile_struct(byte_order: ByteOrder, fmt: str) -> struct.Struct:
-    """Return a compiled struct format"""
+    """Cache an explicitly ordered struct format without native alignment."""
     return struct.Struct(byte_order.value + fmt)
 
 
 class BinaryReader:
+    """Borrow a contiguous buffer for byte-oriented reads. Noncontiguous views are copied."""
+
     def __init__(self, data: Buffer, byte_order: ByteOrder = ByteOrder.BIG) -> None:
+        if isinstance(data, memoryview):
+            if not data.c_contiguous:
+                data = data.tobytes()
+            elif data.ndim != 1 or data.format != "B":
+                data = data.cast("B")
         self.data = data
         self.pos = 0
         self.byte_order = byte_order
@@ -48,26 +61,27 @@ class BinaryReader:
 
     def check(self, offset: int, length: int) -> None:
         if length < 0:
-            raise FormatError(f"Read length cannot be negative: {length}", offset=offset)
+            raise FormatError(f"read length must be nonnegative, got {length}", offset=offset)
 
         if offset < 0:
-            raise FormatError(f"Read offset cannot be negative: {offset}", offset=offset)
+            raise FormatError(f"read offset must be nonnegative, got {offset}", offset=offset)
 
         end_offset = offset + length
         if end_offset > len(self.data):
-            raise FormatError((
-                f"Cannot read {length} bytes: read ends at 0x{end_offset:X}, "
-                f"past the end of the {len(self.data)}-byte buffer"
-            ), offset=offset)
+            raise FormatError(
+                f"cannot read {length} bytes ending at 0x{end_offset:X}, buffer has {len(self.data)} bytes",
+                offset=offset,
+            )
 
     def seek(self, offset: int) -> None:
         if not 0 <= offset <= len(self.data):
-            raise FormatError(f"The offset is out of bounds (0x{len(self.data):X} bytes)", offset=offset)
+            raise FormatError(f"seek offset must be between 0 and {len(self.data)}, got {offset}", offset=offset)
 
         self.pos = offset
 
     @contextmanager
     def at(self, offset: int) -> Iterator[Self]:
+        """Restore the previous cursor after the block exits or raises."""
         previous = self.pos
         self.seek(offset)
 
@@ -104,7 +118,6 @@ class BinaryReader:
         return value
 
     def unpack(self, fmt: str) -> tuple[Any, ...]:
-        """Read several values at once"""
         values = self.unpack_at(self.pos, fmt)
         self.pos += self._struct(fmt).size
         return values
@@ -115,23 +128,25 @@ class BinaryReader:
         return data
 
     def magic(self) -> str:
-        """Read a four character signature"""
+        """Read four ASCII signature bytes. Non-ASCII bytes raise FormatError."""
         offset = self.pos
         raw = self.bytes(4)
         if not raw.isascii():
-            raise FormatError(f"Invalid signature {raw!r}", offset=offset)
+            raise FormatError(f"signature must contain four ASCII bytes, got {raw!r}", offset=offset)
 
         return raw.decode("ascii")
 
     def cstring(self, encoding: str = "ascii") -> str:
-        """Read a zero terminated string"""
+        """Read a terminated string and leave the cursor after its zero byte.
+
+        Missing terminators or undecodable bytes raise FormatError. Failed decoding leaves the cursor unchanged.
+        """
         start = self.pos
         end = self._find_terminator(start)
         try:
             text = bytes(self.data[start:end]).decode(encoding)
-        except UnicodeDecodeError:
-            # suppress chaining the exceptions
-            raise FormatError(f"Invalid string encoding ({encoding})", offset=start) from None
+        except UnicodeDecodeError as error:
+            raise FormatError(f"cannot decode string as {encoding!r}", offset=start) from error
 
         self.pos = end + 1
         return text
@@ -154,7 +169,7 @@ class BinaryReader:
         if not isinstance(data, memoryview):
             end = data.find(b"\0", start)
             if end < 0:
-                raise FormatError("The string has no terminator", offset=start)
+                raise FormatError("string has no terminator", offset=start)
 
             return end
 
@@ -167,7 +182,7 @@ class BinaryReader:
 
             position += len(chunk)
 
-        raise FormatError("The string has no terminator", offset=start)
+        raise FormatError("string has no terminator", offset=start)
 
     def unpack_at(self, offset: int, fmt: str) -> tuple[Any, ...]:
         compiled = self._struct(fmt)
@@ -179,20 +194,20 @@ class BinaryReader:
                 pass
 
         self.check(offset, compiled.size)
-        raise FormatError(f"Can't read {fmt!r}", offset=offset)
+        raise FormatError(f"cannot unpack format {fmt!r}", offset=offset)
 
     def byte_order_at(self, offset: int) -> ByteOrder:
         raw = self.bytes_at(offset, len(ByteOrder.BIG.bom))
         try:
             return ByteOrder.from_bom(raw)
-        except ValueError:
-            raise FormatError(f"Expected a byte order mark, got {raw.hex()}", offset=offset) from None
+        except ValueError as error:
+            raise FormatError(f"expected a byte order mark, got {raw!r}", offset=offset) from error
 
     def unpack_records_at(self, offset: int, fmt: str, count: int) -> list[tuple[Any, ...]]:
         return list(self.iter_records_at(offset, fmt, count))
 
     def iter_records_at(self, offset: int, fmt: str, count: int) -> Iterator[tuple[Any, ...]]:
-        """unpack records without copying it"""
+        """Iterate fixed-size records without moving the cursor or copying the buffer."""
         compiled = self._struct(fmt)
         return compiled.iter_unpack(self.view_at(offset, compiled.size * count))
 
@@ -201,12 +216,12 @@ class BinaryReader:
         value: int = self._u32.unpack_from(self.data, offset)[0]
         return value
 
-    # The method bytes() hides the built-in type from here on in the class
     def bytes_at(self, offset: int, count: int) -> builtins.bytes:
         self.check(offset, count)
         return bytes(self.data[offset : offset + count])
 
     def view_at(self, offset: int, count: int) -> memoryview:
+        """Return a byte view of a checked range. Release it before resizing or closing the backing buffer."""
         self.check(offset, count)
         return memoryview(self.data)[offset : offset + count]
 

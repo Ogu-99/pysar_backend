@@ -1,4 +1,8 @@
-# TODO DOCUMENT
+"""Analyze SEQ control flow with bounded call and loop stacks.
+
+follow() explores tracks from an entry point and records reachable commands and branches. The analysis accounts for
+track reopening and dialect-specific stack behavior. It does not render audio or evaluate arbitrary variables.
+"""
 
 import enum
 from collections.abc import Mapping
@@ -73,11 +77,7 @@ class Followed:
 
 
 def follow(
-    commands: list[Command | Data],
-    positions: Mapping[Command | Data, int],
-    depth: int,
-    marks_loops: bool,
-    first: int,
+    commands: list[Command | Data], positions: Mapping[Command | Data, int], depth: int, marks_loops: bool, first: int
 ) -> Followed:
     levels = _Levels(commands, positions, depth, marks_loops)
     reopened: set[int] = set()
@@ -106,11 +106,7 @@ def follow(
 
 class _Levels:
     def __init__(
-        self,
-        commands: list[Command | Data],
-        positions: Mapping[Command | Data, int],
-        depth: int,
-        marks_loops: bool,
+        self, commands: list[Command | Data], positions: Mapping[Command | Data, int], depth: int, marks_loops: bool
     ) -> None:
         self.commands = commands
         self.positions = positions
@@ -175,10 +171,6 @@ class _Levels:
 
         return does
 
-    #
-    # Tracks
-    #
-
     def tracks(self, first: int, reopened: set[int]) -> dict[int, tuple[_Level, _Reach]]:
         roots: dict[int, _Level] = {}
         reaches: dict[int, _Reach] = {}
@@ -190,9 +182,7 @@ class _Levels:
                 root.places = {state >> 1 for state in root.states}
                 reach = self._reach_of(root)
 
-                reach.opens = {
-                    place for place in reach.opens if self.opened[place] != track
-                }
+                reach.opens = {place for place in reach.opens if self.opened[place] != track}
                 reaches[track] = reach
 
             again: dict[int, set[State]] = {FIRST_TRACK: {first << 1 | 1}}
@@ -210,10 +200,6 @@ class _Levels:
                 return {track: (roots[track], reaches[track]) for track in roots}
 
             starts = again
-
-    #
-    # Levels
-    #
 
     def level(self, key: Key) -> _Level:
         level = self.levels.get(key)
@@ -276,13 +262,7 @@ class _Levels:
                 level.fins |= 1 << result
 
     def _deeper(
-        self,
-        level: _Level,
-        frame: Frame | None,
-        depth: int,
-        place: int,
-        result: int,
-        pending: list[State],
+        self, level: _Level, frame: Frame | None, depth: int, place: int, result: int, pending: list[State]
     ) -> None:
         kind = self.loops.get(place, FrameKind.CALL)
         if kind is FrameKind.CALL:
@@ -296,15 +276,8 @@ class _Levels:
             else:
                 self._return(level, frame, where, after, pending)
 
-    def _return(
-        self,
-        level: _Level,
-        frame: Frame | None,
-        place: int,
-        result: int,
-        pending: list[State],
-    ) -> None:
-        # Marked stacks discard loops on the way back to the last call.
+    def _return(self, level: _Level, frame: Frame | None, place: int, result: int, pending: list[State]) -> None:
+        # A marked return removes nested loop frames before resuming the last call.
         if frame is None:
             pending.append((place + 1) << 1 | result)
         elif frame.kind is FrameKind.CALL or not self.marks_loops:
@@ -313,14 +286,7 @@ class _Levels:
         else:
             level.exits.add((_Leaving.RETURNING, place, result))
 
-    def _loop_end(
-        self,
-        level: _Level,
-        frame: Frame | None,
-        place: int,
-        result: int,
-        pending: list[State],
-    ) -> None:
+    def _loop_end(self, level: _Level, frame: Frame | None, place: int, result: int, pending: list[State]) -> None:
         calls = frame is not None and frame.kind is FrameKind.CALL
         if frame is None or (calls and self.marks_loops):
             pending.append((place + 1) << 1 | result)
@@ -332,14 +298,8 @@ class _Levels:
             level.exits.add((_Leaving.GOING_ON, place + 1, result))
 
     def _branch(self, place: int, target: int) -> None:
-        if self.branching[place] and (
-            target != place + 1 or target == self.jumps_to[place]
-        ):
+        if self.branching[place] and (target != place + 1 or target == self.jumps_to[place]):
             self.branches.add((place, target))
-
-    #
-    # Reaches
-    #
 
     def _reach_of(self, level: _Level) -> _Reach:
         reach = _Reach(set(), 0, set(), set())
@@ -351,9 +311,7 @@ class _Levels:
             reach.fins |= current.fins
             reach.opens |= current.opens
             reach.executed.update(
-                place
-                for place in current.places
-                if not self.conditional[place] or (place << 1 | 1) in current.states
+                place for place in current.places if not self.conditional[place] or (place << 1 | 1) in current.states
             )
             for key in current.children:
                 if key not in seen:
@@ -371,13 +329,7 @@ class _Levels:
 
         return opens
 
-    #
-    # Moves, for _Reopening
-    #
-
-    def moves(
-        self, frame: Frame | None, depth: int, place: int, results: int
-    ) -> tuple[list[int], list[Exit]]:
+    def moves(self, frame: Frame | None, depth: int, place: int, results: int) -> tuple[list[int], list[Exit]]:
         going: list[int] = []
         exits: list[Exit] = []
         what = self.does[place]
@@ -409,7 +361,6 @@ class _Levels:
         elif what is _Does.RET:
             self._moved_back(frame, place, going, exits)
         elif frame is None or (frame.kind is FrameKind.CALL and self.marks_loops):
-            # loop_end without a loop to repeat
             going.append(place + 1)
         else:
             going.append(frame.position)
@@ -418,9 +369,7 @@ class _Levels:
 
         return going, exits
 
-    def _moved_back(
-        self, frame: Frame | None, place: int, going: list[int], exits: list[Exit]
-    ) -> None:
+    def _moved_back(self, frame: Frame | None, place: int, going: list[int], exits: list[Exit]) -> None:
         if frame is None:
             going.append(place + 1)
         elif frame.kind is FrameKind.CALL or not self.marks_loops:
@@ -437,11 +386,6 @@ _SIMPLE: dict[int, _Does] = {
 }
 
 
-#
-# Tracks that are opened again
-#
-
-
 Annotated = tuple[Frame, int, int] | int
 Chain = tuple[Annotated, "Chain | None"]
 
@@ -453,9 +397,7 @@ class _Openers:
 
 
 class _Reopening:
-    def __init__(
-        self, levels: _Levels, tracks: dict[int, tuple[_Level, _Reach]]
-    ) -> None:
+    def __init__(self, levels: _Levels, tracks: dict[int, tuple[_Level, _Reach]]) -> None:
         self.levels = levels
         self.tracks = tracks
         self.openers: dict[int, _Openers] = {}
@@ -468,11 +410,7 @@ class _Reopening:
     def reopened(self) -> set[int]:
         reopened: set[int] = set()
         while True:
-            more = {
-                track
-                for track in self.openers
-                if track not in reopened and self._again(track, reopened)
-            }
+            more = {track for track in self.openers if track not in reopened and self._again(track, reopened)}
             if not more:
                 return reopened
 
@@ -520,12 +458,7 @@ class _Reopening:
             layer = deeper
 
     @staticmethod
-    def _children(
-        keys: set[Key],
-        chain: Chain,
-        count: int,
-        layer: dict[Annotated, tuple[int, Chain]],
-    ) -> None:
+    def _children(keys: set[Key], chain: Chain, count: int, layer: dict[Annotated, tuple[int, Chain]]) -> None:
         results: dict[tuple[Frame, int], int] = {}
         for frame, depth, result in keys:
             results[frame, depth] = results.get((frame, depth), 0) | 1 << result
@@ -572,13 +505,7 @@ class _Reopening:
 
         return False
 
-    def _land(
-        self,
-        stack: list[Annotated],
-        depth: int,
-        exits: list[Exit],
-        landing: dict[int, set[int]],
-    ) -> None:
+    def _land(self, stack: list[Annotated], depth: int, exits: list[Exit], landing: dict[int, set[int]]) -> None:
         for leaving, place, _ in exits:
             if leaving is _Leaving.GOING_ON:
                 landing.setdefault(depth - 1, set()).add(place)
@@ -628,12 +555,7 @@ class _Reopening:
             states = self.tracks[annotated][0].states
         else:
             frame, depth, started = annotated
-            states = set().union(
-                *(
-                    self.levels.level((frame, depth, result)).states
-                    for result in _results(started)
-                )
-            )
+            states = set().union(*(self.levels.level((frame, depth, result)).states for result in _results(started)))
 
         results: dict[int, int] = {}
         for state in states:

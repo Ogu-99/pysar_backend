@@ -1,3 +1,9 @@
+"""Describe console playback clocks and voice behavior.
+
+SOUND_SYSTEMS provides family defaults. SoundSystem.best_at() chooses a frame size for a requested sample rate while
+preserving the update interval as closely as possible.
+"""
+
 import math
 import struct
 from collections.abc import Mapping
@@ -43,7 +49,7 @@ class SoundSystem:
 
     @property
     def jaudio_voices(self) -> bool:
-        """Whether either JAudio generation supplies the voice engine."""
+        """Return whether this system uses a JAudio voice implementation."""
         return self.jaudio1_voices or self.jaudio2_voices
 
     @property
@@ -67,11 +73,13 @@ class SoundSystem:
 
     def best_at(self, sample_rate: float) -> Self:
         if not math.isfinite(sample_rate) or sample_rate <= 0:
-            raise ValueError("The rendering sample rate must be finite and positive.")
+            raise ValueError(f"rendering sample_rate must be finite and positive, got {sample_rate!r}")
 
         frame_samples = round(self.frame_seconds * sample_rate)
         if not 1 <= frame_samples <= MAX_FRAME_SAMPLES:
-            raise ValueError(f"{self.name} can't render at {sample_rate} Hz.")
+            raise ValueError(
+                f"rate {sample_rate!r} Hz needs {frame_samples} samples per frame, expected 1-{MAX_FRAME_SAMPLES}"
+            )
 
         return replace(self, sample_rate=sample_rate, frame_samples=frame_samples, sinc_resampling=True)
 

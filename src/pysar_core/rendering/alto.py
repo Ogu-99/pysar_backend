@@ -1,3 +1,9 @@
+"""Render live Alto events as changing layers of recordings.
+
+LiveRenderer advances the event runtime during audio reads. Property updates and stop requests are queued under a lock.
+snapshot() returns a detached view of published playback state.
+"""
+
 import copy
 import threading
 from collections import OrderedDict
@@ -48,16 +54,9 @@ class _Voice:
 
 class LiveRenderer(Renderer):
     def __init__(
-        self,
-        project: "Project",
-        event: str,
-        properties: Mapping[str, Scalar] | None = None,
-        *,
-        seed: int = 0,
+        self, project: "Project", event: str, properties: Mapping[str, Scalar] | None = None, *, seed: int = 0
     ) -> None:
-        super().__init__(
-            1.0, DEFAULT_PAN_MODE, DEFAULT_PAN_CURVE, SOUND_SYSTEMS[Family.ALTO]
-        )
+        super().__init__(1.0, DEFAULT_PAN_MODE, DEFAULT_PAN_CURVE, SOUND_SYSTEMS[Family.ALTO])
 
         self._project = project
         self._event = event
@@ -71,21 +70,15 @@ class LiveRenderer(Renderer):
         self._loaded = False
         self._failure: Exception | None = None
         self._stop_requested = False
-        self._runtime = Runtime(
-            project.catalog, event, properties, seed=seed, duration=self._duration
-        )
+        self._runtime = Runtime(project.catalog, event, properties, seed=seed, duration=self._duration)
 
         self._problems: list[str] = []
-        self._warnings = [
-            "Game bus routing, ducking and spatial mixing are not simulated."
-        ]
+        self._warnings = ["game bus routing and ducking are not simulated. Spatial mixing is also omitted"]
 
-        if any(
-            node.settings.get("SyncGroupHash") for node in self._runtime.event.nodes
-        ):
+        if any(node.settings.get("SyncGroupHash") for node in self._runtime.event.nodes):
             self._warnings.append(
-                "Sync groups are not simulated: new recordings begin at StartOffset; "
-                "continuing layers keep their playback position."
+                "sync groups are not simulated. New recordings begin at StartOffset. "
+                "Continuing layers keep their playback position"
             )
 
         self._snapshot: dict[str, object] = {}
@@ -93,9 +86,7 @@ class LiveRenderer(Renderer):
 
     @property
     def finished(self) -> bool:
-        return self._failure is not None or (
-            self._loaded and self._runtime.finished and not self._voices
-        )
+        return self._failure is not None or (self._loaded and self._runtime.finished and not self._voices)
 
     def loop_end(self, loops: int) -> int | None:
         return None
@@ -106,7 +97,7 @@ class LiveRenderer(Renderer):
     def update(self, properties: Mapping[str, Scalar]) -> int:
         with self._lock:
             if self._stop_requested or self._snapshot.get("ended"):
-                raise ValueError("The live event has ended.")
+                raise ValueError(f"live event {self._event!r} has ended")
 
             values = dict(properties)
             self._runtime.catalog.property_values(self._event, values)
@@ -171,33 +162,18 @@ class LiveRenderer(Renderer):
 
         stream = _offset(self._streams[action.node_id], action.offset * layer.pitch)
         tracks = [
-            StreamRenderer(
-                stream,
-                tracks=1 << i,
-                volume=layer.volume,
-                pitch=layer.pitch,
-                system=self.system,
-            )
+            StreamRenderer(stream, tracks=1 << i, volume=layer.volume, pitch=layer.pitch, system=self.system)
             for i in range(len(stream.tracks))
         ]
 
-        gain = _Ramp(
-            0.0 if action.fade_seconds else 1.0,
-            1.0,
-            action.time,
-            action.fade_seconds,
-        )
+        gain = _Ramp(0.0 if action.fade_seconds else 1.0, 1.0, action.time, action.fade_seconds)
 
-        self._voices[action.instance] = _Voice(
-            layer, tracks, gain, action.track_volumes, action.volume
-        )
+        self._voices[action.instance] = _Voice(layer, tracks, gain, action.track_volumes, action.volume)
 
     def _apply(self, actions: tuple[Action, ...]) -> None:
         for action in actions:
             if action.fade_seconds and action.fade_curve != "Linear":
-                raise UnsupportedError(
-                    f"Live rendering does not support fade curve {action.fade_curve!r}."
-                )
+                raise UnsupportedError(f"unsupported live fade curve {action.fade_curve!r}, expected 'Linear'")
 
             if action.kind == "start":
                 self._start(action)
@@ -217,7 +193,7 @@ class LiveRenderer(Renderer):
 
     def render(self, frames: int) -> bytes:
         if type(frames) is not int or frames < 0:
-            raise ValueError("The frame count must be a nonnegative integer.")
+            raise ValueError(f"frames must be a nonnegative integer, got {frames!r}")
 
         self.load()
         output: list[bytes] = []
@@ -251,11 +227,7 @@ class LiveRenderer(Renderer):
                     for index, track in enumerate(voice.tracks):
                         data = track.render(1)
                         data += bytes(self._frame_size - len(data))
-                        level = (
-                            voice.track_volumes[index]
-                            if index < len(voice.track_volumes)
-                            else 1.0
-                        )
+                        level = voice.track_volumes[index] if index < len(voice.track_volumes) else 1.0
                         parts.append(
                             (
                                 data,
@@ -290,9 +262,7 @@ class LiveRenderer(Renderer):
                     "nodeId": voice.layer.node_id,
                     "key": voice.layer.key,
                     "assetName": voice.layer.asset_name,
-                    "volume": voice.gain.at(self.frame * self.system.frame_seconds)
-                    * voice.volume
-                    * voice.layer.volume,
+                    "volume": voice.gain.at(self.frame * self.system.frame_seconds) * voice.volume * voice.layer.volume,
                 }
                 for voice in self._voices.values()
             ],
@@ -317,10 +287,7 @@ def _offset(stream: Stream, seconds: float) -> Stream:
     if loop is not None and position >= loop[0]:
         start, end = loop
         position = start + (position - start) % (end - start)
-        channels = [
-            channel[position:end] + channel[start:position]
-            for channel in audio.channels
-        ]
+        channels = [channel[position:end] + channel[start:position] for channel in audio.channels]
         loop = (0, end - start)
     else:
         position = min(position, audio.sample_count)

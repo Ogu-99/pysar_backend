@@ -1,3 +1,9 @@
+"""Decode JaiSeq command graphs and preserve their byte layout.
+
+decode() follows entry points and discovers referenced commands or tables. encode() writes a graph with resolved
+addresses. Raw data preserves unsupported layouts. Cached layouts assume their sequence is unchanged.
+"""
+
 import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -8,14 +14,7 @@ from pysar_core.platform import ByteOrder
 from pysar_core.sequence.commands import Command, Data
 from pysar_core.sequence.jaiseq.commands import Condition, Instruction, Item, JumpTable
 from pysar_core.sequence.jaiseq.dialect import JAUDIO2, Flow, JaiDialect, Points
-from pysar_core.sequence.jaiseq.stored import (
-    BYTE_ORDER,
-    MAX_OFFSET,
-    OFFSET_SIZE,
-    CommandWriter,
-    Found,
-    read_command,
-)
+from pysar_core.sequence.jaiseq.stored import BYTE_ORDER, MAX_OFFSET, OFFSET_SIZE, CommandWriter, Found, read_command
 
 
 @dataclass(slots=True, weakref_slot=True)
@@ -48,18 +47,9 @@ def references_of(item: Item) -> list[Item]:
         return list(item.targets)
 
     if isinstance(item, Instruction):
-        return [
-            operand
-            for operand in item.operands
-            if isinstance(operand, Command | Data | JumpTable)
-        ]
+        return [operand for operand in item.operands if isinstance(operand, Command | Data | JumpTable)]
 
     return []
-
-
-#
-# Decoding
-#
 
 
 def decode(
@@ -88,8 +78,7 @@ def decode_placed(
     decoder.trim_tables()
     sequence, offsets = decoder.sequence(labels, tables=True)
 
-    # Decoding keeps whatever encoding needs to give back the same bytes, so
-    # the layout of the sequence is the bytecode it was decoded from
+    # Preserve stored encodings so decoded offsets remain valid until the graph is edited.
     _keep(sequence, (bytes(decoder.view), dict(labels), offsets))
     return sequence, offsets
 
@@ -120,7 +109,7 @@ class _Decoder:
         self.waiting: list[tuple[int, int]] = []
         self.broken: set[int] = set()
         self.tables: dict[int, _Table] = {}
-        # Where commands read data
+        # Data references prevent their payloads from being decoded as unreachable commands.
         self.data_offsets: set[int] = set()
         self.vectors: dict[int, int] = {}
         self.vector_data: set[int] = set()
@@ -148,9 +137,12 @@ class _Decoder:
         while offset not in self.found:
             if not 0 <= offset < len(self.view):
                 if offset == start:
-                    raise FormatError("A jump or label points outside the sequence data.", offset=offset)
+                    raise FormatError(
+                        f"jump or label offset {offset:#x} is outside sequence data of {len(self.view)} bytes",
+                        offset=offset,
+                    )
 
-                raise FormatError("The code runs past the end of the sequence data.", offset=offset)
+                raise FormatError(f"command offset {offset:#x} is past the end of the sequence data", offset=offset)
 
             found = self.found[offset] = self._decode(offset)
             self.is_start[offset] = 1
@@ -187,16 +179,14 @@ class _Decoder:
                 self.follow(target)
 
     def unresolved_table(self) -> int | None:
-        pending = [
-            offset for offset, table in self.tables.items() if not table.resolved
-        ]
+        pending = [offset for offset, table in self.tables.items() if not table.resolved]
         return min(pending, default=None)
 
     def resolve_table(self, start: int) -> None:
         table = self.tables[start]
         table.resolved = True
         if not 0 <= start < len(self.view):
-            raise FormatError("A jump table is outside the sequence data.", offset=start)
+            raise FormatError(f"jump table offset {start:#x} is outside the sequence data", offset=start)
 
         vectors = self._only_vectors(start)
         if start in self.found or self._inside_command(start):
@@ -204,7 +194,7 @@ class _Decoder:
                 self._demote(start)
                 return
 
-            raise UnsupportedError("A jump table overlaps code.", offset=start)
+            raise UnsupportedError(f"jump table at {start:#x} overlaps command bytes", offset=start)
 
         size = self.sizes.get(start)
         if size is None and vectors:
@@ -220,7 +210,7 @@ class _Decoder:
         position = start
         while position + OFFSET_SIZE <= self._next_start(start):
             target = self._u24(position)
-            # The table has an entry at least
+            # An unsized table must contain at least one target.
             end = position + OFFSET_SIZE if position == start else None
             if not self._leads_to_code(target, start, end):
                 break
@@ -239,10 +229,7 @@ class _Decoder:
             return False
 
         targets = [self._u24(position) for position in range(start, end, OFFSET_SIZE)]
-        return all(
-            0 <= target < len(self.view) and not self._inside_command(target)
-            for target in targets
-        )
+        return all(0 <= target < len(self.view) and not self._inside_command(target) for target in targets)
 
     def _demote(self, start: int) -> None:
         del self.tables[start]
@@ -253,15 +240,13 @@ class _Decoder:
     def _resolve_sized(self, table: _Table, start: int, size: int) -> None:
         end = start + OFFSET_SIZE * size
         if end > len(self.view):
-            raise FormatError("A jump table runs past the end of the sequence data.", offset=start)
+            raise FormatError(f"jump table at {start:#x} extends past the sequence data", offset=start)
 
-        table.offsets = [
-            self._u24(position) for position in range(start, end, OFFSET_SIZE)
-        ]
+        table.offsets = [self._u24(position) for position in range(start, end, OFFSET_SIZE)]
 
         for target in table.offsets:
             if self._inside_command(target):
-                raise UnsupportedError("A jump table leads into the middle of a command.", offset=start)
+                raise UnsupportedError(f"jump table at {start:#x} has a target inside a command", offset=start)
 
             self.follow(target)
             self.follow_jumps()
@@ -280,10 +265,10 @@ class _Decoder:
         starts = self.found.keys() | self.tables.keys() if tables else self.found.keys()
         for offset in sorted(starts):
             if offset < position:
-                raise FormatError("A jump or label points into the middle of a command", offset=offset)
+                raise FormatError(f"jump or label offset {offset:#x} falls inside a command", offset=offset)
 
             if offset in self.found and offset in self.tables:
-                raise UnsupportedError("A jump table overlaps code", offset=offset)
+                raise UnsupportedError(f"jump table at {offset:#x} overlaps command bytes", offset=offset)
 
             self._add_data(items, position, offset)
             item, position = self._item_at(offset)
@@ -310,12 +295,11 @@ class _Decoder:
 
     def command_at(self, offset: int) -> Command:
         if offset not in self.found:
-            raise FormatError("A jump or label points to a place that isn't the start of a command.", offset=offset)
+            raise FormatError(f"jump or label offset {offset:#x} does not start a command", offset=offset)
 
         if offset in self.broken:
             raise FormatError(
-                "A jump or label points to Data: a command that jumps or reads into the middle of another one.",
-                offset=offset,
+                f"jump or label offset {offset:#x} names raw data with an unresolved reference", offset=offset
             )
 
         return self.found[offset].command
@@ -328,16 +312,11 @@ class _Decoder:
             return self.tables[offset].table
 
         if not 0 <= offset < len(self.view):
-            raise FormatError(
-                "A command reads data outside the sequence data.", offset=offset
-            )
+            raise FormatError(f"data reference {offset:#x} is outside the sequence data", offset=offset)
 
         item = items.get(offset)
         if item is None:
-            raise UnsupportedError(
-                "A command reads data in the middle of a command or table.",
-                offset=offset,
-            )
+            raise UnsupportedError(f"data reference {offset:#x} falls inside a command or table", offset=offset)
 
         return item
 
@@ -348,16 +327,11 @@ class _Decoder:
         return int.from_bytes(self.view[offset : offset + OFFSET_SIZE], BYTE_ORDER)
 
     def break_data_references(self) -> None:
-        tables = [
-            (start, start + OFFSET_SIZE * len(table.offsets))
-            for start, table in self.tables.items()
-        ]
+        tables = [(start, start + OFFSET_SIZE * len(table.offsets)) for start, table in self.tables.items()]
         for offset, found in self.found.items():
             for _, points, address in found.addresses:
                 data = points is Points.DATA or address in self.vector_data
-                inside = self._inside_command(address) or any(
-                    start < address < end for start, end in tables
-                )
+                inside = self._inside_command(address) or any(start < address < end for start, end in tables)
                 if data and inside:
                     self.broken.add(offset)
 
@@ -417,16 +391,9 @@ class _Decoder:
 
     def _add_data(self, items: dict[int, Item], start: int, stop: int) -> None:
         splits = sorted(offset for offset in self.data_offsets if start < offset < stop)
-        for piece_start, piece_stop in zip(
-            [start, *splits], [*splits, stop], strict=True
-        ):
+        for piece_start, piece_stop in zip([start, *splits], [*splits, stop], strict=True):
             if piece_start < piece_stop:
                 items[piece_start] = Data(bytes(self.view[piece_start:piece_stop]))
-
-
-#
-# Encoding
-#
 
 
 def encode(sequence: Sequence) -> tuple[bytes, dict[str, int]]:
@@ -509,7 +476,7 @@ def kept_positions(sequence: Sequence) -> dict[Item, int]:
 
 def encode_command(command: Command, dialect: JaiDialect = JAUDIO2) -> bytes:
     if references_of(command):
-        raise WriteError("A command with offsets can only be encoded in a sequence.")
+        raise WriteError("cannot encode an address-bearing command without its sequence")
 
     return _Encoder([command], dialect).writer.getvalue()
 
@@ -525,7 +492,7 @@ class _Encoder:
 
         for item in items:
             if item in self._offsets_by_item:
-                raise WriteError("An item can only be in a sequence once.")
+                raise WriteError("sequence contains the same item object more than once")
 
             self.offsets.append(self.writer.pos)
             self._offsets_by_item[item] = self.writer.pos
@@ -543,15 +510,11 @@ class _Encoder:
 
     def offset_of(self, item: Item) -> int:
         if item not in self._offsets_by_item:
-            raise WriteError(
-                "An offset or label points to an item outside the sequence."
-            )
+            raise WriteError("offset or label target is absent from the sequence")
 
         offset = self._offsets_by_item[item]
         if offset > MAX_OFFSET:
-            raise WriteError(
-                f"The sequence is too long for offsets of {OFFSET_SIZE} bytes."
-            )
+            raise WriteError(f"sequence offset {offset:#x} exceeds the {OFFSET_SIZE}-byte address range")
 
         return offset
 

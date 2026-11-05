@@ -19,12 +19,7 @@ typedef struct {
     float pan_powers[JAUDIO1_PAN_POWERS];
 } Jaudio1Track;
 
-typedef enum {
-    JAUDIO1_BEND,
-    JAUDIO1_PAN_POWER,
-    JAUDIO1_OSC_ROUTE,
-    JAUDIO1_TRACK_PARAMETERS
-} Jaudio1TrackParameter;
+typedef enum { JAUDIO1_BEND, JAUDIO1_PAN_POWER, JAUDIO1_OSC_ROUTE, JAUDIO1_TRACK_PARAMETERS } Jaudio1TrackParameter;
 
 typedef struct {
     float updates;
@@ -70,8 +65,7 @@ void jaudio1_voice_start(Jaudio1Voice *voice, const JaudioNote *note, const Jaud
                          const Jaudio1Track *track1, float base_pitch, int key);
 
 void jaudio1_voice_set_oscillators(Jaudio1Voice *voice, const TableOscillatorData *oscillators, int count,
-                                   uint16_t direct_release, Jaudio1Track *track1,
-                                   const Jaudio1System *system);
+                                   uint16_t direct_release, Jaudio1Track *track1, const Jaudio1System *system);
 
 void jaudio1_voice_continue(Jaudio1Voice *voice, int key, float volume);
 void jaudio1_voice_sweep(Jaudio1Voice *voice, int key, uint32_t updates);

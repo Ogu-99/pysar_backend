@@ -1,3 +1,9 @@
+"""Encode and decode Nintendo DS audio.
+
+Wave and stream helpers support PCM and IMA-ADPCM. Encoding adjusts sample rates and loop alignment to DS hardware
+limits. PSG helpers generate square waves and noise.
+"""
+
 import math
 import os
 from array import array
@@ -26,16 +32,7 @@ IMA_ADPCM_HEADER_WORDS = IMA_ADPCM_HEADER_SIZE // WORD_SIZE
 PSG_HIGH = 0x7FFF
 PSG_LOW = -0x7FFF
 
-_SQUARE_WAVES = (
-    "_______-",
-    "______--",
-    "_____---",
-    "____----",
-    "___-----",
-    "__------",
-    "_-------",
-    "________",
-)
+_SQUARE_WAVES = ("_______-", "______--", "_____---", "____----", "___-----", "__------", "_-------", "________")
 _HIGH_STEP = "-"
 
 NOISE_PERIOD = 32767
@@ -94,19 +91,14 @@ class StreamLayout:
         return full_blocks * self.block_samples + self.last_block_samples
 
 
-#
-# Positions
-#
-
-
 def sample_at_word(encoding: int, word: int) -> int:
     per_word = SAMPLES_PER_WORD.get(encoding)
     if per_word is None:
-        raise UnsupportedError(f"Unknown sample encoding {encoding}")
+        raise UnsupportedError(f"unsupported DS sample encoding {encoding!r}")
 
     if encoding == IMA_ADPCM:
         if word < IMA_ADPCM_HEADER_WORDS:
-            raise FormatError(f"Word {word} of IMA-ADPCM samples is in their header")
+            raise FormatError(f"word {word!r} of IMA-ADPCM data is inside its {IMA_ADPCM_HEADER_WORDS}-word header")
 
         word -= IMA_ADPCM_HEADER_WORDS
 
@@ -125,11 +117,6 @@ def wave_loop(encoding: int, loop_flag: bool, loop_start: int, loop_length: int)
     return loop_to_end(sample_at_word(encoding, loop_start), count)
 
 
-#
-# Decoding
-#
-
-
 def decode_samples(encoding: int, data: Buffer, count: int) -> SampleArray:
     if encoding == IMA_ADPCM:
         samples, _ = decode_ima_adpcm(data, count)
@@ -140,31 +127,27 @@ def decode_samples(encoding: int, data: Buffer, count: int) -> SampleArray:
     elif encoding == PCM16:
         decoder = PcmDecoder(PCM16_SAMPLE_SIZE, ByteOrder.LITTLE)
     else:
-        raise UnsupportedError(f"Unknown sample encoding {encoding}")
+        raise UnsupportedError(f"unsupported DS sample encoding {encoding!r}")
 
     return decoder.decode(data, count)
 
 
 def decode_ima_adpcm(
-    data: Buffer,
-    count: int,
-    *,
-    start_sample: int = 0,
-    state: ImaAdpcmState | None = None,
+    data: Buffer, count: int, *, start_sample: int = 0, state: ImaAdpcmState | None = None
 ) -> tuple[SampleArray, ImaAdpcmState]:
     if state is None and start_sample:
-        raise ValueError("Decoding after the first sample needs the state before it")
+        raise ValueError(f"decoding from sample {start_sample!r} requires its preceding IMA-ADPCM state")
 
     try:
         if state is None:
             decoded, sample, index = _kernels.decode_ima_adpcm(data, count)
         else:
-            with (memoryview(data).cast("B") as stored, stored[IMA_ADPCM_HEADER_SIZE:] as codes):
+            with memoryview(data).cast("B") as stored, stored[IMA_ADPCM_HEADER_SIZE:] as codes:
                 decoded, sample, index = _kernels.decode_ima_adpcm_codes(
                     codes, count, state.sample, state.index, start_sample
                 )
     except ValueError as error:
-        raise FormatError(f"The sample data is too short: {error}") from None
+        raise FormatError(f"cannot decode {count!r} IMA-ADPCM samples at sample {start_sample!r}") from error
 
     samples = pcm.decode_pcm16(decoded, pcm.NATIVE_ORDER)
     return samples, ImaAdpcmState(sample, index)
@@ -176,13 +159,7 @@ def ima_adpcm_state_at(data: Buffer, sample: int) -> ImaAdpcmState:
 
 
 def decode_wave(
-    encoding: int,
-    data: Buffer,
-    *,
-    loop_flag: bool,
-    loop_start: int,
-    loop_length: int,
-    sample_rate: int,
+    encoding: int, data: Buffer, *, loop_flag: bool, loop_start: int, loop_length: int, sample_rate: int
 ) -> Audio:
     count = wave_sample_count(encoding, loop_start, loop_length)
     samples = decode_samples(encoding, data, count)
@@ -191,12 +168,7 @@ def decode_wave(
 
 
 def decode_stream(
-    encoding: int,
-    data: Buffer,
-    layout: StreamLayout,
-    *,
-    sample_rate: int,
-    loop_start: int | None = None,
+    encoding: int, data: Buffer, layout: StreamLayout, *, sample_rate: int, loop_start: int | None = None
 ) -> Audio:
     channels = [array("h") for _ in range(layout.channel_count)]
     for block in stream_blocks(encoding, data, layout):
@@ -210,9 +182,11 @@ def decode_stream(
     return Audio(channels, sample_rate, loop)
 
 
-def stream_blocks(encoding: int, data: Buffer, layout: StreamLayout, first_block: int = 0) -> Iterator[list[SampleArray]]:
+def stream_blocks(
+    encoding: int, data: Buffer, layout: StreamLayout, first_block: int = 0
+) -> Iterator[list[SampleArray]]:
     if not 0 <= first_block <= layout.block_count:
-        raise ValueError(f"The stream has no block {first_block}")
+        raise ValueError(f"first_block must be between 0 and {layout.block_count}, got {first_block!r}")
 
     return _decode_blocks(encoding, data, layout, first_block)
 
@@ -235,14 +209,9 @@ def _decode_blocks(encoding: int, data: Buffer, layout: StreamLayout, first_bloc
             yield channels
 
 
-#
-# The PSG
-#
-
-
 def psg_square(duty: int) -> SampleArray:
     if not 0 <= duty < len(_SQUARE_WAVES):
-        raise ValueError(f"The PSG's duties are 0 to 7, not {duty}")
+        raise ValueError(f"duty for PSG must be from 0 through 7, got {duty!r}")
 
     steps = _SQUARE_WAVES[duty]
     return array("h", (PSG_HIGH if step == _HIGH_STEP else PSG_LOW for step in steps))
@@ -264,18 +233,7 @@ def scaled(samples: SampleArray, numerator: int, denominator: int) -> SampleArra
     return pcm.decode_pcm16(data, pcm.NATIVE_ORDER)
 
 
-#
-# Encoding
-#
-
-
-def encode_samples(
-    encoding: int,
-    samples: SampleArray,
-    *,
-    block_samples: int = 0,
-    closely: bool = False,
-) -> bytes:
+def encode_samples(encoding: int, samples: SampleArray, *, block_samples: int = 0, closely: bool = False) -> bytes:
     if encoding == IMA_ADPCM:
         return _kernels.encode_ima_adpcm(samples, block_samples, closely)
 
@@ -285,22 +243,25 @@ def encode_samples(
     if encoding == PCM8:
         return _kernels.pcm16_to_pcm8(samples)
 
-    raise UnsupportedError(f"Unknown sample encoding {encoding}")
+    raise UnsupportedError(f"unsupported DS sample encoding {encoding!r}")
 
 
 def wave_timer(sample_rate: int) -> int:
     timer = TIMER_CLOCK // sample_rate if sample_rate > 0 else 0
     if not 0 < timer <= MAX_TIMER:
-        raise UnsupportedError(f"The DS can't play waves at {sample_rate} Hz")
+        raise UnsupportedError(f"wave sample rate for DS {sample_rate!r} Hz exceeds hardware timer limits")
 
     return timer
 
 
 def stream_rate(sample_rate: int) -> tuple[int, int]:
+    if sample_rate <= 0:
+        raise ValueError(f"sample_rate must be positive, got {sample_rate!r}")
+
     step = STREAM_TIMER_STEP
     timer = max(TIMER_CLOCK // (step * sample_rate), MIN_STREAM_TIMER)
     if timer > MAX_TIMER:
-        raise UnsupportedError(f"The DS can't play streams at {sample_rate} Hz")
+        raise UnsupportedError(f"stream sample rate for DS {sample_rate!r} Hz exceeds hardware timer limits")
 
     return TIMER_CLOCK // (step * timer), timer
 
@@ -308,7 +269,7 @@ def stream_rate(sample_rate: int) -> tuple[int, int]:
 def encode_wave(audio: Audio, *, encoding: int = IMA_ADPCM, closely: bool = False) -> swav.SNDWaveData:
     check_writable(audio, "wave")
     if audio.channel_count != 1:
-        raise UnsupportedError(f"The DS waves have one channel but this audio has {audio.channel_count}")
+        raise UnsupportedError(f"waves for DS require 1 channel, got {audio.channel_count}")
 
     per_word = _samples_per_word(encoding)
     while 0 < audio.sample_rate < MIN_RATE:
@@ -327,7 +288,7 @@ def encode_wave(audio: Audio, *, encoding: int = IMA_ADPCM, closely: bool = Fals
     header_words = IMA_ADPCM_HEADER_WORDS if encoding == IMA_ADPCM else 0
     words_before = header_words + (loop_start or 0) // per_word
     if words_before > MAX_LOOP_START_WORDS:
-        raise UnsupportedError(f"Loop points out fo range")
+        raise UnsupportedError(f"loop start word for DS {words_before!r} exceeds {MAX_LOOP_START_WORDS}")
 
     data = encode_samples(encoding, samples, closely=closely)
     param = swav.SNDWaveParam(
@@ -358,7 +319,7 @@ def fitted(audio: Audio, encoding: int = IMA_ADPCM) -> Audio:
 
         fitting -= max(fitting // FITTING_STEPS, 1)
 
-    raise UnsupportedError(f"Loop out of range")
+    raise UnsupportedError(f"loop start {loop[0]!r} for DS cannot fit above {LOWEST_FITTING_RATE} Hz")
 
 
 def _loop_start_word(loop: tuple[int, int], sample_rate: int, encoding: int) -> int:
@@ -436,7 +397,7 @@ def _wave_samples(audio: Audio, encoding: int) -> tuple[SampleArray, int, int | 
 def encode_stream(audio: Audio, *, encoding: int = IMA_ADPCM, closely: bool = False) -> strm.Strm:
     check_writable(audio, "stream")
     if audio.channel_count > MAX_STREAM_CHANNELS:
-        raise UnsupportedError("Too many channels")
+        raise UnsupportedError(f"streams for DS support at most 2 channels, got {audio.channel_count}")
 
     sample_rate, timer = stream_rate(audio.sample_rate)
     if sample_rate != audio.sample_rate:
@@ -479,17 +440,12 @@ def _stream_samples(audio: Audio, encoding: int) -> tuple[list[SampleArray], int
         return list(audio.channels), start
 
     moved = -start % STREAM_BLOCK_SAMPLES
-    channels = [
-        samples[:end] + _loop_part(samples, (start, end), moved)
-        for samples in audio.channels
-    ]
+    channels = [samples[:end] + _loop_part(samples, (start, end), moved) for samples in audio.channels]
     return channels, start + moved
 
 
 def _encoded_channels(encoding: int, channels: Sequence[SampleArray], block_samples: int, closely: bool) -> list[bytes]:
-    encode = partial(
-        encode_samples, encoding, block_samples=block_samples, closely=closely
-    )
+    encode = partial(encode_samples, encoding, block_samples=block_samples, closely=closely)
     workers = max(1, min(len(channels), os.cpu_count() or 1))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(encode, channels))
@@ -509,15 +465,10 @@ def _blocks(data: bytes, block_size: int, block_count: int) -> list[bytes]:
     return [*full, data[last:]]
 
 
-#
-# Encoding helpers
-#
-
-
 def _samples_per_word(encoding: int) -> int:
     per_word = SAMPLES_PER_WORD.get(encoding)
     if per_word is None:
-        raise UnsupportedError(f"Unknown sample encoding {encoding}")
+        raise UnsupportedError(f"unsupported DS sample encoding {encoding!r}")
 
     return per_word
 
@@ -535,15 +486,11 @@ def _loop_part(samples: SampleArray, loop: tuple[int, int], count: int) -> Sampl
 
 def _resampled(audio: Audio, rate: float, stored_rate: int, loop_length: int | None = None) -> Audio:
     if audio.loop is None:
-        channels = [
-            _resample(samples, audio.sample_rate, rate) for samples in audio.channels
-        ]
+        channels = [_resample(samples, audio.sample_rate, rate) for samples in audio.channels]
         return Audio(channels, stored_rate)
 
     start, end = audio.loop
-    new_start, new_end = _resampled_loop(
-        audio.loop, rate / audio.sample_rate, loop_length
-    )
+    new_start, new_end = _resampled_loop(audio.loop, rate / audio.sample_rate, loop_length)
     ratio = (new_end - new_start) / (end - start)
     exact_rate = audio.sample_rate * ratio
     reach = math.ceil(RESAMPLING_REACH / min(ratio, 1.0))
@@ -569,11 +516,6 @@ def _resampled_loop(loop: tuple[int, int], ratio: float, loop_length: int | None
     return new_start, new_start + loop_length
 
 
-def _resample(
-    samples: SampleArray,
-    from_rate: float,
-    to_rate: float,
-    loop: tuple[int, int] = (0, 0),
-) -> SampleArray:
+def _resample(samples: SampleArray, from_rate: float, to_rate: float, loop: tuple[int, int] = (0, 0)) -> SampleArray:
     data = _kernels.resample(samples, from_rate, to_rate, *loop)
     return pcm.decode_pcm16(data, pcm.NATIVE_ORDER)

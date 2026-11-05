@@ -1,23 +1,19 @@
+"""Read and write Nintendo DS archive name tables.
+
+read_symb() resolves names and sequence-archive subnames from SYMB offsets. write_symb() rebuilds their tables.
+Absent names retain their table positions as None.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter
 from pysar_core.binary.structs import Count, Reserved, Struct, offset_of, size_of, u32
 from pysar_core.errors import UnsupportedError, WriteError
-from pysar_core.formats.nitro.common import (
-    BLOCK_ALIGNMENT,
-    BLOCK_HEADER_SIZE,
-    read_block,
-    write_block,
-)
+from pysar_core.formats.nitro.common import BLOCK_ALIGNMENT, BLOCK_HEADER_SIZE, read_block, write_block
 
 NO_NAME = 0
 NO_TABLE = 0
 NAME_OFFSET_SIZE = 4
-
-
-#
-# Structs
-#
 
 
 class _Symbol(Struct, size=0x38):
@@ -50,11 +46,6 @@ class _SeqArcOffsetTable(Struct):
 _Table = _OffsetTable | _SeqArcOffsetTable
 
 
-#
-# Names
-#
-
-
 @dataclass(slots=True)
 class SeqArcSymbol:
     name: str | None = None
@@ -73,19 +64,7 @@ class Symbols:
     streams: list[str | None] = field(default_factory=list)
 
     def later_kinds(self) -> list[list[str | None]]:
-        return [
-            self.banks,
-            self.wave_archives,
-            self.players,
-            self.groups,
-            self.stream_players,
-            self.streams,
-        ]
-
-
-#
-# Reading
-#
+        return [self.banks, self.wave_archives, self.players, self.groups, self.stream_players, self.streams]
 
 
 def read_symb(reader: BinaryReader, block: int) -> Symbols:
@@ -94,17 +73,14 @@ def read_symb(reader: BinaryReader, block: int) -> Symbols:
 
     def names(table: int) -> list[str | None]:
         if table == NO_TABLE:
-            raise UnsupportedError(f"SDATs without a table of names for every kind aren't supported", offset=block)
+            raise UnsupportedError("sdats without a table of names for every kind aren't supported", offset=block)
 
         offsets = _OffsetTable.read(reader, block + table).offset
         return [_name(reader, block, offset) for offset in offsets]
 
     archives = _SeqArcOffsetTable.read(reader, block + symbol.seq_arc_offset)
     sequence_archives = [
-        SeqArcSymbol(
-            _name(reader, block, entry.symbol),
-            None if entry.table == NO_TABLE else names(entry.table),
-        )
+        SeqArcSymbol(_name(reader, block, entry.symbol), None if entry.table == NO_TABLE else names(entry.table))
         for entry in archives.offset
     ]
 
@@ -125,11 +101,6 @@ def _name(reader: BinaryReader, block: int, offset: int) -> str | None:
         return None
 
     return reader.cstring_at(block + offset)
-
-
-#
-# Writing
-#
 
 
 def write_symb(writer: BinaryWriter, symbols: Symbols) -> int:
@@ -158,7 +129,7 @@ class _Names:
             return NO_NAME
 
         if not name.isascii():
-            raise WriteError(f"The name {name!r} isn't ASCII, as SDATs need")
+            raise WriteError(f"the name {name!r} isn't ASCII, as SDATs need")
 
         offset = self.end
         self.names.append(name)
@@ -171,9 +142,7 @@ class _Names:
 
 def _layout(symbols: Symbols, start: int) -> tuple[_Symbol, list[_Table], _Names]:
     archives = symbols.sequence_archives
-    sequence_lists = [
-        archive.sequences for archive in archives if archive.sequences is not None
-    ]
+    sequence_lists = [archive.sequences for archive in archives if archive.sequences is not None]
     name_lists = [symbols.sequences, *sequence_lists, *symbols.later_kinds()]
     tables_size = sum(_table_size(len(names), NAME_OFFSET_SIZE) for names in name_lists)
     tables_size += _table_size(len(archives), size_of(_SeqArcOffset))

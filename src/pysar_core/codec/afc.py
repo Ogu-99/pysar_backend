@@ -1,3 +1,9 @@
+"""Convert JAudio AFC samples and stream containers.
+
+The sample codec supports two-bit and four-bit residuals. Wave and stream adapters combine native codec output with AW
+or AFC metadata.
+"""
+
 import os
 from array import array
 from collections.abc import Iterable, Sequence
@@ -15,7 +21,6 @@ from pysar_core.formats.jaudio import strm, wsys
 from pysar_core.platform import ByteOrder
 
 SAMPLES_PER_FRAME = 16
-# The size of a frame by the bits of its residuals.
 FRAME_SIZES = {4: 9, 2: 5}
 
 WAVE_BITS = {wsys.FORMAT_ADPCM4: 4, wsys.FORMAT_ADPCM2: 2}
@@ -31,15 +36,10 @@ class EncodedWave:
     penult: int = 0
 
 
-#
-# Sizes
-#
-
-
 def frame_size(bits: int) -> int:
     size = FRAME_SIZES.get(bits)
     if size is None:
-        raise ValueError(f"AFC residuals have 4 or 2 bits, not {bits}")
+        raise ValueError(f"residual bits for AFC must be 2 or 4, got {bits!r}")
 
     return size
 
@@ -52,43 +52,19 @@ def byte_count(sample_count: int, bits: int = 4) -> int:
     return frame_count(sample_count) * frame_size(bits)
 
 
-#
-# Decoding and encoding
-#
-
-
 def decode(
-    data: Buffer,
-    sample_count: int,
-    *,
-    bits: int = 4,
-    start_sample: int = 0,
-    hist1: int = 0,
-    hist2: int = 0,
+    data: Buffer, sample_count: int, *, bits: int = 4, start_sample: int = 0, hist1: int = 0, hist2: int = 0
 ) -> SampleArray:
     samples, _, _ = decode_with_history(
-        data,
-        sample_count,
-        bits=bits,
-        start_sample=start_sample,
-        hist1=hist1,
-        hist2=hist2,
+        data, sample_count, bits=bits, start_sample=start_sample, hist1=hist1, hist2=hist2
     )
     return samples
 
 
 def decode_with_history(
-    data: Buffer,
-    sample_count: int,
-    *,
-    bits: int = 4,
-    start_sample: int = 0,
-    hist1: int = 0,
-    hist2: int = 0,
+    data: Buffer, sample_count: int, *, bits: int = 4, start_sample: int = 0, hist1: int = 0, hist2: int = 0
 ) -> tuple[SampleArray, int, int]:
-    decoded, hist1, hist2 = _afc.decode(
-        data, sample_count, bits, start_sample, hist1, hist2
-    )
+    decoded, hist1, hist2 = _afc.decode(data, sample_count, bits, start_sample, hist1, hist2)
     return pcm.decode_pcm16(decoded, pcm.NATIVE_ORDER), hist1, hist2
 
 
@@ -108,12 +84,7 @@ def encode(
     plain_frame: int | None = None,
 ) -> bytes:
     data, _, _ = encode_with_history(
-        samples,
-        bits=bits,
-        closely=closely,
-        hist1=hist1,
-        hist2=hist2,
-        plain_frame=plain_frame,
+        samples, bits=bits, closely=closely, hist1=hist1, hist2=hist2, plain_frame=plain_frame
     )
     return data
 
@@ -128,15 +99,13 @@ def encode_with_history(
     plain_frame: int | None = None,
 ) -> tuple[bytes, int, int]:
     if plain_frame is not None and plain_frame < 0:
-        raise ValueError(f"There's no frame {plain_frame}")
+        raise ValueError(f"plain_frame must be nonnegative, got {plain_frame!r}")
 
     plain = -1 if plain_frame is None else plain_frame
     return _afc.encode(_as_bytes(samples), bits, hist1, hist2, closely, plain)
 
 
-def encode_channels(
-    channels: Sequence[Samples], *, bits: int = 4, closely: bool = False
-) -> list[bytes]:
+def encode_channels(channels: Sequence[Samples], *, bits: int = 4, closely: bool = False) -> list[bytes]:
     workers = max(1, min(len(channels), os.cpu_count() or 1))
     channel_encoding = partial(encode, bits=bits, closely=closely)
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -149,22 +118,13 @@ def _as_bytes(samples: Samples) -> memoryview:
     else:
         view = memoryview(array("h", samples))
 
-    # Raw bytes are taken as holding 16-bit samples already
     if view.format not in ("h", "B", "b", "c"):
-        message = f"Expected 16-bit samples, got data of format {view.format!r}"
-        raise TypeError(message)
+        raise TypeError(f"expected signed 16-bit samples or PCM16 bytes, got buffer format {view.format!r}")
 
     return view.cast("B")
 
 
-#
-# Waves
-#
-
-
-def decode_wave_samples(
-    wave_format: int, data: Buffer, sample_count: int
-) -> SampleArray:
+def decode_wave_samples(wave_format: int, data: Buffer, sample_count: int) -> SampleArray:
     bits = WAVE_BITS.get(wave_format)
     if bits is not None:
         return decode(data, sample_count, bits=bits)
@@ -174,7 +134,7 @@ def decode_wave_samples(
     elif wave_format == wsys.FORMAT_PCM16:
         decoder = PcmDecoder(PCM16_SAMPLE_SIZE, ByteOrder.BIG)
     else:
-        raise UnsupportedError(f"Wave format {wave_format} is not supported.")
+        raise UnsupportedError(f"unsupported JAudio wave format {wave_format!r}")
 
     return decoder.decode(data, sample_count)
 
@@ -187,16 +147,12 @@ def decode_wave(wave: wsys.Wave, data: Buffer) -> Audio:
 
 
 def encode_wave(
-    samples: Samples,
-    wave_format: int = wsys.FORMAT_ADPCM4,
-    *,
-    loop_start: int | None = None,
-    closely: bool = False,
+    samples: Samples, wave_format: int = wsys.FORMAT_ADPCM4, *, loop_start: int | None = None, closely: bool = False
 ) -> EncodedWave:
     raw = _as_bytes(samples)
     count = len(raw) // 2
     if loop_start is not None and not 0 <= loop_start < count:
-        raise ValueError(f"Loop start {loop_start} is outside the {count} samples")
+        raise ValueError(f"loop_start {loop_start!r} is outside {count} samples")
 
     bits = WAVE_BITS.get(wave_format)
     if bits is None:
@@ -218,12 +174,7 @@ def _encode_pcm(raw: memoryview, wave_format: int) -> bytes:
     if wave_format == wsys.FORMAT_PCM16:
         return pcm.encode_pcm16(samples, ByteOrder.BIG)
 
-    raise UnsupportedError(f"Waves of the format {wave_format} aren't supported")
-
-
-#
-# Streams
-#
+    raise UnsupportedError(f"cannot encode JAudio wave format {wave_format!r}")
 
 
 def decode_stream(stream: strm.Strm) -> Audio:
@@ -255,9 +206,7 @@ def _decode_adpcm4_channel(stream: strm.Strm, channel: int) -> SampleArray:
             break
 
         part = memoryview(data)[position : position + block.size]
-        decoded, hist1, hist2 = decode_with_history(
-            part, count, hist1=hist1, hist2=hist2
-        )
+        decoded, hist1, hist2 = decode_with_history(part, count, hist1=hist1, hist2=hist2)
         samples += decoded
         position += block.size
 
@@ -267,14 +216,11 @@ def _decode_adpcm4_channel(stream: strm.Strm, channel: int) -> SampleArray:
 def encode_stream(audio: Audio, strm_format: int = strm.FORMAT_PCM16, *, closely: bool = False) -> strm.Strm:
     audio.check()
     if strm_format == strm.FORMAT_PCM16:
-        channels = [
-            pcm.encode_pcm16(channel, ByteOrder.BIG) for channel in audio.channels
-        ]
+        channels = [pcm.encode_pcm16(channel, ByteOrder.BIG) for channel in audio.channels]
         return strm.build(channels, audio.sample_rate, loop=audio.loop)
 
     if strm_format != strm.FORMAT_ADPCM4:
-        message = f"JAudio2 streams of the format {strm_format} can't be written"
-        raise UnsupportedError(message)
+        raise UnsupportedError(f"cannot encode JAudio2 stream format {strm_format!r}")
 
     loop_start = None if audio.loop is None else audio.loop[0]
     encoding = partial(_encode_adpcm4_channel, loop_start=loop_start, closely=closely)
@@ -302,17 +248,12 @@ def _encode_adpcm4_channel(
     histories = []
     hist1 = hist2 = 0
     for start in range(0, len(raw), block_size):
-
         frame = None if plain is None else plain - start // 2 // SAMPLES_PER_FRAME
         if frame is not None and not 0 <= frame < strm.ADPCM4_BLOCK_FRAMES:
             frame = None
 
         part, hist1, hist2 = encode_with_history(
-            raw[start : start + block_size],
-            closely=closely,
-            hist1=hist1,
-            hist2=hist2,
-            plain_frame=frame,
+            raw[start : start + block_size], closely=closely, hist1=hist1, hist2=hist2, plain_frame=frame
         )
         parts.append(part)
         histories.append((hist1, hist2))
@@ -334,10 +275,8 @@ def encode_afc_stream(audio: Audio, *, closely: bool = False) -> afc_stream.AfcS
     check_writable(audio, "stream")
     if audio.channel_count != afc_stream.CHANNELS:
         count = audio.channel_count
-        raise UnsupportedError(f"JAudio1 streams are stereo, not of {count} channels")
+        raise UnsupportedError(f"streams for JAudio1 require 2 channels, got {count!r}")
 
     frames = encode_channels(audio.channels, closely=closely)
     loop_start = None if audio.loop is None else audio.loop[0]
-    return afc_stream.build(
-        frames, audio.sample_count, audio.sample_rate, loop_start=loop_start
-    )
+    return afc_stream.build(frames, audio.sample_count, audio.sample_rate, loop_start=loop_start)

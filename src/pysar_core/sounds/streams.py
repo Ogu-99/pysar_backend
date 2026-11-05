@@ -1,3 +1,9 @@
+"""Describe decoded streams and their channel routing.
+
+Stream combines Audio with track settings. StreamLayout and StreamTiming expose metadata without decoding samples. Loop
+indices and sample counts refer to frames per channel.
+"""
+
 from dataclasses import dataclass
 
 from pysar_core.codec import channels
@@ -5,7 +11,7 @@ from pysar_core.codec.audio import Audio
 from pysar_core.platform import Family, Platform
 from pysar_core.sequence.commands import FULL_VOLUME, PAN_CENTER
 
-# The cutoff of the low pass filter at which it's open.
+# A cutoff of 64 disables the engine's low-pass filter.
 LPF_OPEN = 64
 
 

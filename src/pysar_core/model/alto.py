@@ -1,3 +1,9 @@
+"""Expose Alto sound collections through the archive model.
+
+This adapter supplies format versions and read-only capability checks. The game_audio.alto package loads collection
+data. Editing and saving Alto collections are unsupported.
+"""
+
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 

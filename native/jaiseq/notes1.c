@@ -10,8 +10,8 @@ static JaiTrack *track_of(JaiCore *core, int32_t slot)
     return JAI_TRACK(core, slot);
 }
 
-static void note_of(JaiCore *core, int32_t slot, JaiEvent *event, int64_t number, int64_t key,
-                    int64_t velocity, int has_length, int64_t length)
+static void note_of(JaiCore *core, int32_t slot, JaiEvent *event, int64_t number, int64_t key, int64_t velocity,
+                    int has_length, int64_t length)
 {
     JaiTrack *track = track_of(core, slot);
     memset(event, 0, sizeof(*event));
@@ -69,8 +69,7 @@ static int time_out(JaiCore *core, int64_t number, int64_t subframes)
 {
     int64_t release = core->subframe + subframes;
     JaiHeapItem item = {.a = release, .f = 0.0, .b = number};
-    if (jai_int_map_set(&core->timeouts, number, release) < 0 ||
-        jai_heap_push(&core->timeout_heap, item) < 0) {
+    if (jai_int_map_set(&core->timeouts, number, release) < 0 || jai_heap_push(&core->timeout_heap, item) < 0) {
         return jai_out_of_memory(core);
     }
 
@@ -129,8 +128,8 @@ static int start(JaiCore *core, int32_t slot, int64_t index, int64_t key, int64_
     return keep_last_note(core, track_of(core, slot)->path, &event);
 }
 
-static int go_on(JaiCore *core, int32_t slot, int64_t number, int64_t key, int64_t velocity,
-                 int64_t subframes, int has_ticks, int64_t ticks)
+static int go_on(JaiCore *core, int32_t slot, int64_t number, int64_t key, int64_t velocity, int64_t subframes,
+                 int has_ticks, int64_t ticks)
 {
     JaiEvent event;
     note_of(core, slot, &event, number, key, velocity, has_ticks && subframes > 0, ticks);
@@ -326,8 +325,7 @@ int jai1_end_timeouts(JaiCore *core)
 
         jai_int_map_remove(&core->timeouts, item.b);
         JaiVoice *voice = jai_voice(core, item.b);
-        if (voice != NULL && !voice->released &&
-            jai2_release(core, item.b, 1, jai_time_of(core, item.a), 0) < 0) {
+        if (voice != NULL && !voice->released && jai2_release(core, item.b, 1, jai_time_of(core, item.a), 0) < 0) {
             return JAI_FAILED;
         }
     }

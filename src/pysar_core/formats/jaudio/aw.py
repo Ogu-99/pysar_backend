@@ -1,3 +1,9 @@
+"""Locate encoded wave data in JAudio AW companion files.
+
+wave_data() resolves a WSYS wave range against AW bytes. layout() and pack() arrange encoded samples for writing.
+AW files have no independent header or wave index.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -23,8 +29,9 @@ def write(aw: Aw) -> bytes:
 def wave_data(aw: Buffer, wave: Wave) -> memoryview:
     end = wave.offset + wave.length
     if end > len(aw):
-        message = f"A wave goes from 0x{wave.offset:X} to 0x{end:X}"
-        raise FormatError(f"{message}, past the end of its .aw file (0x{len(aw):X})")
+        raise FormatError(
+            f"a wave goes from 0x{wave.offset:X} to 0x{end:X}, past the end of its .aw file (0x{len(aw):X})"
+        )
 
     return memoryview(aw)[wave.offset : end]
 

@@ -1,3 +1,9 @@
+"""Read and write chunk-based JAudio instrument banks.
+
+read() loads version 1 IBNK chunks into shared instruments and effect records. write() assigns record offsets and
+rebuilds their references. Version 0 layouts belong to ibnk0.
+"""
+
 import struct
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -7,13 +13,7 @@ from typing import TypeVar
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, align_up
 from pysar_core.binary.structs import Reserved, Struct, f32, s16, size_of, u8, u16, u32
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
-from pysar_core.formats.jaudio.common import (
-    ALIGNMENT,
-    OFFSET_SIZE,
-    Tag,
-    check_tag,
-    check_zeros,
-)
+from pysar_core.formats.jaudio.common import ALIGNMENT, OFFSET_SIZE, Tag, check_tag, check_zeros
 from pysar_core.platform import ByteOrder
 
 MAGIC = b"IBNK"
@@ -55,11 +55,6 @@ FIRST_END_MODE = 0x0B
 MODE_LOOP = 0x0D
 MODE_HOLD = 0x0E
 MODE_STOP = 0x0F
-
-
-#
-# Structs
-#
 
 
 class EnvelopePoint(Struct, size=0x06):
@@ -160,7 +155,7 @@ class Ibnk:
         point_size = size_of(EnvelopePoint)
         end = len(self.envelope_points) * point_size
         if offset % point_size or not 0 <= offset < end:
-            raise ValueError(f"No envelope starts at 0x{offset:X}")
+            raise ValueError(f"no envelope starts at 0x{offset:X}")
 
         points = []
         for point in self.envelope_points[offset // point_size :]:
@@ -177,16 +172,11 @@ def is_ibnk(data: Buffer) -> bool:
 
 def bank_number(data: Buffer) -> int:
     if not is_ibnk(data):
-        raise FormatError("Not an IBNK: it doesn't start with IBNK")
+        raise FormatError("not an IBNK: it doesn't start with IBNK")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     number: int = reader.unpack_at(0, HEADER_FORMAT)[2]
     return number
-
-
-#
-# Reading
-#
 
 
 @dataclass(slots=True)
@@ -200,18 +190,18 @@ class _Reading:
 
 def read(data: Buffer) -> Ibnk:
     if not is_ibnk(data):
-        raise FormatError("Not an IBNK: it doesn't start with IBNK")
+        raise FormatError("not an IBNK: it doesn't start with IBNK")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     _, size, bank_id, version, reserved = reader.unpack_at(0, HEADER_FORMAT)
     if version != VERSION:
-        raise UnsupportedError(f"IBNKs of version {version} aren't supported")
+        raise UnsupportedError(f"ibnks of version {version} aren't supported")
 
     if any(reserved):
-        raise UnsupportedError("IBNKs with reserved bytes that aren't zero aren't supported")
+        raise UnsupportedError("ibnks with reserved bytes that aren't zero aren't supported")
 
     if size + SIZE_BIAS != reader.size:
-        raise FormatError(f"The IBNK says it's {size + SIZE_BIAS} bytes, but has {reader.size}")
+        raise FormatError(f"the IBNK says it's {size + SIZE_BIAS} bytes, but has {reader.size}")
 
     envt, osct, rand, sens, inst, pmap, perc, listing = _read_chunks(reader)
     bank = Ibnk(bank_id)
@@ -242,7 +232,9 @@ def _read_chunks(reader: BinaryReader) -> list[tuple[int, int]]:
     for expected in CHUNK_TAGS:
         tag, size = reader.unpack_at(position, CHUNK_FORMAT)
         if tag != expected:
-            raise UnsupportedError(f"IBNKs with a {tag!r} chunk instead of {expected!r} aren't supported", offset=position)
+            raise UnsupportedError(
+                f"ibnks with a {tag!r} chunk instead of {expected!r} aren't supported", offset=position
+            )
 
         body = position + CHUNK_HEADER_SIZE
         reader.check(body, size)
@@ -252,7 +244,7 @@ def _read_chunks(reader: BinaryReader) -> list[tuple[int, int]]:
 
     check_zeros(reader, position, reader.size, "IBNK")
     if align_up(position, ALIGNMENT) != reader.size:
-        raise UnsupportedError("IBNKs with more zeros after their chunks aren't supported")
+        raise UnsupportedError("ibnks with more zeros after their chunks aren't supported")
 
     return chunks
 
@@ -261,23 +253,20 @@ def _read_points(reader: BinaryReader, chunk: tuple[int, int]) -> list[EnvelopeP
     body, size = chunk
     point_size = size_of(EnvelopePoint)
     if size % point_size:
-        raise FormatError("The envelopes of the IBNK don't end with a whole point", offset=body)
+        raise FormatError("the envelopes of the IBNK don't end with a whole point", offset=body)
 
     count = size // point_size
     return [EnvelopePoint.read(reader, body + i * point_size) for i in range(count)]
 
 
 def _read_fixed(
-    reader: BinaryReader,
-    chunk: tuple[int, int],
-    cls: type[S],
-    found: dict[int, Effect] | None = None,
+    reader: BinaryReader, chunk: tuple[int, int], cls: type[S], found: dict[int, Effect] | None = None
 ) -> list[S]:
     body, size = chunk
     count = reader.u32_at(body)
     record_size = size_of(cls)
     if size != OFFSET_SIZE + count * record_size:
-        raise FormatError(f"The {cls.__name__} records of the IBNK don't fill their chunk", offset=body)
+        raise FormatError(f"the {cls.__name__} records of the IBNK don't fill their chunk", offset=body)
 
     records = []
     for index in range(count):
@@ -292,9 +281,7 @@ def _read_fixed(
 
 
 def _read_records(
-    reading: _Reading,
-    chunk: tuple[int, int],
-    read_one: Callable[[_Reading, int], tuple[R, int]],
+    reading: _Reading, chunk: tuple[int, int], read_one: Callable[[_Reading, int], tuple[R, int]]
 ) -> list[tuple[int, R]]:
     body, size = chunk
     count = reading.reader.u32_at(body)
@@ -306,7 +293,7 @@ def _read_records(
         position = end
 
     if position != body + size:
-        raise UnsupportedError(f"The records of an IBNK chunk don't fill it exactly, which isn't supported", offset=body)
+        raise UnsupportedError("ibnk records do not fill their chunk exactly", offset=body)
 
     return records
 
@@ -317,7 +304,7 @@ def _read_inst(reading: _Reading, offset: int) -> tuple[Instrument, int]:
     indices, position = _read_numbers(reader, offset + len(INST_TAG))
     oscillators = reading.bank.oscillators
     if any(index >= len(oscillators) for index in indices):
-        raise FormatError("An instrument of the IBNK has no such oscillator", offset=offset)
+        raise FormatError("an instrument of the IBNK has no such oscillator", offset=offset)
 
     instrument = Instrument([oscillators[index] for index in indices])
     instrument.effects, position = _read_effects(reading, position)
@@ -326,7 +313,9 @@ def _read_inst(reading: _Reading, offset: int) -> tuple[Instrument, int]:
     for _ in range(count):
         key, reserved, velocity_count = reader.unpack_at(position, KEY_REGION_FORMAT)
         if any(reserved):
-            raise UnsupportedError(f"IBNK key regions with reserved bytes that aren't zero aren't supported", offset=position)
+            raise UnsupportedError(
+                "ibnk key regions with reserved bytes that aren't zero aren't supported", offset=position
+            )
 
         position += KEY_REGION_SIZE
         velocities, position = _read_velocities(reader, position, velocity_count)
@@ -342,7 +331,7 @@ def _read_pmap(reading: _Reading, offset: int) -> tuple[PercussionKey, int]:
     position = offset + len(PMAP_TAG)
     volume, pitch, pan, reserved, release = reader.unpack_at(position, PMAP_FORMAT)
     if any(reserved):
-        raise UnsupportedError(f"IBNK Pmap records with a reserved byte that isn't zero aren't supported", offset=offset)
+        raise UnsupportedError("ibnk Pmap records with a reserved byte that isn't zero aren't supported", offset=offset)
 
     key = PercussionKey(volume, pitch, pan, release)
     position += PMAP_FIELDS_SIZE
@@ -362,7 +351,7 @@ def _read_perc(reading: _Reading, offset: int) -> tuple[DrumSet, int]:
         if key_offset != NO_OFFSET:
             key = reading.percussion_keys.get(key_offset)
             if key is None:
-                raise UnsupportedError("A drum set of the IBNK names a key that isn't a Pmap record", offset=key_offset)
+                raise UnsupportedError("a drum set of the IBNK names a key that isn't a Pmap record", offset=key_offset)
 
         drum_set.keys.append(key)
 
@@ -373,7 +362,7 @@ def _read_programs(reading: _Reading, chunk: tuple[int, int]) -> list[Program | 
     body, size = chunk
     offsets, end = _read_numbers(reading.reader, body)
     if end != body + size:
-        raise FormatError("The program table of the IBNK doesn't fill its chunk")
+        raise FormatError("the program table of the IBNK doesn't fill its chunk")
 
     programs: list[Program | None] = []
     for offset in offsets:
@@ -381,7 +370,7 @@ def _read_programs(reading: _Reading, chunk: tuple[int, int]) -> list[Program | 
         if offset != NO_OFFSET:
             program = reading.programs.get(offset)
             if program is None:
-                raise UnsupportedError("A program of the IBNK isn't an Inst or Perc record", offset=offset)
+                raise UnsupportedError("a program of the IBNK isn't an Inst or Perc record", offset=offset)
 
         programs.append(program)
 
@@ -394,7 +383,7 @@ def _read_effects(reading: _Reading, position: int) -> tuple[list[Effect], int]:
     for offset in offsets:
         effect = reading.effects.get(offset)
         if effect is None:
-            raise UnsupportedError("An effect of the IBNK isn't a Rand or Sens record", offset=offset)
+            raise UnsupportedError("an effect of the IBNK isn't a Rand or Sens record", offset=offset)
 
         effects.append(effect)
 
@@ -410,15 +399,8 @@ def _read_numbers(reader: BinaryReader, position: int) -> tuple[list[int], int]:
 
 def _read_velocities(reader: BinaryReader, position: int, count: int) -> tuple[list[VelocityRegion], int]:
     region_size = size_of(VelocityRegion)
-    regions = [
-        VelocityRegion.read(reader, position + i * region_size) for i in range(count)
-    ]
+    regions = [VelocityRegion.read(reader, position + i * region_size) for i in range(count)]
     return regions, position + count * region_size
-
-
-#
-# Writing
-#
 
 
 @dataclass(slots=True)
@@ -429,7 +411,7 @@ class _Writing:
     def offset_of(self, record: object, what: str) -> int:
         offset = self.offsets.get(id(record))
         if offset is None:
-            raise WriteError(f"An IBNK names {what} that isn't one of the bank's")
+            raise WriteError(f"an IBNK names {what} that isn't one of the bank's")
 
         return offset
 
@@ -511,9 +493,7 @@ def complete(bank: Ibnk) -> Ibnk:
 
 def _write_programs(writing: _Writing, bank: Ibnk) -> None:
     writer = writing.writer
-    oscillator_indices = {
-        id(oscillator): i for i, oscillator in enumerate(bank.oscillators)
-    }
+    oscillator_indices = {id(oscillator): i for i, oscillator in enumerate(bank.oscillators)}
     with _chunk(writer, b"INST"):
         writer.u32(len(bank.instruments))
         for instrument in bank.instruments:
@@ -531,15 +511,11 @@ def _write_programs(writing: _Writing, bank: Ibnk) -> None:
         for drum_set in bank.drum_sets:
             writing.offsets[id(drum_set)] = writer.pos
             writer.write(PERC_TAG)
-            keys = [
-                _optional_offset(writing, key, "a drum key") for key in drum_set.keys
-            ]
+            keys = [_optional_offset(writing, key, "a drum key") for key in drum_set.keys]
             _write_numbers(writer, keys)
 
     with _chunk(writer, b"LIST"):
-        programs = [
-            _optional_offset(writing, program, "a program") for program in bank.programs
-        ]
+        programs = [_optional_offset(writing, program, "a program") for program in bank.programs]
         _write_numbers(writer, programs)
 
 
@@ -564,12 +540,9 @@ def _write_inst(writing: _Writing, instrument: Instrument, oscillators: dict[int
     writer = writing.writer
     writer.write(INST_TAG)
     try:
-        _write_numbers(
-            writer,
-            [oscillators[id(oscillator)] for oscillator in instrument.oscillators],
-        )
-    except KeyError:
-        raise WriteError("An instrument's oscillator isn't one of the bank's") from None
+        _write_numbers(writer, [oscillators[id(oscillator)] for oscillator in instrument.oscillators])
+    except KeyError as error:
+        raise WriteError("an instrument's oscillator isn't one of the bank's") from error
 
     _write_effects(writing, instrument.effects)
     writer.u32(len(instrument.key_regions))
@@ -592,9 +565,7 @@ def _write_pmap(writing: _Writing, key: PercussionKey) -> None:
 
 
 def _write_effects(writing: _Writing, effects: list[Effect]) -> None:
-    _write_numbers(
-        writing.writer, [writing.offset_of(effect, "an effect") for effect in effects]
-    )
+    _write_numbers(writing.writer, [writing.offset_of(effect, "an effect") for effect in effects])
 
 
 def _optional_offset(writing: _Writing, record: object | None, what: str) -> int:

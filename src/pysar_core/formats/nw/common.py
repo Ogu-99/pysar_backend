@@ -1,3 +1,9 @@
+"""Define shared NintendoWare file headers and audio records.
+
+Format readers use these layouts for typed references and optional values. The file header selects byte order and
+version before block-specific parsing. DSP records retain codec state for the sound adapters.
+"""
+
 import enum
 import struct
 from collections.abc import Collection, Iterable, Iterator, Mapping
@@ -29,7 +35,7 @@ V = TypeVar("V")
 
 def of_platform(table: Mapping[Platform, V], platform: Platform) -> V:
     if platform not in table:
-        raise UnsupportedError(f"{platform.value} files aren't supported yet")
+        raise UnsupportedError(f"unsupported NintendoWare platform {platform.value!r}")
 
     return table[platform]
 
@@ -37,9 +43,10 @@ def of_platform(table: Mapping[Platform, V], platform: Platform) -> V:
 def family_of(platform: Platform) -> Family:
     family = platform.sdk_family
     if family is None:
-        raise ValueError(f"{platform.value} has no files of Nintendo's SDK")
+        raise ValueError(f"platform {platform.value!r} has no NintendoWare sound files")
 
     return family
+
 
 AUX_BUSES = {Platform.THREE_DS: 2, Platform.WII_U: 3}
 SHARED_AUX_BUSES = min(AUX_BUSES.values())
@@ -120,7 +127,7 @@ class ElementType(enum.IntEnum):
     BNK_RANGE_TABLE = 0x6001
     BNK_INDEX_TABLE = 0x6002
 
-    # Wave sound data files use this type for their INFO block as well
+    # Wave-sound INFO blocks reuse the stream INFO type code.
     WAR_INFO_BLOCK = 0x6800
     WAR_FILE_BLOCK = 0x6801
 
@@ -162,15 +169,11 @@ def split_item_id(item_id: int) -> tuple[ItemType, int] | None:
     kind = item_id >> ITEM_TYPE_SHIFT
     try:
         item_type = ItemType(kind)
-    except ValueError:
-        raise FormatError(f"Unknown kind of item 0x{kind:02X}") from None
+    except ValueError as error:
+        raise FormatError(f"unknown kind of item 0x{kind:02X}") from error
 
     return item_type, item_id & ITEM_INDEX_MASK
 
-
-#
-# References
-#
 
 U32_SIZE = struct.calcsize("<I")
 TABLE_COUNT_SIZE = U32_SIZE
@@ -193,11 +196,10 @@ class Reference(Struct, size=8):
     def target(self, base: int, type_id: int | None = None) -> int:
         position = self.resolve(base)
         if position is None:
-            raise FormatError("A reference is null", offset=base)
+            raise FormatError("a reference is null", offset=base)
 
         if type_id is not None and self.type_id != type_id:
-            message = f"Expected a reference of type 0x{type_id:04X}"
-            raise FormatError(f"{message}, got 0x{self.type_id:04X}", offset=base)
+            raise FormatError(f"expected a reference of type 0x{type_id:04X}, got 0x{self.type_id:04X}", offset=base)
 
         return position
 
@@ -241,17 +243,11 @@ def point_sized_reference(writer: BinaryWriter, slot: Slot, type_id: int, base: 
 
 
 def read_reference_table(reader: BinaryReader, offset: int) -> list[Reference]:
-    return [
-        Reference.read(reader, position)
-        for position in _table(reader, offset, size_of(Reference))
-    ]
+    return [Reference.read(reader, position) for position in _table(reader, offset, size_of(Reference))]
 
 
 def read_sized_reference_table(reader: BinaryReader, offset: int) -> list[SizedReference]:
-    return [
-        SizedReference.read(reader, position)
-        for position in _table(reader, offset, size_of(SizedReference))
-    ]
+    return [SizedReference.read(reader, position) for position in _table(reader, offset, size_of(SizedReference))]
 
 
 def read_u32_table(reader: BinaryReader, offset: int) -> list[int]:
@@ -264,11 +260,6 @@ def _table(reader: BinaryReader, offset: int, item_size: int) -> range:
     first = offset + TABLE_COUNT_SIZE
     reader.check(first, count * item_size)
     return range(first, first + count * item_size, item_size)
-
-
-#
-# DSP-ADPCM
-#
 
 
 class DspAdpcmParam(Struct):
@@ -305,10 +296,6 @@ class ImaAdpcmInfo(Struct, size=8):
     loop_context: ImaAdpcmContext = field(default_factory=ImaAdpcmContext)
 
 
-#
-# Optional parameters
-#
-
 OPTION_SIZE = 4
 MASK_BITS = 32
 
@@ -344,7 +331,7 @@ def raw_of(value: float) -> int:
 def packed_value(*values: int) -> int:
     for value in values:
         if value not in PACKED_BYTES:
-            raise WriteError(f"{value} doesn't fit into a byte")
+            raise WriteError(f"value {value!r} is outside the byte range 0..255")
 
     stored = bytes(value % BYTE_VALUES for value in values)
     return int.from_bytes(stored, "little")
@@ -359,7 +346,7 @@ def options_of(option_type: type[E], values: Mapping[int, int], offset: int) -> 
     known = {option.value for option in option_type}
     unknown = sorted(set(values) - known)
     if unknown:
-        raise UnsupportedError(f"{option_type.__name__} {unknown[0]} is not supported", offset=offset)
+        raise UnsupportedError(f"unsupported {option_type.__name__} value {unknown[0]!r}", offset=offset)
 
     return frozenset(option_type(bit) for bit in values)
 
@@ -372,14 +359,14 @@ def check_unstored(item: Any, fields: Mapping[E, tuple[str, ...]]) -> None:
 
         for name in names:
             if getattr(item, name) != getattr(default, name):
-                raise WriteError(f"{type(item).__name__}.{name} needs {option.name} in its options to be stored")
+                raise WriteError(f"cannot store {type(item).__name__}.{name} without option {option.name}")
 
 
 def write_bit_flags(writer: BinaryWriter, values: Mapping[B, int]) -> dict[B, Slot]:
     mask = 0
     for bit in values:
         if not 0 <= bit < MASK_BITS:
-            raise WriteError(f"Bit {bit} doesn't fit into the mask of optional values")
+            raise WriteError(f"bit {bit} doesn't fit into the mask of optional values")
 
         mask |= 1 << bit
 
@@ -391,11 +378,6 @@ def write_bit_flags(writer: BinaryWriter, values: Mapping[B, int]) -> dict[B, Sl
         writer.u32(values[bit])
 
     return slots
-
-
-#
-# File header
-#
 
 
 @dataclass(slots=True)
@@ -420,48 +402,43 @@ class FileHeader:
         reader.seek(0)
         magic = reader.magic()
         if magic[1:] != kind or magic[0] not in "CF":
-            raise FormatError(f"Expected a C{kind} or F{kind} file, got {magic!r}", offset=0)
+            raise FormatError(f"expected a C{kind} or F{kind} file, got {magic!r}", offset=0)
 
         family = Family.from_letter(magic[0])
         try:
             reader.byte_order = ByteOrder.from_bom(reader.bytes(2))
             platform = Platform.from_family(family, reader.byte_order)
         except ValueError as error:
-            raise FormatError(f"Invalid {magic} file: {error}", offset=4) from None
+            raise FormatError(f"cannot read byte order or version for {magic!r}", offset=4) from error
 
         header_size, raw_version, file_size, block_count = reader.unpack("HIIH2x")
         if file_size > reader.size + unstored:
-            raise FormatError(f"The {magic} file is cut off: expected 0x{file_size:X} bytes, got 0x{reader.size:X}")
+            raise FormatError(f"the {magic} file is cut off: expected 0x{file_size:X} bytes, got 0x{reader.size:X}")
 
         block_size = size_of(SizedReference)
         if FILE_HEADER_SIZE + block_count * block_size > header_size:
-            too_many = f"{block_count} blocks don't fit into"
-            message = f"{too_many} the 0x{header_size:X} byte header of {magic}"
-            raise FormatError(message)
+            raise FormatError(
+                f"{magic.lower()} header size 0x{header_size:X} cannot hold {block_count} block references"
+            )
 
-        blocks = [
-            SizedReference.read(reader, FILE_HEADER_SIZE + index * block_size)
-            for index in range(block_count)
-        ]
+        blocks = [SizedReference.read(reader, FILE_HEADER_SIZE + index * block_size) for index in range(block_count)]
 
         reader.check(0, header_size)
         if file_size < header_size:
-            raise FormatError(f"The {magic} file size is smaller than its header.")
+            raise FormatError(f"the {magic} file size is smaller than its header")
 
         end = header_size
-        present = [
-            block for block in blocks if not block.is_null and not block.is_empty
-        ]
+        present = [block for block in blocks if not block.is_null and not block.is_empty]
 
         for block in sorted(present, key=lambda block: block.offset):
             if block.offset < end:
-                raise FormatError(f"The {magic} file has overlapping blocks or header.")
+                raise FormatError(f"the {magic} file has overlapping blocks or header")
             if block.size < BLOCK_HEADER_SIZE:
-                raise FormatError(f"A {magic} block is smaller than its header.")
+                raise FormatError(f"a {magic} block is smaller than its header")
 
             end = block.offset + block.size
             if end > file_size:
-                raise FormatError(f"A {magic} block exceeds the declared file size.")
+                raise FormatError(f"a {magic} block exceeds the declared file size")
 
         version = Version.from_u32(raw_version, family)
         return cls(magic, platform, header_size, version, file_size, blocks)
@@ -476,19 +453,17 @@ class FileHeader:
     def require_block(self, type_id: int) -> SizedReference:
         block = self.find_block(type_id)
         if block is None:
-            message = f"The {self.magic} file has no block of type 0x{type_id:X}"
-            raise FormatError(message)
+            raise FormatError(f"the {self.magic} file has no block of type 0x{type_id:X}")
 
         return block
 
     def require_version(self, versions: Mapping[Family, VersionRange]) -> None:
         supported = versions.get(self.family)
         if supported is None:
-            raise UnsupportedError(f"{self.platform.value} {self.magic} files aren't supported yet")
+            raise UnsupportedError(f"unsupported {self.magic!r} files for platform {self.platform.value!r}")
 
         if self.version not in supported:
-            message = f"{self.magic} version {self.version} is not supported"
-            raise UnsupportedError(f"{message}, only {supported}")
+            raise UnsupportedError(f"unsupported {self.magic!r} version {self.version}, expected {supported}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -498,17 +473,13 @@ class HeaderSlots:
 
 
 def write_file_header(
-    writer: BinaryWriter,
-    platform: Platform,
-    kind: str,
-    version: Version,
-    block_count: int,
+    writer: BinaryWriter, platform: Platform, kind: str, version: Version, block_count: int
 ) -> HeaderSlots:
     if platform.sdk_family is Family.NW4R:
-        raise WriteError(f"{platform.value} files have the NW4R header, not this one")
+        raise WriteError(f"platform {platform.value!r} requires an NW4R header")
 
     if writer.byte_order is not platform.byte_order:
-        raise WriteError(f"{platform.value} files are {platform.byte_order.name.lower()}-endian")
+        raise WriteError(f"platform {platform.value!r} requires {platform.byte_order.name.lower()}-endian output")
 
     header_size = FILE_HEADER_SIZE + block_count * size_of(SizedReference)
     writer.write(FileKind(kind).magic(family_of(platform)).encode("ascii"))
@@ -526,14 +497,14 @@ def write_file_header(
 
 def check_block(reader: BinaryReader, block: SizedReference, magic: str) -> int:
     if block.size < BLOCK_HEADER_SIZE:
-        raise FormatError(f"The {magic} block is smaller than its header.")
+        raise FormatError(f"the {magic} block is smaller than its header")
 
     found = reader.bytes_at(block.offset, len(magic))
     if found != magic.encode("ascii"):
-        raise FormatError(f"Expected a {magic} block, got {found!r}", offset=block.offset)
+        raise FormatError(f"expected a {magic} block, got {found!r}", offset=block.offset)
 
     if reader.u32_at(block.offset + 4) != block.size:
-        raise FormatError(f"The {magic} block size does not match its reference.")
+        raise FormatError(f"the {magic} block size does not match its reference")
 
     return block.offset + BLOCK_HEADER_SIZE
 
@@ -553,8 +524,7 @@ def check_block_types(header: FileHeader, types: Collection[int]) -> list[SizedR
     found = [block.type_id for block in blocks]
     if found != [type_id for type_id in types if type_id in found]:
         listed = ", ".join(f"0x{type_id:04X}" for type_id in found)
-        message = f"{header.magic} files with the blocks {listed} aren't supported"
-        raise UnsupportedError(message)
+        raise UnsupportedError(f"unsupported block sequence {listed} for {header.magic!r}")
 
     return blocks
 
@@ -587,20 +557,15 @@ def aligned_starts(sizes: Iterable[int], first: int, alignment: int) -> list[int
 
 def check_padding(reader: BinaryReader, start: int, end: int) -> None:
     if end < start:
-        raise FormatError("Data overlaps the data before it", offset=end)
+        raise FormatError("data overlaps the data before it", offset=end)
 
     if any(reader.view_at(start, end - start)):
-        raise UnsupportedError("Padding that isn't zero is not supported", offset=start)
+        raise UnsupportedError("padding that isn't zero is not supported", offset=start)
 
 
 @contextmanager
 def write_block(
-    writer: BinaryWriter,
-    slots: Mapping[ElementType, Slot],
-    type_id: ElementType,
-    magic: str,
-    *,
-    padded: bool = True,
+    writer: BinaryWriter, slots: Mapping[ElementType, Slot], type_id: ElementType, magic: str, *, padded: bool = True
 ) -> Iterator[None]:
     start = writer.pos
     writer.write(magic.encode("ascii"))

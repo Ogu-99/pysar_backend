@@ -1,3 +1,9 @@
+"""Read and write JAudio1 sequence archive indexes.
+
+read() loads BARC entries. read_archive() combines the index with its companion sequence bytes.
+pack() writes sequence payloads while preserving entries that alias an earlier sequence.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Annotated
@@ -9,13 +15,8 @@ from pysar_core.formats.jaudio.common import ALIGNMENT, FixedName, Tag
 from pysar_core.platform import ByteOrder
 
 MAGIC = b"BARC----"
-ARCHIVE_NAME = "JaiArcS.arc" # the default archive name
+ARCHIVE_NAME = "JaiArcS.arc"
 NO_ALIAS = 0xFFFF
-
-
-#
-# Structs
-#
 
 
 class BarcHeader(Struct, size=0x20):
@@ -51,12 +52,12 @@ class Barc:
         seen = set()
         while self.entries[index].is_alias:
             if index in seen:
-                raise FormatError(f"Entry {index} of the BARC is an alias of itself")
+                raise FormatError(f"entry {index} of the BARC is an alias of itself")
 
             seen.add(index)
             index = self.entries[index].alias
             if index >= len(self.entries):
-                raise FormatError(f"The BARC has no entry {index} to alias")
+                raise FormatError(f"the BARC has no entry {index} to alias")
 
         return index
 
@@ -65,14 +66,9 @@ def is_barc(data: Buffer) -> bool:
     return bytes(data[: len(MAGIC)]) == MAGIC
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Barc:
     if not is_barc(data):
-        raise FormatError("Not a BARC: it doesn't start with BARC----")
+        raise FormatError("not a BARC: it doesn't start with BARC----")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     header = BarcHeader.read(reader, 0)
@@ -84,7 +80,7 @@ def read(data: Buffer) -> Barc:
 
     padding = reader.view_at(end, reader.size - end)
     if reader.size != align_up(end, ALIGNMENT) or any(padding):
-        raise UnsupportedError("BARCs with data after their entries aren't supported", offset=end)
+        raise UnsupportedError("barcs with data after their entries aren't supported", offset=end)
 
     for index in range(len(barc.entries)):
         barc.real_index(index)
@@ -103,14 +99,14 @@ def read_archive(barc: Barc, data: Buffer) -> list[memoryview | None]:
             continue
 
         if entry.offset != position or entry.size % ALIGNMENT:
-            raise UnsupportedError(f"Entry {index} of the BARC is mispositioned")
+            raise UnsupportedError(f"entry {index} of the BARC is mispositioned")
 
         reader.check(entry.offset, entry.size)
         sequences.append(reader.view_at(entry.offset, entry.size))
         position += entry.size
 
     if position != reader.size:
-        raise UnsupportedError("Sequence archives with data after their sequences aren't supported", offset=position)
+        raise UnsupportedError("sequence archives with data after their sequences aren't supported", offset=position)
 
     return sequences
 
@@ -119,7 +115,7 @@ def _check_alias(barc: Barc, index: int) -> None:
     entry = barc.entries[index]
     real = barc.entries[barc.real_index(index)]
     if (entry.name, entry.offset, entry.size) != (real.name, real.offset, real.size):
-        raise UnsupportedError(f"Entry {index} of the BARC is an alias which has it's own offset!")
+        raise UnsupportedError(f"barc alias entry {index} has its own data offset")
 
 
 def sequence_data(barc: Barc, data: Buffer, index: int) -> memoryview:
@@ -127,11 +123,6 @@ def sequence_data(barc: Barc, data: Buffer, index: int) -> memoryview:
     reader = BinaryReader(data, ByteOrder.BIG)
     reader.check(entry.offset, entry.size)
     return reader.view_at(entry.offset, entry.size)
-
-
-#
-# Writing
-#
 
 
 def write(barc: Barc) -> bytes:
@@ -146,14 +137,15 @@ def write(barc: Barc) -> bytes:
 
 def pack(barc: Barc, sequences: Sequence[Buffer | None]) -> tuple[Barc, bytes]:
     if len(sequences) != len(barc.entries):
-        raise WriteError(f"The BARC has {len(barc.entries)} entries, not {len(sequences)}")
+        raise WriteError(f"the BARC has {len(barc.entries)} entries, not {len(sequences)}")
 
     writer = BinaryWriter(ByteOrder.BIG)
     entries = []
     for index, (entry, data) in enumerate(zip(barc.entries, sequences, strict=True)):
         if entry.is_alias != (data is None):
-            message = "needs no sequence" if entry.is_alias else "needs a sequence"
-            raise WriteError(f"Entry {index} of the BARC {message}")
+            if entry.is_alias:
+                raise WriteError(f"barc alias entry {index} cannot store its own sequence")
+            raise WriteError(f"barc entry {index} requires sequence data")
 
         if data is not None:
             start = writer.pos
@@ -167,8 +159,6 @@ def pack(barc: Barc, sequences: Sequence[Buffer | None]) -> tuple[Barc, bytes]:
     for index, entry in enumerate(entries):
         if entry.is_alias:
             real = entries[placed.real_index(index)]
-            entries[index] = replace(
-                entry, name=real.name, offset=real.offset, size=real.size
-            )
+            entries[index] = replace(entry, name=real.name, offset=real.offset, size=real.size)
 
     return placed, writer.getvalue()

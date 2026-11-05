@@ -31,7 +31,7 @@ int voice_input_filter_set(RenderInterpolation interpolation, float ratio);
 void voice_input_start(VoiceInput *source, const RenderWave *wave, const RenderSystem *system);
 int voice_input_done(const VoiceInput *source, const RenderSystem *system);
 
-void voice_input_resample(VoiceInput *source, const RenderWave *wave, const RenderSystem *system,
-                          int filter_set, uint32_t ratio, int samples, float *out);
+void voice_input_resample(VoiceInput *source, const RenderWave *wave, const RenderSystem *system, int filter_set,
+                          uint32_t ratio, int samples, float *out);
 
 #endif

@@ -1,3 +1,9 @@
+"""Read and write JAudio remix tables.
+
+read() loads the supported remix records used by game music control. write() serializes those records in their stored
+order. Sequence interpretation remains in the game_audio and sequence packages.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, Buffer
@@ -54,15 +60,10 @@ class Brs:
     melodies: list[RemixMelody] = field(default_factory=list)
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Brs:
     reader = BinaryReader(data, ByteOrder.BIG)
     if reader.size < COUNT_SIZE:
-        raise FormatError("The BRS is shorter than its header")
+        raise FormatError("the BRS is shorter than its header")
 
     count = reader.u32_at(0)
     remix = Brs()
@@ -70,8 +71,7 @@ def read(data: Buffer) -> Brs:
         remix.melodies.append(_melody(reader, offset))
 
     if write(remix) != bytes(data):
-        message = "BRSs laid out otherwise than Super Mario Galaxy's aren't supported"
-        raise UnsupportedError(message)
+        raise UnsupportedError("brss laid out otherwise than Super Mario Galaxy's aren't supported")
 
     return remix
 
@@ -91,11 +91,6 @@ def _melody(reader: BinaryReader, offset: int) -> RemixMelody:
         melody.tracks.append(track)
 
     return melody
-
-
-#
-# Writing
-#
 
 
 def write(remix: Brs) -> bytes:
@@ -119,7 +114,7 @@ def _melody_bytes(melody: RemixMelody) -> bytes:
     ]
     for track in melody.tracks:
         if len(track.keys) != melody.note_count:
-            raise FormatError("Every track of a remix melody has a key per note")
+            raise FormatError("every track of a remix melody has a key per note")
 
         parts.append(track.instrument.to_bytes(4, "big"))
         for key in track.keys:

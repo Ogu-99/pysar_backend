@@ -1,19 +1,14 @@
+"""Read Nintendo DS cartridge headers and filesystems.
+
+read() constructs a Rom model containing files and executable sections. Header records retain cartridge settings
+needed by the writer. File IDs follow the stored allocation table.
+"""
+
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 
 from pysar_core.binary import BinaryReader, Buffer
-from pysar_core.binary.structs import (
-    Kind,
-    Padding,
-    ReadContext,
-    Struct,
-    WriteContext,
-    offset_of,
-    size_of,
-    u8,
-    u16,
-    u32,
-)
+from pysar_core.binary.structs import Kind, Padding, ReadContext, Struct, WriteContext, offset_of, size_of, u8, u16, u32
 from pysar_core.errors import FormatError, NotFoundError, UnsupportedError, WriteError
 from pysar_core.formats.nitro import sdat
 from pysar_core.platform import ByteOrder
@@ -45,11 +40,6 @@ DSI_FLAGS_OFFSET = 0x1BF
 HEADER_RSA_FLAG = 0x40
 
 
-#
-# Field types
-#
-
-
 class _Text(Kind):
     def __init__(self, size: int) -> None:
         self.size = size
@@ -62,24 +52,19 @@ class _Text(Kind):
         (raw,) = values
         try:
             return raw.rstrip(b"\0").decode("ascii")
-        except UnicodeDecodeError:
-            raise FormatError("The text isn't ASCII", offset=offset) from None
+        except UnicodeDecodeError as error:
+            raise FormatError("the text isn't ASCII", offset=offset) from error
 
     def encode(self, context: WriteContext, value: Any, offset: int) -> tuple[Any, ...]:
         try:
             raw = value.encode("ascii")
-        except UnicodeEncodeError:
-            raise WriteError(f"{value!r} isn't ASCII") from None
+        except UnicodeEncodeError as error:
+            raise WriteError(f"text {value!r} cannot be encoded as ASCII") from error
 
         if len(raw) > self.size:
-            raise WriteError(f"{value!r} is longer than {self.size} characters")
+            raise WriteError(f"text {value!r} exceeds the {self.size}-byte field")
 
         return (raw,)
-
-
-#
-# Structs
-#
 
 
 class RomHeader(Struct, size=0x180):
@@ -110,10 +95,10 @@ class RomHeader(Struct, size=0x180):
     arm9_overlay_size: u32 = 0
     arm7_overlay_offset: u32 = 0
     arm7_overlay_size: u32 = 0
-    # What the game sets port 0x040001A4 to for normal and KEY1 commands
+    # Values written to cartridge control register 0x040001A4 for normal and KEY1 commands.
     normal_commands_setting: u32 = 0
     key1_commands_setting: u32 = 0
-    # Where the icon and the title are, 0 for none
+    # Offset of the icon and title data. Zero means absent.
     icon_title_offset: u32 = 0
     secure_area_checksum: u16 = 0
     secure_area_delay: u16 = 0
@@ -123,7 +108,7 @@ class RomHeader(Struct, size=0x180):
     total_used_rom_size: u32 = 0
     rom_header_size: u32 = 0
     padding = Padding(12)
-    # Where the ROM's part of a cartridge's NAND memory ends, in 128 KB
+    # End of ROM data in cartridge NAND memory. Stored in 128 KiB units.
     nand_end_of_rom_area: u16 = 0
     nand_start_of_rw_area: u16 = 0
     padding = Padding(0x28)
@@ -170,25 +155,19 @@ class Rom:
     def file_id(self, file: str | int) -> int:
         file_id = self.paths.get(file) if isinstance(file, str) else file
         if file_id is None or file_id not in range(len(self.files)):
-            raise NotFoundError(f"The ROM has no file {file}")
+            raise NotFoundError(f"rom file not found: {file!r}")
 
         return file_id
 
     def changed_files(self) -> list[int]:
         pairs = zip(self.files, self.read_files, strict=True)
-        return [
-            file_id
-            for file_id, (file, read) in enumerate(pairs)
-            if file is not read and file != read
-        ]
+        return [file_id for file_id, (file, read) in enumerate(pairs) if file is not read and file != read]
 
     @property
     def sound_archives(self) -> list[str]:
         size = len(SOUND_ARCHIVE_SIGNATURE)
         return [
-            path
-            for path, file_id in self.paths.items()
-            if bytes(self.files[file_id][:size]) == SOUND_ARCHIVE_SIGNATURE
+            path for path, file_id in self.paths.items() if bytes(self.files[file_id][:size]) == SOUND_ARCHIVE_SIGNATURE
         ]
 
     @property
@@ -198,11 +177,6 @@ class Rom:
 
         flags = self.data[DSI_FLAGS_OFFSET] if len(self.data) > DSI_FLAGS_OFFSET else 0
         return bool(flags & HEADER_RSA_FLAG)
-
-
-#
-# Recognizing
-#
 
 
 def _crc16_table() -> tuple[int, ...]:
@@ -241,14 +215,9 @@ def is_nds(data: Buffer) -> bool:
     return crc16(reader.view_at(0, HEADER_CHECKSUM_FIELD)) == header_checksum
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Rom:
     if not is_nds(data):
-        raise FormatError("Not an NDS ROM: its header's checksums don't match")
+        raise FormatError("not an NDS ROM: its header's checksums don't match")
 
     reader = BinaryReader(data, ByteOrder.LITTLE)
     header = RomHeader.read(reader, 0)
@@ -262,15 +231,14 @@ def read(data: Buffer) -> Rom:
 def _read_fat(reader: BinaryReader, header: RomHeader) -> list[tuple[int, int]]:
     entry_size = size_of(FileEntry)
     if header.fat_size % entry_size:
-        message = f"The FAT's size isn't a multiple of {entry_size} bytes"
-        raise FormatError(message, offset=header.fat_offset)
+        raise FormatError(f"the FAT's size isn't a multiple of {entry_size} bytes", offset=header.fat_offset)
 
     fat = []
     for file_id in range(header.fat_size // entry_size):
         offset = header.fat_offset + file_id * entry_size
         entry = FileEntry.read(reader, offset)
         if entry.end_address < entry.start_address:
-            raise FormatError(f"File {file_id} ends before it starts", offset=offset)
+            raise FormatError(f"file {file_id} ends before it starts", offset=offset)
 
         fat.append((entry.start_address, entry.end_address))
 
@@ -291,7 +259,7 @@ def _read_fnt(reader: BinaryReader, header: RomHeader, file_count: int) -> tuple
         relative = entries[index].sub_table_offset
         sub_table = fnt + relative
         if not table_size <= relative < header.fnt_size:
-            raise FormatError(f"FNT directory {index} has an invalid table offset.")
+            raise FormatError(f"fnt directory {index} has an invalid table offset")
 
         file_id = entries[index].first_file_id
         for name, directory_id in _read_sub_table(reader, sub_table):
@@ -303,13 +271,13 @@ def _read_fnt(reader: BinaryReader, header: RomHeader, file_count: int) -> tuple
 
             child = directory_id - DIRECTORY_IDS
             if child not in range(len(entries)) or child in directories:
-                raise FormatError(f"FNT names directory 0x{directory_id:X} where it can't be", offset=sub_table)
+                raise FormatError(f"fnt names directory 0x{directory_id:X} where it can't be", offset=sub_table)
 
             directories[child] = path
             pending.append(child)
 
     if len(directories) != len(entries):
-        raise FormatError("A directory of the ROM is in no other", offset=fnt)
+        raise FormatError("a directory of the ROM is in no other", offset=fnt)
 
     by_id = sorted(paths.items(), key=lambda item: item[1])
     return [directories[index] for index in range(len(entries))], dict(by_id)
@@ -319,7 +287,7 @@ def _read_main_table(reader: BinaryReader, fnt: int) -> list[_DirectoryEntry]:
     root = _DirectoryEntry.read(reader, fnt)
     count = root.parent_id
     if not 0 < count <= MAX_DIRECTORIES:
-        raise FormatError(f"FNT claims {count} directories", offset=fnt)
+        raise FormatError(f"fnt claims {count} directories", offset=fnt)
 
     entry_size = size_of(_DirectoryEntry)
     return [_DirectoryEntry.read(reader, fnt + i * entry_size) for i in range(count)]
@@ -330,12 +298,12 @@ def _read_sub_table(reader: BinaryReader, offset: int) -> list[tuple[str, int | 
     with reader.at(offset):
         while (kind := reader.u8()) != END_OF_SUB_TABLE:
             if kind == DIRECTORY_FLAG:
-                raise FormatError(f"A sub table of FNT has the reserved byte 0x{kind:X}", offset=reader.pos - 1)
+                raise FormatError(f"a sub table of FNT has the reserved byte 0x{kind:X}", offset=reader.pos - 1)
 
             name_offset = reader.pos
             raw = reader.bytes(kind & NAME_LENGTH_MASK)
             if not raw.isascii():
-                raise UnsupportedError("NDS file names that aren't ASCII aren't supported", offset=name_offset)
+                raise UnsupportedError("nds file names that aren't ASCII aren't supported", offset=name_offset)
 
             directory_id = reader.u16() if kind & DIRECTORY_FLAG else None
             names.append((raw.decode("ascii"), directory_id))
@@ -349,9 +317,9 @@ def _joined(directory: str, name: str) -> str:
 
 def _add_file(paths: dict[str, int], path: str, file_id: int, file_count: int) -> None:
     if file_id >= file_count:
-        raise FormatError(f"{path} has the id {file_id}, but FAT has {file_count} files")
+        raise FormatError(f"file {path!r} has ID {file_id}, outside the FAT of {file_count} files")
 
     if path in paths:
-        raise FormatError(f"FNT names two files {path}")
+        raise FormatError(f"fnt names two files {path!r}")
 
     paths[path] = file_id

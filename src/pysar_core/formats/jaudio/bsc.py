@@ -1,3 +1,9 @@
+"""Read and write JAudio sequence collections.
+
+read() exposes grouped sequence entry offsets and shared code. with_code() replaces code while preserving the group
+tables. Offsets in the stored tables occupy 24 bits.
+"""
+
 import struct
 from dataclasses import dataclass, field
 
@@ -24,22 +30,17 @@ def is_bsc(data: Buffer) -> bool:
     return bytes(data[: len(MAGIC)]) == MAGIC
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Bsc:
     if not is_bsc(data):
-        raise FormatError("Not an SE collection")
+        raise FormatError("not an SE collection")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     _, count, size = reader.unpack_at(0, HEADER_FORMAT)
     if size < HEADER_SIZE + OFFSET_SIZE * count:
-        raise FormatError("The SE collection's size does not include its group table.")
+        raise FormatError("the SE collection's size does not include its group table")
 
     if size > reader.size:
-        raise FormatError(f"The SE collection reports size {size}, but has {reader.size}")
+        raise FormatError(f"the SE collection reports size {size}, but has {reader.size}")
 
     bsc = Bsc(memoryview(data), size=size)
     tables = reader.unpack_records_at(HEADER_SIZE, "I", count)
@@ -55,21 +56,15 @@ def _read_table(reader: BinaryReader, offset: int, size: int) -> list[int]:
     starts = [start for (start,) in records]
     end = offset + OFFSET_SIZE * (count + 1)
     if end > size or any(start >= size for start in starts):
-        raise FormatError("A table of the SE collection points past its end", offset=offset)
+        raise FormatError("a table of the SE collection points past its end", offset=offset)
 
     return starts
-
-
-#
-# Writing
-#
 
 
 def write(bsc: Bsc) -> bytes:
     stored = read(bsc.data)
     if len(bsc.groups) != len(stored.groups):
-        message = f"SE collections keep their {len(stored.groups)} groups"
-        raise WriteError(f"{message}, they can't have {len(bsc.groups)}")
+        raise WriteError(f"se collections keep their {len(stored.groups)} groups, they can't have {len(bsc.groups)}")
 
     shapes = [len(group) for group in bsc.groups]
     if shapes != [len(group) for group in stored.groups]:
@@ -103,22 +98,15 @@ def code_start(bsc: Bsc) -> int:
     return align_up(code_end(bsc), PLACE_ALIGNMENT)
 
 
-def with_code(
-    bsc: Bsc,
-    code: Buffer,
-    groups: list[list[int]] | None = None,
-    *,
-    at: int | None = None,
-) -> Bsc:
+def with_code(bsc: Bsc, code: Buffer, groups: list[list[int]] | None = None, *, at: int | None = None) -> Bsc:
     starts = bsc.groups if groups is None else groups
     if len(starts) != len(bsc.groups):
-        message = f"SE collections keep their {len(bsc.groups)} groups"
-        raise WriteError(f"{message}, they can't have {len(starts)}")
+        raise WriteError(f"se collections keep their {len(bsc.groups)} groups, they can't have {len(starts)}")
 
     end = code_end(bsc)
     start = code_start(bsc) if at is None else at
     if at is not None and not HEADER_SIZE <= at <= end:
-        raise WriteError(f"New code can't go at 0x{at:X}, outside the code")
+        raise WriteError(f"new code can't go at 0x{at:X}, outside the code")
 
     kept = min(end, start)
     head = bytes(bsc.data[:kept]).ljust(start, b"\0") + bytes(code)
@@ -136,7 +124,7 @@ def _laid_out(stored: Bsc, end: int, groups: list[list[int]]) -> bytes:
 
     size = len(data)
     if size > MAX_OFFSET:
-        raise WriteError("SE collections hold at most 16 MiB")
+        raise WriteError("se collections hold at most 16 MiB")
 
     order = ByteOrder.BIG.value
     struct.pack_into(order + HEADER_FORMAT, data, 0, MAGIC, len(groups), size)

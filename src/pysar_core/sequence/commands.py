@@ -1,3 +1,9 @@
+"""Represent SEQ commands and their stored argument forms.
+
+Command objects form the editable graph used by bytecode and MML conversion. Branches refer to command objects by
+identity. Data preserves bytes that are not represented as commands. Dialects define the platform opcode mappings.
+"""
+
 import enum
 from dataclasses import dataclass, field
 
@@ -70,7 +76,6 @@ class Opcode(enum.IntEnum):
     MOD_DELAY = 0xE0
     TEMPO = 0xE1
     SWEEP_PITCH = 0xE3
-    # The 3DS's.
     MOD_PERIOD = 0xE4
     EX_COMMAND = 0xF0
     ENV_RESET = 0xFB
@@ -137,6 +142,7 @@ class Encoding(enum.Enum):
         self.minimum = minimum
         self.maximum = maximum
 
+
 U8_OPCODES = range(0xB0, 0xE0)
 S16_OPCODES = range(0xE0, 0xF0)
 SIGNED_U8 = frozenset({Opcode.TRANSPOSE, Opcode.PITCH_BEND})
@@ -145,17 +151,11 @@ VARIABLE_EX_OPCODES = range(0x80, 0xA0)
 U16_EX_OPCODES = range(0xE0, 0xF0)
 
 NEWER_OPCODES = frozenset(
-    {
-        Opcode.BANK_SELECT,
-        Opcode.MOD_PHASE,
-        Opcode.MOD_CURVE,
-        Opcode.FRONT_BYPASS,
-        Opcode.MOD_PERIOD,
-    }
+    {Opcode.BANK_SELECT, Opcode.MOD_PHASE, Opcode.MOD_CURVE, Opcode.FRONT_BYPASS, Opcode.MOD_PERIOD}
 )
-NEWER_EX_OPCODES = frozenset(
-    range(ExOpcode.MOD2_CURVE, ExOpcode.MOD4_RANGE + 1)
-) | frozenset(range(ExOpcode.MOD2_DELAY, ExOpcode.MOD4_PERIOD + 1))
+NEWER_EX_OPCODES = frozenset(range(ExOpcode.MOD2_CURVE, ExOpcode.MOD4_RANGE + 1)) | frozenset(
+    range(ExOpcode.MOD2_DELAY, ExOpcode.MOD4_PERIOD + 1)
+)
 
 COMPARING_EX_OPCODES = range(ExOpcode.CMP_EQ, ExOpcode.CMP_NE + 1)
 
@@ -165,6 +165,7 @@ class MuteMode(enum.IntEnum):
     NO_STOP = 1
     RELEASE = 2
     STOP = 3
+
 
 SIMPLE_ENCODINGS: dict[int, Encoding] = {
     Opcode.WAIT: Encoding.VARIABLE_LENGTH,
@@ -179,11 +180,6 @@ def encoding_of(opcode: int) -> Encoding | None:
     return SIMPLE_ENCODINGS.get(opcode)
 
 
-#
-# Arguments
-#
-
-
 @dataclass(frozen=True, slots=True)
 class Random:
     minimum: int
@@ -194,12 +190,8 @@ class Random:
 class Variable:
     number: int
 
+
 Argument = int | Random | Variable
-
-
-#
-# Commands
-#
 
 
 @dataclass(eq=False, slots=True)

@@ -1,3 +1,9 @@
+"""Analyze audible sequence loops within a playback time budget.
+
+HeardAhead runs a separate player to bound the earliest possible audible repetition. Its results guide rendering that
+needs loop information before reaching the end. Budget divides this analysis across short wall-clock intervals.
+"""
+
 import time
 from bisect import bisect_left
 from collections.abc import Callable, Iterator
@@ -51,10 +57,7 @@ class Ahead(NamedTuple):
 
 class HeardAhead:
     def __init__(
-        self,
-        new: Callable[[], SequencePlayer],
-        voices: VoiceModel,
-        max_ticks: int = DEFAULT_MAX_TICKS,
+        self, new: Callable[[], SequencePlayer], voices: VoiceModel, max_ticks: int = DEFAULT_MAX_TICKS
     ) -> None:
         self._new = new
         self._voices = voices
@@ -79,7 +82,7 @@ class HeardAhead:
                     self._clear = last
                     break
             else:
-                # Something repeats (which may be the loop) so play on through it
+                # A possible repetition needs another playback pass to confirm its period.
                 self._play()
 
         return None if self.done else self._clear
@@ -98,8 +101,7 @@ class HeardAhead:
         return True
 
     def _rules(self, last: int) -> bool | int:
-        # A period ending by last is at most last ticks long. If nothing was
-        # heard since last, twice that span rules out a later repeating event.
+        # A period ending by last cannot exceed last ticks. Two silent spans rule out a later repeat.
         assert self._player is not None
         played = self._player.tick
         heard = self._heard
@@ -120,7 +122,7 @@ class HeardAhead:
             if period > last:
                 break
 
-            # Not a period that has first repeat what came before it
+            # Exclude periods that would repeat an event before the candidate boundary.
             if period <= first - last or signs[later] != sign:
                 continue
 
@@ -157,11 +159,7 @@ class HeardAhead:
                 if player.ended or player.tick >= last:
                     self._round_ends(player, rounds)
                     continue
-            elif (
-                player.ended
-                or player.tick >= self._max_ticks
-                or (loop is not None and player.tick >= loop.end_tick)
-            ):
+            elif player.ended or player.tick >= self._max_ticks or (loop is not None and player.tick >= loop.end_tick):
                 self._find(player)
                 continue
             else:
@@ -187,20 +185,8 @@ class HeardAhead:
         events = self._events
         end = events[-1] if events and isinstance(events[-1], End) else None
         held = set(player.held_voices) if end is not None else set()
-        notes = [
-            event
-            for event in events
-            if isinstance(event, NoteOn) and not event.continues and event.voice in held
-        ]
-        performance = Performance(
-            events,
-            end,
-            player.loop,
-            player.warnings,
-            player.time,
-            player.sounding_until,
-            notes,
-        )
+        notes = [event for event in events if isinstance(event, NoteOn) and not event.continues and event.voice in held]
+        performance = Performance(events, end, player.loop, player.warnings, player.time, player.sounding_until, notes)
         loop = player.loop
         over = quiet_from(performance, player.silences) is not None
         self.found = None if over else loop, player.tick
@@ -225,10 +211,7 @@ class HeardAhead:
             ticks = rounds.count * loop.ticks
             self._conclude((loop.end_tick, ticks, player.time - rounds.time))
         elif (
-            rounds.count == 1
-            and not repeats_sooner(
-                self._events, loop.end_tick, loop.ticks, self._heard.signs
-            )
+            rounds.count == 1 and not repeats_sooner(self._events, loop.end_tick, loop.ticks, self._heard.signs)
         ) or rounds.count * loop.ticks >= EXACT_LATER_TICKS:
             self._conclude(None)
         else:

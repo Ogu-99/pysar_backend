@@ -1,3 +1,9 @@
+"""Read and write multichannel JAudio2 STRM streams.
+
+read() retains encoded blocks and channel metadata. build() constructs a stream from encoded channel frames.
+Block helpers expose channel data without decoding the audio.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Annotated
@@ -25,11 +31,6 @@ ADPCM4_BLOCK_SAMPLES = ADPCM4_BLOCK_FRAMES * ADPCM4_FRAME_SAMPLES
 History = tuple[int, int]
 
 
-#
-# Structs
-#
-
-
 class StrmHeader(Struct, size=0x40):
     tag = Tag(MAGIC)
     sound_block_size: u32 = 0
@@ -55,9 +56,7 @@ class StrmHeader(Struct, size=0x40):
 class BlockHeader(Struct, size=0x20):
     tag = Tag(b"BLCK")
     size: u32 = 0
-    adpcm_history: Annotated[tuple[s16, ...], 2 * CHANNEL_MAX] = (0,) * (
-        2 * CHANNEL_MAX
-    )
+    adpcm_history: Annotated[tuple[s16, ...], 2 * CHANNEL_MAX] = (0,) * (2 * CHANNEL_MAX)
 
 
 HEADER_SIZE = size_of(StrmHeader)
@@ -95,7 +94,7 @@ def samples_per_block(strm_format: int, size: int) -> int:
 def channel_data(strm: Strm, channel: int) -> bytes:
     channels = strm.header.channels
     if not 0 <= channel < channels:
-        raise ValueError(f"The stream has no channel {channel}")
+        raise ValueError(f"the stream has no channel {channel}")
 
     parts = []
     for block in strm.blocks:
@@ -106,21 +105,16 @@ def channel_data(strm: Strm, channel: int) -> bytes:
     return b"".join(parts)
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Strm:
     if not is_strm(data):
-        raise FormatError("Not a JAudio2 stream: it doesn't start with STRM")
+        raise FormatError("not a JAudio2 stream: it doesn't start with STRM")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     header = StrmHeader.read(reader, 0)
     _check_header(header)
     if header.sound_block_size != reader.size - HEADER_SIZE:
         size = header.sound_block_size + HEADER_SIZE
-        raise FormatError(f"The stream says it's {size} bytes, but has {reader.size}")
+        raise FormatError(f"the stream says it's {size} bytes, but has {reader.size}")
 
     strm = Strm(header)
     position = HEADER_SIZE
@@ -131,11 +125,9 @@ def read(data: Buffer) -> Strm:
 
         stored = min(end, reader.size) - start
         if stored < 0 or end - start - stored >= max(block.size, 1):
-            raise FormatError("The stream ends inside its last block", offset=position)
+            raise FormatError("the stream ends inside its last block", offset=position)
 
-        strm.blocks.append(
-            StrmBlock(block.size, reader.view_at(start, stored), block.adpcm_history)
-        )
+        strm.blocks.append(StrmBlock(block.size, reader.view_at(start, stored), block.adpcm_history))
         position = end
 
     return strm
@@ -143,21 +135,16 @@ def read(data: Buffer) -> Strm:
 
 def _check_header(header: StrmHeader) -> None:
     if header.format not in (FORMAT_ADPCM4, FORMAT_PCM16):
-        raise UnsupportedError(f"Streams of the format {header.format} aren't supported")
+        raise UnsupportedError(f"streams of the format {header.format} aren't supported")
 
     if header.bits != BITS_PER_SAMPLE:
-        raise UnsupportedError(f"Streams of {header.bits} bits aren't supported")
+        raise UnsupportedError(f"streams of {header.bits} bits aren't supported")
 
     if not 0 < header.channels <= CHANNEL_MAX:
-        raise UnsupportedError(f"Streams with {header.channels} channels aren't supported")
+        raise UnsupportedError(f"streams with {header.channels} channels aren't supported")
 
     if header.loop not in (0, LOOPS):
-        raise UnsupportedError(f"Streams with the loop flag 0x{header.loop:X} aren't supported")
-
-
-#
-# Writing
-#
+        raise UnsupportedError(f"streams with the loop flag 0x{header.loop:X} aren't supported")
 
 
 def write(strm: Strm) -> bytes:
@@ -169,8 +156,9 @@ def write(strm: Strm) -> bytes:
         missing = block.missing(channels)
         last = index == len(strm.blocks) - 1
         if missing < 0 or missing >= max(block.size, 1) or (missing and not last):
-            raise WriteError(f"Block {index} of the stream holds {len(block.data)} bytes. "
-                             f"Only the final channel may be truncated.")
+            raise WriteError(
+                f"block {index} of the stream holds {len(block.data)} bytes. Only the final channel may be truncated"
+            )
 
         blocks_size += BLOCK_HEADER_SIZE + len(block.data)
 
@@ -185,7 +173,7 @@ def write(strm: Strm) -> bytes:
 def keep_channels(strm: Strm, channels: Sequence[int]) -> Strm:
     count = strm.header.channels
     if not channels or any(not 0 <= channel < count for channel in channels):
-        raise ValueError(f"Pick channels of the stream's {count}, not {channels}")
+        raise ValueError(f"channel indexes must be 0..{count - 1}, got {channels!r}")
 
     header = replace(strm.header, channels=len(channels))
     kept = Strm(header)
@@ -196,9 +184,7 @@ def keep_channels(strm: Strm, channels: Sequence[int]) -> Strm:
             part = bytes(block.data[start : start + block.size])
             parts.append(part.ljust(block.size, b"\0"))
 
-        history = [
-            block.adpcm_history[2 * channel + i] for channel in channels for i in (0, 1)
-        ]
+        history = [block.adpcm_history[2 * channel + i] for channel in channels for i in (0, 1)]
         history += [0] * (2 * CHANNEL_MAX - len(history))
         kept.blocks.append(StrmBlock(block.size, b"".join(parts), tuple(history)))
 
@@ -206,24 +192,20 @@ def keep_channels(strm: Strm, channels: Sequence[int]) -> Strm:
 
 
 def build(
-    channels: Sequence[Buffer],
-    sample_rate: int,
-    *,
-    loop: tuple[int, int] | None = None,
-    volume: int = VOLUME_MAX,
+    channels: Sequence[Buffer], sample_rate: int, *, loop: tuple[int, int] | None = None, volume: int = VOLUME_MAX
 ) -> Strm:
     if not 0 < len(channels) <= CHANNEL_MAX:
-        raise WriteError(f"Streams have 1 to {CHANNEL_MAX} channels, not {len(channels)}")
+        raise WriteError(f"streams have 1 to {CHANNEL_MAX} channels, not {len(channels)}")
 
     sizes = {len(channel) for channel in channels}
     if len(sizes) != 1 or sizes.pop() % PCM16_SAMPLE_SIZE:
-        raise WriteError("Every channel of a stream needs the same number of samples")
+        raise WriteError("every channel of a stream needs the same number of samples")
 
     data_size = len(channels[0])
     sample_count = data_size // PCM16_SAMPLE_SIZE
     loop_start, loop_end = (0, sample_count) if loop is None else loop
     if not 0 <= loop_start < loop_end <= sample_count:
-        raise WriteError(f"The loop from {loop_start} to {loop_end} doesn't fit {sample_count} samples")
+        raise WriteError(f"the loop from {loop_start} to {loop_end} doesn't fit {sample_count} samples")
 
     header = StrmHeader(
         format=FORMAT_PCM16,
@@ -238,10 +220,7 @@ def build(
     strm = Strm(header)
     for start in range(0, data_size, BLOCK_SIZE):
         size = min(BLOCK_SIZE, align_up(data_size - start, ALIGNMENT))
-        parts = [
-            bytes(channel[start : start + size]).ljust(size, b"\0")
-            for channel in channels
-        ]
+        parts = [bytes(channel[start : start + size]).ljust(size, b"\0") for channel in channels]
         strm.blocks.append(StrmBlock(size, b"".join(parts)))
 
     return strm
@@ -258,21 +237,22 @@ def build_adpcm4(
 ) -> Strm:
     count = len(channels)
     if not 0 < count <= CHANNEL_MAX:
-        raise WriteError(f"Streams have 1 to {CHANNEL_MAX} channels, not {count}")
+        raise WriteError(f"streams have 1 to {CHANNEL_MAX} channels, not {count}")
 
     frames = -(-sample_count // ADPCM4_FRAME_SAMPLES)
     data_size = frames * ADPCM4_FRAME_SIZE
     if any(len(channel) != data_size for channel in channels):
-        raise WriteError(f"Every channel of the stream needs {data_size} bytes of frames, "
-                         f"those of {sample_count} samples")
+        raise WriteError(
+            f"every channel of the stream needs {data_size} bytes of frames, those of {sample_count} samples"
+        )
 
     blocks = -(-data_size // BLOCK_SIZE)
     if len(histories) != count or any(len(each) != blocks for each in histories):
-        raise WriteError(f"Every channel of the stream needs a history for each of its {blocks} blocks")
+        raise WriteError(f"every channel of the stream needs a history for each of its {blocks} blocks")
 
     loop_start, loop_end = (0, sample_count) if loop is None else loop
     if not 0 <= loop_start < loop_end <= sample_count:
-        raise WriteError(f"The loop from {loop_start} to {loop_end} doesn't fit {sample_count} samples")
+        raise WriteError(f"the loop from {loop_start} to {loop_end} doesn't fit {sample_count} samples")
 
     header = StrmHeader(
         format=FORMAT_ADPCM4,
@@ -287,10 +267,7 @@ def build_adpcm4(
     strm = Strm(header)
     for index, start in enumerate(range(0, data_size, BLOCK_SIZE)):
         size = min(BLOCK_SIZE, align_up(data_size - start, ALIGNMENT))
-        parts = [
-            bytes(channel[start : start + size]).ljust(size, b"\0")
-            for channel in channels
-        ]
+        parts = [bytes(channel[start : start + size]).ljust(size, b"\0") for channel in channels]
         history = [value for each in histories for value in each[index]]
         history += [0] * (2 * CHANNEL_MAX - len(history))
         strm.blocks.append(StrmBlock(size, b"".join(parts), tuple(history)))

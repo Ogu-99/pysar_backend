@@ -1,16 +1,13 @@
+"""Declare binary records with typed fields and version-dependent layouts.
+
+Subclass Struct and give each field a default. Numeric annotations and wrappers describe the stored representation.
+from_bytes() and to_bytes() read or write a complete record with its referenced data. Layouts are cached per class and
+    version.
+"""
+
 import dataclasses
 import sys
-from typing import (
-    Annotated,
-    Any,
-    ClassVar,
-    Self,
-    TypeVar,
-    dataclass_transform,
-    get_args,
-    get_origin,
-    get_type_hints,
-)
+from typing import Annotated, Any, ClassVar, Self, TypeVar, dataclass_transform, get_args, get_origin, get_type_hints
 
 from pysar_core.binary.contexts import MAX_DEPTH, Placement, ReadContext, WriteContext
 from pysar_core.binary.kinds import (
@@ -39,7 +36,7 @@ from pysar_core.binary.kinds import (
     u16,
     u32,
 )
-from pysar_core.binary.layouts import LayoutEntry, Layout, MissingField
+from pysar_core.binary.layouts import Layout, LayoutEntry, MissingField
 from pysar_core.binary.reader import BinaryReader, Buffer
 from pysar_core.binary.writer import BinaryWriter
 from pysar_core.errors import PysarCoreError, WriteError
@@ -89,15 +86,10 @@ __all__ = [
     "unstored_error",
 ]
 
-#
-# TODO: document this properly !!!!
-# TODO: this is actual important stuff !!!!
-# maybe even make this a proper library some day...
-
-# Define the class setup of our customized binary layout classes
-# This is fun and cool since Python 3.14
 
 class _ClassBody(dict[str, Any]):
+    """Keep repeated padding declarations even when their temporary names are reused."""
+
     def __init__(self) -> None:
         super().__init__()
         self.assignments: list[tuple[str, Any]] = []
@@ -114,29 +106,22 @@ class _StructMeta(type):
     def __prepare__(mcls, name: str, bases: tuple[type, ...], /, **kwargs: Any) -> _ClassBody:
         return _ClassBody()
 
-    def __new__(
-        mcls,
-        name: str,
-        bases: tuple[type, ...],
-        namespace: dict[str, Any],
-        **kwargs: Any,
-    ) -> Any:
+    def __new__(mcls, name: str, bases: tuple[type, ...], namespace: dict[str, Any], **kwargs: Any) -> Any:
         size = kwargs.pop("size", None)
         place_first = tuple(kwargs.pop("place_first", ()))
         packed = bool(kwargs.pop("packed", False))
 
         if kwargs:
-            raise TypeError(f"{name} got unknown struct options: {', '.join(kwargs)}. "
-                            f"Valid options are size, place_first, packed")
+            raise TypeError(f"unknown option {next(iter(kwargs))!r} for struct {name!r}")
 
         cls: Any = super().__new__(mcls, name, bases, dict(namespace))
 
-        # Struct itself and the copy dataclass(slots=True) makes have no layout
+        # dataclass(slots=True) recreates the class with a plain dict. Do not compile that copy again.
         if not isinstance(namespace, _ClassBody) or not any(isinstance(base, _StructMeta) for base in bases):
             return cls
 
         if any(isinstance(base, _StructMeta) and base is not Struct for base in bases):
-            raise TypeError(f"{name} must inherit directly from Struct")
+            raise TypeError(f"struct {name!r} must inherit directly from Struct")
 
         order = _declaration_order(cls, namespace)
         cls = dataclasses.dataclass(slots=True)(cls)
@@ -160,7 +145,7 @@ def _declaration_order(cls: type, namespace: _ClassBody) -> list[LayoutEntry | s
                 continue
 
             if key in seen:
-                raise TypeError(f"{name}.{key} is assigned twice")
+                raise TypeError(f"field {name + '.' + key!r} is assigned twice")
 
             order.append(key)
             seen.add(key)
@@ -169,15 +154,9 @@ def _declaration_order(cls: type, namespace: _ClassBody) -> list[LayoutEntry | s
             if vars(cls).get(key) is value:
                 delattr(cls, key)
 
-    missing = [
-        key
-        for key, annotation in annotations.items()
-        if key not in seen and not _is_class_var(annotation)
-    ]
+    missing = [key for key, annotation in annotations.items() if key not in seen and not _is_class_var(annotation)]
     if missing:
-        fields = ", ".join(missing)
-        message = f"{name}: every field needs a default value, add one to {fields}"
-        raise TypeError(message)
+        raise TypeError(f"struct {name!r} requires field defaults, missing {missing!r}")
 
     return order
 
@@ -186,16 +165,13 @@ def _annotations(cls: type, namespace: dict[str, Any]) -> dict[str, Any]:
     if "__annotations__" in namespace:
         return dict(namespace["__annotations__"])
 
-    # Since Python 3.14 annotations are evaluated lazily
-    # Forward references stay unresolved here which is fine
-    # because only the names and ClassVar matter.
+    # Python 3.14 defers annotations. Field discovery must tolerate unresolved class names.
     if sys.version_info >= (3, 14):
         import annotationlib
 
         forward = annotationlib.Format.FORWARDREF
         return dict(annotationlib.get_annotations(cls, format=forward))
 
-    # Before that, a class without annotations has none in its body
     return {}
 
 
@@ -205,33 +181,33 @@ def _is_class_var(annotation: Any) -> bool:
 
 @dataclass_transform(field_specifiers=(dataclasses.field,))
 class Struct(metaclass=_StructMeta):
-    """Base class of binary structs"""
+    """Declare a slotted dataclass with binary storage defined by its annotations.
+
+    Subclasses must inherit directly from Struct. Field defaults supply values omitted by older file versions.
+    """
 
     __slots__ = ()
 
-    # The class body in order
     _order: ClassVar[list[LayoutEntry | str]]
     _size: ClassVar[int | None]
     _place_first: ClassVar[tuple[str, ...]]
     _packed: ClassVar[bool]
 
-    # The layouts compiled so far by version and its family + the fields
-    # and padding that depend on the version.
     _layouts: ClassVar[dict[tuple[object, object], Layout]]
     _features: ClassVar[dict[str | LayoutEntry, Feature] | None]
 
-    # What dataclasses.dataclass() records for every subclass.
     __dataclass_fields__: ClassVar[dict[str, dataclasses.Field[Any]]]
 
     @classmethod
     def read(
-            cls,
-            reader: BinaryReader,
-            offset: int,
-            *,
-            base: int | None = None,
-            version: Version | None = None,
+        cls, reader: BinaryReader, offset: int, *, base: int | None = None, version: Version | None = None
     ) -> Self:
+        """Read a record without moving the reader's cursor. Errors include the nested field path.
+
+        Args:
+            base: Reference origin in bytes. Required for formats with relative pointers.
+            version: File version used to choose fields. Required for version-dependent declarations.
+        """
         context = ReadContext(reader, base, version)
         try:
             item: Self = context.read(StructKind(cls), offset)
@@ -239,7 +215,7 @@ class Struct(metaclass=_StructMeta):
         except PysarCoreError as error:
             if error.struct_path:
                 path = _path_text(error.struct_path)
-                error.add_note(f"While reading {cls.__name__}{path}")
+                error.add_note(f"while reading {cls.__name__}{path}")
 
             raise
 
@@ -251,24 +227,20 @@ class Struct(metaclass=_StructMeta):
         placement: Placement = Placement.DEPTH_FIRST,
         version: Version | None = None,
     ) -> None:
+        """Append the record and its reference targets. Errors include the active field path."""
         context = WriteContext(writer, base, placement, version)
         try:
             context.write(StructKind(type(self)), self)
         except PysarCoreError as error:
             if context.steps:
                 path = _path_text(tuple(context.steps))
-                error.add_note(f"While writing {type(self).__name__}{path}")
+                error.add_note(f"while writing {type(self).__name__}{path}")
 
             raise
 
     @classmethod
     def from_bytes(
-        cls,
-        data: Buffer,
-        offset: int = 0,
-        *,
-        byte_order: ByteOrder = ByteOrder.BIG,
-        version: Version | None = None,
+        cls, data: Buffer, offset: int = 0, *, byte_order: ByteOrder = ByteOrder.BIG, version: Version | None = None
     ) -> Self:
         reader = BinaryReader(data, byte_order)
         return cls.read(reader, offset, base=0, version=version)
@@ -283,10 +255,6 @@ def _path_text(path: tuple[str | int, ...]) -> str:
     steps = (f"[{step}]" if isinstance(step, int) else f".{step}" for step in path)
     return "".join(steps)
 
-
-########
-########
-########
 
 class StructKind(Kind):
     def __init__(self, cls: type[Struct]) -> None:
@@ -311,7 +279,8 @@ class StructKind(Kind):
 
     @property
     def format(self) -> str | None:
-        # The fields of a struct that depends on the version aren't fixed
+
+        # Nested version-dependent fields can change size even when this version has a fixed format.
         if _features(self.cls):
             return None
 
@@ -342,14 +311,11 @@ def kind_of(hint: Any) -> Kind:
         if isinstance(outermost, Kind):
             return outermost
 
-        # Annotated flattens nested annotations.
-        # The last entry wraps all the ones before it,
-        # i.e. Ref[Table[X]] is a reference to a table of X.
+        # Annotated flattens nested metadata. Its last entry is the outermost wrapper.
         inner = _unwrapped(hint)
         if isinstance(outermost, Wrapper):
             return outermost.wrap(inner)
 
-        # Annotated[tuple[s16, ...], 16] is an array of exactly 16 values
         if isinstance(outermost, int) and get_origin(inner) is tuple:
             return FixedArray(kind_of(get_args(inner)[0]), outermost)
 
@@ -359,13 +325,14 @@ def kind_of(hint: Any) -> Kind:
     if isinstance(hint, type) and issubclass(hint, Struct):
         return StructKind(hint)
 
-    raise TypeError(f"{hint!r} has no binary layout")
+    raise TypeError(f"annotation {hint!r} has no binary layout")
 
 
 def layout_of(cls: type[Struct], version: Version | None = None) -> Layout:
+    """Cache the layout for a class and file version. None includes all declared features."""
     features = _features(cls)
-    # Even without direct features, nested structs may change alignment with
-    # the version. Families that share a format count their versions apart.
+
+    # Version equality ignores family. Feature availability still depends on it.
     key = (version, None if version is None else version.family)
     layout = cls._layouts.get(key)
     if layout is None:
@@ -375,7 +342,6 @@ def layout_of(cls: type[Struct], version: Version | None = None) -> Layout:
         for item in cls._order:
             feature = features.get(item)
             if isinstance(item, LayoutEntry):
-                # Padding that the version doesn't have takes no room
                 if version is None or _present(item, version):
                     entries.append(item)
             elif feature is None:
@@ -385,16 +351,9 @@ def layout_of(cls: type[Struct], version: Version | None = None) -> Layout:
             else:
                 entries.append(LayoutEntry(item, kind_of(_unwrapped(hints[item]))))
 
-        # The declared size is that of the struct with everything it stores
         size = cls._size if len(entries) == len(cls._order) else None
         layout = Layout(
-            cls,
-            entries,
-            size,
-            cls._place_first,
-            packed=cls._packed,
-            missing=tuple(missing),
-            version=version,
+            cls, entries, size, cls._place_first, packed=cls._packed, missing=tuple(missing), version=version
         )
         cls._layouts[key] = layout
 
@@ -402,17 +361,19 @@ def layout_of(cls: type[Struct], version: Version | None = None) -> Layout:
 
 
 def size_of(cls: type[Struct], version: Version | None = None) -> int:
+    """Return a fixed record size in bytes. Raises TypeError for variable-size layouts."""
     size = _versioned_layout(cls, version).size
     if size is None:
-        raise TypeError(f"{cls.__name__} has a dynamic size")
+        raise TypeError(f"struct {cls.__name__!r} has variable size")
 
     return size
 
 
 def offset_of(cls: type[Struct], name: str, version: Version | None = None) -> int:
+    """Return a field's byte offset. Raises TypeError when preceding variable data makes it unknown."""
     layout = _versioned_layout(cls, version)
     if name not in layout.positions:
-        raise TypeError(f"{cls.__name__}.{name} has no fixed position")
+        raise TypeError(f"field {cls.__name__ + '.' + name!r} has no fixed byte offset")
 
     return layout.positions[name]
 
@@ -423,7 +384,7 @@ def _present(entry: LayoutEntry, version: Version) -> bool:
 
 def _versioned_layout(cls: type[Struct], version: Version | None) -> Layout:
     if version is None and _features(cls):
-        raise TypeError(f"{cls.__name__} depends on the version of its file")
+        raise TypeError(f"struct {cls.__name__!r} requires a file version")
 
     return layout_of(cls, version)
 
@@ -463,7 +424,7 @@ def _feature_of(hint: Any) -> Feature | None:
 
 
 def _unwrapped(hint: Any) -> Any:
-    """Return an Annotated type without its outermost annotation"""
+
     base, *metadata = get_args(hint)
     return Annotated[base, *metadata[:-1]] if len(metadata) > 1 else base
 
@@ -472,7 +433,7 @@ S = TypeVar("S", bound=Struct)
 
 
 def default_of(cls: type[Struct], name: str) -> Any:
-    """Return the default value of a field"""
+    """Return a field default or call its default factory."""
     field = cls.__dataclass_fields__[name]
     if field.default_factory is not dataclasses.MISSING:
         return field.default_factory()
@@ -481,21 +442,18 @@ def default_of(cls: type[Struct], name: str) -> Any:
 
 
 def converted(item: Struct, cls: type[S], **changes: Any) -> S:
+    """Create another record type from shared fields and explicit replacements."""
     return cls(**(shared_fields(item, cls) | changes))
 
 
 def shared_fields(item: Struct, cls: type[Struct]) -> dict[str, Any]:
+    """Collect common fields without copying their values."""
     names = {member.name for member in dataclasses.fields(cls)}
-    return {
-        member.name: getattr(item, member.name)
-        for member in dataclasses.fields(item)
-        if member.name in names
-    }
+    return {member.name: getattr(item, member.name) for member in dataclasses.fields(item) if member.name in names}
 
 
 def unstored_error(name: str, feature: Feature, version: Version) -> WriteError:
-    message = f"{name} holds {feature.description}"
-    return WriteError(f"{message}, which version {version} doesn't store")
+    return WriteError(f"field {name!r} is unavailable in version {version}: {feature.description}")
 
 
 def check_unstored(item: Struct, name: str, feature: Feature, version: Version) -> None:

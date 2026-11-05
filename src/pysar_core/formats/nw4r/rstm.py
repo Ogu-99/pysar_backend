@@ -1,20 +1,15 @@
+"""Read and write Wii streamed audio across beta and retail layouts.
+
+read() loads channel and track metadata with encoded sample blocks. write() preserves the chosen stream version.
+Beta streams store ADPCM history inside sample blocks. Retail streams use a separate ADPC block.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Annotated, ClassVar
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, Slot, align_up
-from pysar_core.binary.structs import (
-    Count,
-    Padding,
-    Struct,
-    bool8,
-    offset_of,
-    s16,
-    size_of,
-    u8,
-    u16,
-    u32,
-)
+from pysar_core.binary.structs import Count, Padding, Struct, bool8, offset_of, s16, size_of, u8, u16, u32
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
 from pysar_core.formats.nw4r.adpcm import AdpcmParamSet
 from pysar_core.formats.nw4r.fields import OptionalRef, Ref, SampleRate
@@ -38,17 +33,10 @@ from pysar_core.versions import Feature, Version, VersionRange
 MAGIC = "RSTM"
 VERSIONS = VersionRange(Version(0, 1), Version(1, 0))
 
-# Version 1.0's HEAD block refers to the StrmDataInfo, a track table and a
-# channel table.
-#
-# Before 1.0, it holds the StrmDataInfo and the ADPCM parameters of
-# each channel one after the other. Streams also seem to have no
-# tracks prior to 1.0.
+# Before version 1.0 HEAD stores stream info followed by channel ADPCM parameters. Track tables appear in 1.0.
 HEAD_TABLES = Feature("the track and channel tables of HEAD", since=Version(1, 0))
 
-# Version 1.0 keeps the ADPCM history at the start of each block in the ADPC
-# block.
-# Before 1.0, the header of each block of sample data holds it.
+# Beta streams store ADPCM history in each sample block. Retail streams move that history into ADPC.
 ADPC_BLOCK = Feature("the ADPC block of block histories", since=Version(1, 0))
 
 HEADER_SIZE = 0x40
@@ -61,8 +49,7 @@ SAMPLE_DATA_OFFSET = 0x20
 BETA_BLOCK_MAGICS = ("HEAD", "DATA")
 BETA_SAMPLE_ALIGNMENT = 0x20
 
-# Maximum number of tracks / channels the Wii handles.
-# A file could theoretically hold more tho.
+# These limits come from Wii playback. The file layout can represent larger tables.
 MAX_CHANNELS = 16
 MAX_TRACKS = 8
 
@@ -76,11 +63,6 @@ PCM16_SAMPLE_SIZE = 2
 
 TRACK_DATA_TYPE_SIMPLE = 0
 TRACK_DATA_TYPE_EXTENDED = 1
-
-
-#
-# Structs
-#
 
 
 class StrmDataInfo(Struct, size=0x34):
@@ -98,8 +80,7 @@ class StrmDataInfo(Struct, size=0x34):
     last_block_size: u32 = 0
     last_block_samples: u32 = 0
     last_block_padded_size: u32 = 0
-    # The number of samples between two entries of the ADPC block.
-    # Version 0.1 stores a u32 here as well
+    # Sample spacing between ADPC entries. Version 0.1 still reserves this u32 field.
     adpcm_data_interval: u32 = 0
     adpcm_data_size: Annotated[u32, ADPC_BLOCK] = 0
 
@@ -112,7 +93,7 @@ class TrackInfo(Struct):
 
 
 class TrackInfoEx(Struct):
-    """A track with its own volume and pan, as Nintendo's tools write them."""
+    """Keep the per-track volume and pan fields written by Nintendo's tools."""
 
     DATA_TYPE: ClassVar[int] = TRACK_DATA_TYPE_EXTENDED
 
@@ -131,7 +112,7 @@ class _TrackTable(Struct):
 
 
 class _ChannelInfo(Struct):
-    # Only ADPCM streams have parameters
+    # PCM channels have no ADPCM parameters.
     adpcm_param_set: OptionalRef[AdpcmParamSet] = None
 
 
@@ -160,11 +141,11 @@ class BlockHistory(Struct, size=0x04):
 @dataclass(slots=True)
 class Rstm:
     info: StrmDataInfo
-    # Empty in version 0.1
+    # Version 0.1 has no track records.
     tracks: list[TrackInfo | TrackInfoEx]
-    # None for PCM streams
+    # PCM streams have no ADPCM history.
     channels: list[AdpcmParamSet | None]
-    # Empty in version 0.1
+    # Version 0.1 has no channel table.
     adpc_data: bytes | memoryview
     sample_data: bytes | memoryview
     version: Version = VERSIONS.newest
@@ -172,11 +153,6 @@ class Rstm:
     @property
     def channel_count(self) -> int:
         return len(self.channels)
-
-
-#
-# Reading
-#
 
 
 def read(data: Buffer) -> Rstm:
@@ -198,16 +174,11 @@ def read(data: Buffer) -> Rstm:
         head.info.data_offset != data_block.offset + SAMPLE_DATA_OFFSET
         or stored_offset != SAMPLE_DATA_OFFSET - BLOCK_HEADER_SIZE
     ):
-        raise UnsupportedError(
-            "RSTM sample data that doesn't start at DATA + 0x20 is not supported"
-        )
+        raise UnsupportedError("rstm sample data that doesn't start at DATA + 0x20 is not supported")
 
     stored_type = head.track_table.track_data_type
     if any(stored_type != track.DATA_TYPE for track in head.track_table.tracks):
-        raise FormatError(
-            "The tracks don't have the type the track table names",
-            offset=head_block.offset,
-        )
+        raise FormatError("the tracks don't have the type the track table names", offset=head_block.offset)
 
     adpc_data = reader.view_at(adpc_block.body, adpc_block.size - BLOCK_HEADER_SIZE)
     sample_size = data_block.size - SAMPLE_DATA_OFFSET
@@ -218,8 +189,7 @@ def read(data: Buffer) -> Rstm:
     tracks = head.track_table.tracks
     if head.info.num_channels != len(channels):
         raise FormatError(
-            f"The stream declares {head.info.num_channels} channels, "
-            f"but its channel table has {len(channels)}",
+            f"the stream declares {head.info.num_channels} channels, but its channel table has {len(channels)}",
             offset=body,
         )
 
@@ -234,8 +204,7 @@ def _read_beta(reader: BinaryReader, header: FileHeader) -> Rstm:
     head_block = read_block(reader, FILE_HEADER_SIZE, "HEAD")
     if head_block.size != BLOCK_HEADER_SIZE:
         raise UnsupportedError(
-            f"HEAD blocks of 0x{head_block.size:X} bytes in "
-            f"RSTM version {version} aren't supported",
+            f"head blocks of 0x{head_block.size:X} bytes in RSTM version {version} aren't supported",
             offset=head_block.offset,
         )
 
@@ -251,8 +220,7 @@ def _read_beta(reader: BinaryReader, header: FileHeader) -> Rstm:
     samples = align_up(offset + BLOCK_HEADER_SIZE, BETA_SAMPLE_ALIGNMENT)
     if info.data_offset != samples:
         raise UnsupportedError(
-            f"RSTM sample data that doesn't follow the HEAD block isn't supported, "
-            f"found it at 0x{info.data_offset:X}"
+            f"rstm sample data that doesn't follow the HEAD block isn't supported, found it at 0x{info.data_offset:X}"
         )
 
     data_block = read_block(reader, samples - BLOCK_HEADER_SIZE, "DATA")
@@ -265,40 +233,23 @@ def _read_beta(reader: BinaryReader, header: FileHeader) -> Rstm:
     return Rstm(info, [], channels, b"", sample_data, version)
 
 
-def _check_sample_blocks(
-    info: StrmDataInfo, sample_data_size: int, offset: int | None = None
-) -> None:
+def _check_sample_blocks(info: StrmDataInfo, sample_data_size: int, offset: int | None = None) -> None:
     required_size = 0
     if info.num_blocks:
         block_stride = info.block_size * info.num_channels + info.block_header_offset
-        last_block_stride = (
-            info.last_block_padded_size * info.num_channels + info.block_header_offset
-        )
+        last_block_stride = info.last_block_padded_size * info.num_channels + info.block_header_offset
         required_size = (info.num_blocks - 1) * block_stride + last_block_stride
 
     if required_size > sample_data_size:
-        raise FormatError(
-            f"The {info.num_blocks} blocks of the stream need {required_size} "
-            f"bytes of samples, it has {sample_data_size}",
-            offset=offset,
-        )
+        raise FormatError(f"stream blocks need {required_size} bytes of samples, got {sample_data_size}", offset=offset)
 
     if info.last_block_size > info.last_block_padded_size:
-        raise FormatError(
-            "The last sample block is larger than its padded storage size",
-            offset=offset,
-        )
+        raise FormatError("the last sample block is larger than its padded storage size", offset=offset)
 
     block_capacity = _sample_capacity(info.format, info.block_size)
     last_block_capacity = _sample_capacity(info.format, info.last_block_padded_size)
-    if (
-        info.block_samples > block_capacity
-        or info.last_block_samples > last_block_capacity
-    ):
-        raise FormatError(
-            "The stream's blocks count more samples than their bytes hold",
-            offset=offset,
-        )
+    if info.block_samples > block_capacity or info.last_block_samples > last_block_capacity:
+        raise FormatError("the stream's blocks count more samples than their bytes hold", offset=offset)
 
 
 def _sample_capacity(sample_format: int, byte_count: int) -> int:
@@ -311,7 +262,7 @@ def _sample_capacity(sample_format: int, byte_count: int) -> int:
     if sample_format == FORMAT_PCM8:
         return byte_count
 
-    raise UnsupportedError(f"RSTM sample format {sample_format} is not supported")
+    raise UnsupportedError(f"rstm sample format {sample_format} is not supported")
 
 
 def _check_channels(
@@ -321,27 +272,17 @@ def _check_channels(
     offset: int | None = None,
 ) -> None:
     if sample_format == FORMAT_ADPCM and any(params is None for params in channels):
-        raise FormatError("A DSP-ADPCM channel has no ADPCM parameters", offset=offset)
+        raise FormatError("a DSP-ADPCM channel has no ADPCM parameters", offset=offset)
 
     for track_index, track in enumerate(tracks):
         for channel in track.channel_index_table:
             if not 0 <= channel < len(channels):
-                raise FormatError(
-                    f"Track {track_index} refers to nonexistent channel {channel}",
-                    offset=offset,
-                )
+                raise FormatError(f"track {track_index} refers to nonexistent channel {channel}", offset=offset)
 
 
 def _check_beta_format(info: StrmDataInfo, version: Version) -> None:
     if info.format != FORMAT_ADPCM:
-        raise UnsupportedError(
-            f"RSTM version {version} streams that aren't DSP-ADPCM aren't supported"
-        )
-
-
-#
-# Writing
-#
+        raise UnsupportedError(f"rstm version {version} streams that aren't DSP-ADPCM aren't supported")
 
 
 def write(rstm: Rstm) -> bytes:
@@ -351,9 +292,7 @@ def write(rstm: Rstm) -> bytes:
         return _write_beta(rstm)
 
     writer = BinaryWriter()
-    file_size = write_file_header(
-        writer, MAGIC, version, VERSIONS, HEADER_SIZE, HEADER_BLOCK_COUNT
-    )
+    file_size = write_file_header(writer, MAGIC, version, VERSIONS, HEADER_SIZE, HEADER_BLOCK_COUNT)
     block_directory = reserve_block_directory(writer, len(BLOCK_MAGICS))
     writer.align(HEADER_SIZE)
 
@@ -388,31 +327,28 @@ def _check_contents(rstm: Rstm) -> None:
         _check_sample_blocks(info, len(rstm.sample_data))
         _check_channels(info.format, rstm.tracks, rstm.channels)
     except FormatError as error:
-        raise WriteError(str(error)) from None
+        raise WriteError("cannot write RSTM with inconsistent sample or channel metadata") from error
 
     has_tracks = HEAD_TABLES.available_in(version)
     if rstm.tracks and not has_tracks:
-        raise WriteError(f"RSTM version {version} streams have no tracks")
+        raise WriteError(f"rstm version {version} streams have no tracks")
 
     has_adpc_block = ADPC_BLOCK.available_in(version)
     if rstm.adpc_data and not has_adpc_block:
-        raise WriteError(f"RSTM version {version} streams have no ADPC block")
+        raise WriteError(f"rstm version {version} streams have no ADPC block")
 
     has_histories = bool(rstm.adpc_data) and rstm.info.adpcm_data_size > 0
     if has_adpc_block and rstm.info.format == FORMAT_ADPCM and not has_histories:
-        raise WriteError(
-            f"DSP-ADPCM streams of RSTM version {version} need the histories "
-            "of an ADPC block"
-        )
+        raise WriteError(f"rstm version {version} requires ADPC histories for DSP-ADPCM streams")
 
     if has_tracks and not rstm.tracks:
-        raise WriteError(f"RSTM version {version} streams need at least one track")
+        raise WriteError(f"rstm version {version} streams need at least one track")
 
 
 def _head_block(rstm: Rstm) -> _HeadBlock:
     track_types = {track.DATA_TYPE for track in rstm.tracks}
     if len(track_types) > 1:
-        raise WriteError("A stream's tracks have to be all simple or all extended")
+        raise WriteError("a stream's tracks have to be all simple or all extended")
 
     track_data_type = track_types.pop() if track_types else TRACK_DATA_TYPE_EXTENDED
     return _HeadBlock(
@@ -426,9 +362,7 @@ def _write_beta(rstm: Rstm) -> bytes:
     version = rstm.version
     writer = BinaryWriter()
     block_count = len(BETA_BLOCK_MAGICS)
-    file_size = write_header_without_directory(
-        writer, MAGIC, version, VERSIONS, block_count
-    )
+    file_size = write_header_without_directory(writer, MAGIC, version, VERSIONS, block_count)
 
     writer.write(b"HEAD")
     writer.u32(BLOCK_HEADER_SIZE)
@@ -454,29 +388,18 @@ def _sample_data_offset_slot(info_offset: int, version: Version) -> Slot:
     return Slot(offset, "I")
 
 
-#
-# Channels
-#
-
-
 def keep_channels(rstm: Rstm, channels: Sequence[int]) -> Rstm:
     if not channels:
-        raise ValueError("Select at least one stream channel")
+        raise ValueError("select at least one stream channel")
 
     count = rstm.channel_count
     for channel in channels:
         if not 0 <= channel < count:
-            raise ValueError(f"The stream has no channel {channel}")
+            raise ValueError(f"the stream has no channel {channel}")
 
     info = rstm.info
-    if (
-        info.format == FORMAT_ADPCM
-        and rstm.adpc_data
-        and info.adpcm_data_interval != info.block_samples
-    ):
-        raise UnsupportedError(
-            "Channel selection requires ADPC histories at sample block boundaries"
-        )
+    if info.format == FORMAT_ADPCM and rstm.adpc_data and info.adpcm_data_interval != info.block_samples:
+        raise UnsupportedError("channel selection requires ADPC histories at sample block boundaries")
 
     samples = bytearray()
     histories = bytearray()
@@ -489,9 +412,7 @@ def keep_channels(rstm: Rstm, channels: Sequence[int]) -> Rstm:
         samples += _select_channel_bytes(rstm.sample_data, first, size, channels)
         if rstm.adpc_data:
             row = block * count * info.adpcm_data_size
-            histories += _select_channel_bytes(
-                rstm.adpc_data, row, info.adpcm_data_size, channels
-            )
+            histories += _select_channel_bytes(rstm.adpc_data, row, info.adpcm_data_size, channels)
 
     return Rstm(
         info=replace(info, num_channels=len(channels)),
@@ -511,16 +432,12 @@ def _select_block_header(rstm: Rstm, start: int, channels: Sequence[int]) -> Buf
 
     entries = _select_channel_bytes(header, 0, size_of(BlockHistory), channels)
     if len(entries) > size:
-        raise ValueError(
-            "The selected channels' histories don't fit the sample block header"
-        )
+        raise ValueError("the selected channels' histories don't fit the sample block header")
 
     return entries.ljust(size, b"\0")
 
 
-def _select_channel_bytes(
-    data: Buffer, row_offset: int, channel_size: int, channels: Sequence[int]
-) -> bytes:
+def _select_channel_bytes(data: Buffer, row_offset: int, channel_size: int, channels: Sequence[int]) -> bytes:
     parts = []
     for channel in channels:
         channel_offset = row_offset + channel * channel_size
@@ -529,9 +446,7 @@ def _select_channel_bytes(
     return b"".join(parts)
 
 
-def _select_tracks(
-    tracks: list[TrackInfo | TrackInfoEx], channels: Sequence[int]
-) -> list[TrackInfo | TrackInfoEx]:
+def _select_tracks(tracks: list[TrackInfo | TrackInfoEx], channels: Sequence[int]) -> list[TrackInfo | TrackInfoEx]:
     kept = []
     for track in tracks:
         table = track.channel_index_table

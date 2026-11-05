@@ -1,3 +1,9 @@
+"""Describe available sound formats and output versions by platform.
+
+Target selects versions and byte order for archive creation or conversion. Format catalogs connect file kinds to
+their supported families. File recognition belongs to detection.
+"""
+
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType, ModuleType
@@ -30,48 +36,30 @@ class FileFormat:
         return self.kind.magic(self.family)
 
 
-def _own_formats(family: Family, platform: Platform, modules: Mapping[FileKind, ModuleType]) -> dict[FileKind, FileFormat]:
+def _own_formats(
+    family: Family, platform: Platform, modules: Mapping[FileKind, ModuleType]
+) -> dict[FileKind, FileFormat]:
     return {
-        kind: FileFormat(
-            family,
-            frozenset({platform}),
-            kind,
-            module.VERSIONS,
-            module.read,
-            module.write,
-        )
+        kind: FileFormat(family, frozenset({platform}), kind, module.VERSIONS, module.read, module.write)
         for kind, module in modules.items()
     }
 
 
 def _nw_formats(
-    family: Family,
-    platforms: Collection[Platform],
-    modules: Mapping[FileKind, ModuleType],
+    family: Family, platforms: Collection[Platform], modules: Mapping[FileKind, ModuleType]
 ) -> dict[FileKind, FileFormat]:
     supported = frozenset(platforms)
     return {
-        kind: FileFormat(
-            family, supported, kind, module.VERSIONS[family], module.read, module.write
-        )
+        kind: FileFormat(family, supported, kind, module.VERSIONS[family], module.read, module.write)
         for kind, module in modules.items()
     }
 
 
 def _jaudio_formats(
-    family: Family,
-    platforms: Collection[Platform],
-    modules: Mapping[FileKind, ModuleType],
+    family: Family, platforms: Collection[Platform], modules: Mapping[FileKind, ModuleType]
 ) -> dict[FileKind, FileFormat]:
     return {
-        kind: FileFormat(
-            family,
-            frozenset(platforms),
-            kind,
-            JAUDIO_VERSIONS,
-            module.read,
-            module.write,
-        )
+        kind: FileFormat(family, frozenset(platforms), kind, JAUDIO_VERSIONS, module.read, module.write)
         for kind, module in modules.items()
     }
 
@@ -131,7 +119,6 @@ FORMATS: Mapping[Family, Mapping[FileKind, FileFormat]] = {
         },
     ),
     Family.CTR: _nw_formats(Family.CTR, {Platform.THREE_DS}, _NW_MODULES),
-
     Family.JAUDIO1: _jaudio_formats(
         Family.JAUDIO1,
         {Platform.GAMECUBE},
@@ -144,7 +131,6 @@ FORMATS: Mapping[Family, Mapping[FileKind, FileFormat]] = {
             FileKind.SEQUENCE: bms,
         },
     ),
-
     Family.JAUDIO2: _jaudio_formats(
         Family.JAUDIO2,
         {Platform.WII, Platform.GAMECUBE},
@@ -158,23 +144,20 @@ FORMATS: Mapping[Family, Mapping[FileKind, FileFormat]] = {
             FileKind.SEQUENCE_COLLECTION: bsc,
         },
     ),
-
     Family.CAFE: _nw_formats(Family.CAFE, {Platform.WII_U}, _NW_MODULES),
 }
 
 
 def _formats_of(family: Family, platform: Platform) -> Mapping[FileKind, FileFormat]:
     formats = FORMATS.get(family, {})
-    return {
-        kind: found for kind, found in formats.items() if platform in found.platforms
-    }
+    return {kind: found for kind, found in formats.items() if platform in found.platforms}
 
 
 def format_of(family: Family, platform: Platform, kind: FileKind) -> FileFormat:
     file_format = _formats_of(family, platform).get(kind)
     if file_format is None:
         files = files_named(family, platform, kind)
-        raise UnsupportedError(f"{files} aren't supported yet")
+        raise UnsupportedError(f"unsupported file format {files!r}")
 
     return file_format
 
@@ -225,10 +208,7 @@ class Target:
     family: Family
 
     def __init__(
-        self,
-        platform: Platform,
-        versions: Mapping[FileKind, Version] | None = None,
-        family: Family | None = None,
+        self, platform: Platform, versions: Mapping[FileKind, Version] | None = None, family: Family | None = None
     ) -> None:
         object.__setattr__(self, "platform", platform)
 
@@ -258,10 +238,10 @@ def _family_on(platform: Platform, family: Family | None) -> Family:
     if family is None:
         family = platform.sdk_family
         if family is None:
-            raise ArgumentError(f"Name the family of {platform.value} targets")
+            raise ArgumentError(f"name the family of {platform.value} targets")
 
     if platform not in family.platforms:
         files = f"{family.display_name} files"
-        raise ArgumentError(f"{platform.value} games have no {files}")
+        raise ArgumentError(f"platform {platform.value!r} has no {files}")
 
     return family

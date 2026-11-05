@@ -1,10 +1,10 @@
+"""Render a single wave-sound entry.
+
+WaveSoundRenderer loads the selected entry and applies its playback settings. Entries without a wave render silence.
+"""
+
 from pysar_core.errors import RenderError
-from pysar_core.rendering.engine import (
-    DEFAULT_PAN_CURVE,
-    DEFAULT_PAN_MODE,
-    Renderer,
-    sound_pan,
-)
+from pysar_core.rendering.engine import DEFAULT_PAN_CURVE, DEFAULT_PAN_MODE, Renderer, sound_pan
 from pysar_core.rendering.systems import WII, SoundSystem
 from pysar_core.sounds import WaveSoundData
 
@@ -24,7 +24,7 @@ class WaveSoundRenderer(Renderer):
         system: SoundSystem = WII,
     ) -> None:
         if not 0 <= index < len(data.entries):
-            raise RenderError(f"The wave sound data has no entry {index}.")
+            raise RenderError(f"wave sound entry {index!r} is outside {len(data.entries)} entries")
 
         super().__init__(volume, pan_mode, pan_curve, system)
 

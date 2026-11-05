@@ -1,13 +1,12 @@
+"""Map SEQ opcodes and note keys to MML names.
+
+The command reader and writer share these names and suffix tables. note_name() and key_of() convert MIDI key numbers
+without changing octave conventions between parsing and formatting.
+"""
+
 import re
 
-from pysar_core.sequence.commands import (
-    TRACKS,
-    ExOpcode,
-    MuteMode,
-    Opcode,
-    Random,
-    Variable,
-)
+from pysar_core.sequence.commands import TRACKS, ExOpcode, MuteMode, Opcode, Random, Variable
 
 UNNAMED_OPCODES = {
     Opcode.RANDOM,
@@ -18,9 +17,7 @@ UNNAMED_OPCODES = {
     Opcode.TIME_VARIABLE,
     Opcode.EX_COMMAND,
 }
-NAMES: dict[int, str] = {
-    opcode: opcode.name.lower() for opcode in Opcode if opcode not in UNNAMED_OPCODES
-}
+NAMES: dict[int, str] = {opcode: opcode.name.lower() for opcode in Opcode if opcode not in UNNAMED_OPCODES}
 EX_NAMES: dict[int, str] = {opcode: opcode.name.lower() for opcode in ExOpcode}
 OPCODES = {name: opcode for opcode, name in NAMES.items()}
 EX_OPCODES = {name: opcode for opcode, name in EX_NAMES.items()}
@@ -31,11 +28,7 @@ CONDITIONAL_SUFFIX = "_if"
 VALUE_SUFFIXES: dict[type, str] = {Random: "_r", Variable: "_v"}
 TIME_SUFFIXES: dict[type, str] = {int: "_t", Random: "_tr", Variable: "_tv"}
 
-ALIASES = {
-    "alloctrack": "alloc_track",
-    "opentrack": "open_track",
-    "notewait": "note_wait",
-}
+ALIASES = {"alloctrack": "alloc_track", "opentrack": "open_track", "notewait": "note_wait"}
 
 SWITCHES: dict[int, tuple[str, str]] = {
     Opcode.MONOPHONIC: ("monophonic_on", "monophonic_off"),

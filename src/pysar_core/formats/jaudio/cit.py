@@ -1,3 +1,9 @@
+"""Read and write JAudio chord and scale tables.
+
+read() loads the CIT layout used by Super Mario Galaxy. scale_names() translates stored scale notes to names.
+write() keeps the chord table and scale pairs in that layout.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -108,19 +114,14 @@ def scale_names(scale: Sequence[int]) -> str:
     return " ".join(_note_name(note) for note in scale if note != NO_NOTE)
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Cit:
     if not is_cit(data):
-        raise FormatError("Not a CIT: it doesn't have CITS at 4")
+        raise FormatError("not a CIT: it doesn't have CITS at 4")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     _, _, size, chord_count, pair_count = reader.unpack_at(0, HEADER_FORMAT)
     if size > reader.size:
-        raise FormatError("The CIT is shorter than its header says")
+        raise FormatError("the CIT is shorter than its header says")
 
     offsets = reader.unpack_at(HEADER_SIZE, f"{chord_count + pair_count}I")
     table = Cit()
@@ -130,21 +131,13 @@ def read(data: Buffer) -> Cit:
 
     for offset in offsets[chord_count:]:
         up, down = reader.unpack_at(offset, "II")
-        pair = ScalePair(
-            tuple(reader.bytes_at(up, SCALE_SIZE)),
-            tuple(reader.bytes_at(down, SCALE_SIZE)),
-        )
+        pair = ScalePair(tuple(reader.bytes_at(up, SCALE_SIZE)), tuple(reader.bytes_at(down, SCALE_SIZE)))
         table.scales.append(pair)
 
     if write(table) != bytes(data):
-        raise UnsupportedError("CITs laid out otherwise than Super Mario Galaxy's aren't supported")
+        raise UnsupportedError("cits laid out otherwise than Super Mario Galaxy's aren't supported")
 
     return table
-
-
-#
-# Writing
-#
 
 
 def write(table: Cit) -> bytes:
@@ -165,13 +158,7 @@ def write(table: Cit) -> bytes:
 
     size = place + len(body)
     header = b"".join(
-        (
-            bytes(4),
-            MAGIC,
-            size.to_bytes(4, "big"),
-            chord_count.to_bytes(2, "big"),
-            pair_count.to_bytes(2, "big"),
-        )
+        (bytes(4), MAGIC, size.to_bytes(4, "big"), chord_count.to_bytes(2, "big"), pair_count.to_bytes(2, "big"))
     )
     stored = b"".join(offset.to_bytes(4, "big") for offset in offsets)
     data = header + stored + bytes(body)
@@ -180,6 +167,6 @@ def write(table: Cit) -> bytes:
 
 def _scale(notes: Sequence[int]) -> bytes:
     if len(notes) != SCALE_SIZE:
-        raise FormatError(f"A scale of a CIT has {SCALE_SIZE} notes")
+        raise FormatError(f"a scale of a CIT has {SCALE_SIZE} notes")
 
     return bytes(notes)

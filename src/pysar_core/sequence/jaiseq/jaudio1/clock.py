@@ -1,9 +1,15 @@
+"""Reproduce JAudio1 tick timing on audio subframes.
+
+Jai1Clock uses JAudio1's tempo factor and subframe duration. It shares the clock interface used by JAudio2 playback.
+Times are seconds from the start of the sequence.
+"""
+
 from pysar_core.sequence.jaiseq.clock import JaiClock, f32
 
 DAC_RATE = 32028.5
 SUBFRAME_SAMPLES = 80
 SUBFRAME_SECONDS = SUBFRAME_SAMPLES / DAC_RATE
-# tempo x timebase over this many is the ticks of a sub-frame.
+# Dividing tempo times timebase by this value gives ticks per subframe.
 TEMPO_DIVISOR = f32(f32(DAC_RATE * 60.0) / 80.0)
 TICK = 1.0
 

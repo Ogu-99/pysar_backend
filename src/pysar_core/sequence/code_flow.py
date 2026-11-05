@@ -1,3 +1,9 @@
+"""Track controller values through SEQ branches and reopened tracks.
+
+Build a Code with the controller opcodes of interest and pass it to follow(). The resulting Flow records reachable
+states for conversion code. Unknown argument values remain None. This analysis does not execute variable arithmetic.
+"""
+
 import enum
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
@@ -73,13 +79,7 @@ class Code:
         starts = [positions[command] for command in sequence.labels.values()]
         dialect = sequence.dialect
         return cls(
-            sequence.commands,
-            positions,
-            dialect.call_stack_depth,
-            starts,
-            setting,
-            State(start),
-            dialect.marks_loops,
+            sequence.commands, positions, dialect.call_stack_depth, starts, setting, State(start), dialect.marks_loops
         )
 
     def at(self, index: int) -> Command | None:
@@ -141,20 +141,11 @@ def going_on(code: Code, index: int, stack: Stack, state: State) -> list[Place]:
         return [(index + 1, stack, state)]
 
     afters = _ran(code, command, state)
-    return [
-        (position, kept, after)
-        for position, kept in _successors(code, index, stack)
-        for after in afters
-    ]
+    return [(position, kept, after) for position, kept in _successors(code, index, stack) for after in afters]
 
 
 def is_simple(command: Command | Data | None, *opcodes: int) -> bool:
     return isinstance(command, Simple) and command.opcode in opcodes
-
-
-#
-# Following
-#
 
 
 def _flow(code: Code, reopened: set[int]) -> Flow:
@@ -233,11 +224,7 @@ class _Following:
 def _reopened(flow: Flow) -> set[int]:
     reopened: set[int] = set()
     while True:
-        more = {
-            track
-            for track, nodes in flow.opens.items()
-            if track not in reopened and _again(flow, nodes, reopened)
-        }
+        more = {track for track, nodes in flow.opens.items() if track not in reopened and _again(flow, nodes, reopened)}
         if not more:
             return reopened
 
@@ -265,11 +252,6 @@ def _on_cycle(flow: Flow, node: _Node) -> bool:
             pending += flow.edges.get(going, set())
 
     return False
-
-
-#
-# Running commands
-#
 
 
 def _runs(command: Command, state: State) -> bool:

@@ -1,4 +1,8 @@
-# TODO: DOCUMENTTT
+"""Detect sustained notes and silent endings during sequence playback.
+
+HoldWatch compares emitted events to separate held sounds from repeated attacks. Foresight advances a separate player
+for renderers that need this information early. quiet_from() and silent_tail() inspect completed performances.
+"""
 
 import time
 from collections.abc import Collection, Iterable, Sequence
@@ -6,13 +10,7 @@ from itertools import groupby
 from operator import attrgetter
 
 from pysar_core.sequence.events import Event, NoteOff, NoteOn
-from pysar_core.sequence.loops import (
-    LONG_LOOP_SECONDS,
-    RESTRIKE_SECONDS,
-    Loop,
-    gates_again,
-    sound_of,
-)
+from pysar_core.sequence.loops import LONG_LOOP_SECONDS, RESTRIKE_SECONDS, Loop, gates_again, sound_of
 from pysar_core.sequence.playing import DEFAULT_MAX_TICKS, Performance, SequencePlayer
 
 QUIET_VELOCITY = 1
@@ -49,7 +47,7 @@ class HoldWatch:
             self._struck.append((note.tick, before, note.voice))
             self._before[note.voice] = before
         elif isinstance(event, NoteOff) and event.voice in self._after:
-            # Released as it's struck again
+            # A matching attack replaces this voice in the same tick.
             pass
         elif note is not None and gates_again(note, self._last):
             self._gated.append((note.tick, note.voice))
@@ -101,9 +99,7 @@ class HoldWatch:
             return None
 
         held = set(held)
-        struck = [
-            (before, after) for tick, before, after in self._struck if tick >= start
-        ]
+        struck = [(before, after) for tick, before, after in self._struck if tick >= start]
         if loop.random and not struck:
             return None
 
@@ -140,9 +136,7 @@ def held_later(watch: HoldWatch, loop: Loop) -> bool:
 def next_time_through(loop: Loop) -> Loop:
     ticks, seconds = loop.ticks, loop.seconds
     end_tick, end_time = loop.end_tick + ticks, loop.end_time + seconds
-    return Loop(
-        loop.end_tick, loop.end_time, end_tick, end_time, loop.exact, loop.random
-    )
+    return Loop(loop.end_tick, loop.end_time, end_tick, end_time, loop.exact, loop.random)
 
 
 def silent_tail(performance: Performance) -> float | None:
@@ -165,24 +159,14 @@ def quiet_from(performance: Performance, silences: Sequence[tuple[float, float]]
         return None
 
     heard = next(
-        (event.time
-         for event in performance.events
-         if isinstance(event, NoteOn) and event.velocity > QUIET_VELOCITY
-        ),
+        (event.time for event in performance.events if isinstance(event, NoteOn) and event.velocity > QUIET_VELOCITY),
         None,
     )
 
     if heard is None:
         return None
 
-    return next(
-        (
-            start
-            for start, end in silences
-            if start >= heard and end - start >= LONG_SILENCE_SECONDS
-        ),
-        None,
-    )
+    return next((start for start, end in silences if start >= heard and end - start >= LONG_SILENCE_SECONDS), None)
 
 
 def _sounds_alike(note: NoteOn, last: NoteOn) -> bool:
@@ -195,7 +179,7 @@ def _sounds_alike(note: NoteOn, last: NoteOn) -> bool:
 
 class Foresight:
     def __init__(self, player: SequencePlayer, max_ticks: int = DEFAULT_MAX_TICKS) -> None:
-        # None once it's known where the sequence starts to hold its notes
+        # Drop the look-ahead player after its held-note boundary is settled.
         self._player: SequencePlayer | None = player
         self._max_ticks = max_ticks
         self._watch = HoldWatch()
@@ -309,9 +293,7 @@ class Foresight:
     def _take(self, events: list[Event]) -> None:
         self._watch.add(events)
         for event in events:
-            if isinstance(event, NoteOff) or (
-                isinstance(event, NoteOn) and not event.continues
-            ):
+            if isinstance(event, NoteOff) or (isinstance(event, NoteOn) and not event.continues):
                 self._strikes.add(event.tick)
                 break
         for event in events:

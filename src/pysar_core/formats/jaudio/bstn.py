@@ -1,3 +1,9 @@
+"""Read and write JAudio2 sound-name tables.
+
+read() exposes names in their section and group order. write() emits the supported BSTN layout.
+The corresponding BST table supplies sound settings and IDs.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, Slot
@@ -36,38 +42,31 @@ def is_bstn(data: Buffer) -> bool:
     return bytes(data[: len(MAGIC)]) == MAGIC
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer, *, check: bool = True) -> Bstn:
     if not is_bstn(data):
-        raise FormatError("Not a BSTN: it doesn't start with BSTN")
+        raise FormatError("not a BSTN: it doesn't start with BSTN")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     header = reader.unpack_at(0, HEADER_FORMAT)
     _, reserved, version, reserved_2, root, reserved_3 = header
     if version != VERSION:
-        raise UnsupportedError(f"BSTNs of version {version} aren't supported")
+        raise UnsupportedError(f"bstns of version {version} aren't supported")
 
     if any(reserved + reserved_2 + reserved_3):
-        raise UnsupportedError("BSTNs with reserved bytes that aren't zero aren't supported")
+        raise UnsupportedError("bstns with reserved bytes that aren't zero aren't supported")
 
     bstn = Bstn()
     for section_offset in _read_offsets(reader, root):
         group_count, name_offset = reader.unpack_at(section_offset, "II")
         section = NameSection(reader.cstring_at(name_offset, NAME_ENCODING))
-        groups = reader.unpack_records_at(
-            section_offset + 2 * OFFSET_SIZE, "I", group_count
-        )
+        groups = reader.unpack_records_at(section_offset + 2 * OFFSET_SIZE, "I", group_count)
         for (group_offset,) in groups:
             section.groups.append(_read_group(reader, group_offset))
 
         bstn.sections.append(section)
 
     if check and write(bstn) != bytes(data):
-        raise UnsupportedError("BSTNs laid out otherwise aren't supported")
+        raise UnsupportedError("bstns laid out otherwise aren't supported")
 
     return bstn
 
@@ -88,11 +87,6 @@ def _read_offsets(reader: BinaryReader, position: int) -> list[int]:
 
 def check_layout(data: Buffer) -> None:
     read(data)
-
-
-#
-# Writing
-#
 
 
 def write(bstn: Bstn) -> bytes:

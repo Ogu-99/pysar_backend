@@ -1,3 +1,9 @@
+"""Execute SEQ commands against a player's tracks.
+
+Interpreter applies the command behavior selected by a SEQ dialect. The supplied Performer owns voices and event
+reporting. Track execution stops at waits or endings. Player manages tick scheduling and loop detection.
+"""
+
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
@@ -22,13 +28,7 @@ from pysar_core.sequence.commands import (
     Variable,
 )
 from pysar_core.sequence.dialect import Dialect
-from pysar_core.sequence.events import (
-    Event,
-    PlayerParameter,
-    PrintVar,
-    TrackParameter,
-    UserProc,
-)
+from pysar_core.sequence.events import Event, PlayerParameter, PrintVar, TrackParameter, UserProc
 from pysar_core.sequence.randomness import Drawing
 from pysar_core.sequence.tracks import Envelope, Frame, Ramp, Track
 from pysar_core.sequence.variables import (
@@ -126,31 +126,26 @@ class Performer(Protocol):
     tracks: list[Track | None]
 
     def note_on(self, track: Track, key: int, velocity: int, length: int) -> None:
-        """Play a note lasting length ticks, or -1 for until released."""
+        """Start a note. A length of -1 holds it until release."""
 
-    def release_all(self, track: Track) -> None:
-        """Release all notes of a track."""
+    def release_all(self, track: Track) -> None: ...
 
     def mute(self, track: Track, mode: int) -> None:
-        """Mute a track, or unmute it, the way a mute mode says."""
+        """Apply the engine's mute mode and any required note releases."""
 
-    def open(self, track: Track, position: int) -> None:
-        """Start a track at the command at a position."""
+    def open(self, track: Track, position: int) -> None: ...
 
     def close(self, track: Track) -> None:
-        """Stop a track and release its notes."""
+        """Stop a track and release its active voices."""
 
-    def change(self, parameter: PlayerParameter, value: int) -> None:
-        """Change a value of the player, like the tempo."""
+    def change(self, parameter: PlayerParameter, value: int) -> None: ...
 
     def move_main_volume(self, value: int, ticks: int) -> None:
-        """Move the main volume to a value over some ticks."""
+        """Ramp the player volume over the supplied number of ticks."""
 
-    def report(self, event: Event) -> None:
-        """Report an event."""
+    def report(self, event: Event) -> None: ...
 
-    def warn(self, track: Track | None, message: str) -> None:
-        """List something the game warns about."""
+    def warn(self, track: Track | None, message: str) -> None: ...
 
 
 class Interpreter:
@@ -188,21 +183,18 @@ class Interpreter:
 
     def _simple_runners_of(self, dialect: Dialect) -> dict[int, _SimpleRunner]:
         runners: dict[int, _SimpleRunner] = {
-            # The values that can move over time
             Opcode.VOLUME: self._run_volume,
             Opcode.VOLUME2: self._run_volume2,
             Opcode.PAN: self._run_pan,
             Opcode.SURROUND_PAN: self._run_surround_pan,
             Opcode.PITCH_BEND: self._run_pitch_bend,
             Opcode.MAIN_VOLUME: self._run_main_volume,
-            # Time, calls and loops
             Opcode.WAIT: self._run_wait,
             Opcode.TEMPO: self._run_tempo,
             Opcode.TIMEBASE: self._run_timebase,
             Opcode.RET: self._run_return,
             Opcode.LOOP_START: self._run_loop_start,
             Opcode.LOOP_END: self._run_loop_end,
-            # How the track plays its notes
             Opcode.PRG: self._run_program,
             Opcode.MUTE: self._run_mute,
             Opcode.TIE: self._run_tie,
@@ -237,21 +229,17 @@ class Interpreter:
 
     def run_next(self, track: Track) -> bool:
         if track.position >= len(self.items):
-            self.player.warn(track, "The track runs past the last command")
+            self.player.warn(track, f"track position {track.position} is past the last command")
             return True
 
         command = self.items[track.position]
         if isinstance(command, Data):
-            self.player.warn(track, "The track runs into bytes that aren't commands")
+            self.player.warn(track, f"track position {track.position} contains raw data instead of a command")
             return True
 
         track.position += 1
         runs = track.compare or not command.conditional
         return self._runners[type(command)](track, command, runs)
-
-    #
-    # Commands by kind
-    #
 
     def _run_note(self, track: Track, note: Note, runs: bool) -> bool:
         key = note.key + track.transpose
@@ -305,7 +293,7 @@ class Interpreter:
             return False
 
         if command.target is None:
-            raise ValueError("A jump of the sequence has no target")
+            raise ValueError("sequence branch has no target")
 
         self.jumped.add(track.number)
         target = self.positions[command.target]
@@ -340,9 +328,7 @@ class Interpreter:
             self._set_lfo(track, lfo, parameter, argument)
         elif opcode == ExOpcode.USERPROC:
             procedure = argument & _U16_MASK
-            event = UserProc(
-                self.player.tick, self.player.time, track.number, procedure
-            )
+            event = UserProc(self.player.tick, self.player.time, track.number, procedure)
             self.player.report(event)
         elif command.variable is not None:
             self._run_variable_command(track, opcode, command.variable, argument)
@@ -361,10 +347,6 @@ class Interpreter:
             self._set_variable(track, number, self._random_variable(track, argument))
         else:
             self._set_variable(track, number, calculate(opcode, value, argument))
-
-    #
-    # Values that move over time
-    #
 
     def _move(self, track: Track, ramp: Ramp, target: int, ticks: int) -> None:
         ramp.move_to(target, ticks)
@@ -391,17 +373,13 @@ class Interpreter:
     def _run_main_volume(self, track: Track, opcode: int, value: int, ticks: int) -> None:
         self.player.move_main_volume(value, self._volume_ticks(ticks))
 
-    #
-    # Time, calls and loops
-    #
-
     def _run_wait(self, track: Track, opcode: int, value: int, ticks: int) -> None:
         self._wait(track, value)
 
     def _wait(self, track: Track, ticks: int) -> None:
         track.wait = ticks
         if ticks < 0:
-            self.player.warn(track, f"A wait of {ticks} ticks stops the track forever")
+            self.player.warn(track, f"wait duration {ticks!r} stops the track indefinitely")
 
     def _run_tempo(self, track: Track, opcode: int, value: int, ticks: int) -> None:
         if self.dialect.tempo_wraps:
@@ -452,7 +430,7 @@ class Interpreter:
     def _push(self, track: Track, frame: Frame, command: str) -> bool:
         depth = self.dialect.call_stack_depth
         if len(track.stack) >= depth:
-            self.player.warn(track, f"{command} goes deeper than {depth} levels")
+            self.player.warn(track, f"{command} exceeds the stack limit of {depth} levels")
             return False
 
         self.jumped.add(track.number)
@@ -462,31 +440,27 @@ class Interpreter:
     def _open_track(self, track: Track, number: int, target: int) -> None:
         other = self.player.tracks[number] if 0 <= number < TRACKS else None
         if other is None:
-            self.player.warn(track, f"opentrack for track {number}, which isn't allocated")
+            self.player.warn(track, f"open_track targets unallocated track {number!r}")
             return
 
         if other is track:
-            self.player.warn(track, "opentrack for the track itself")
+            self.player.warn(track, "open_track targets the current track")
             return
 
         self.player.close(other)
         self.player.open(other, target)
 
-    #
-    # How the track plays its notes
-    #
-
     def _run_program(self, track: Track, opcode: int, value: int, ticks: int) -> None:
         if value <= MAX_PROGRAM:
             track.program = value & MAX_PROGRAM
         else:
-            self.player.warn(track, f"Program {value} is too large")
+            self.player.warn(track, f"program {value!r} exceeds the supported program range")
 
     def _run_bank_select(self, track: Track, opcode: int, value: int, ticks: int) -> None:
         if value < self.dialect.banks:
             track.bank = value
         else:
-            self.player.warn(track, f"bank_select picks bank {value}, which doesn't exist")
+            self.player.warn(track, f"bank_select targets missing bank {value!r}")
 
     def _run_mute(self, track: Track, opcode: int, value: int, ticks: int) -> None:
         self.player.mute(track, value)
@@ -509,9 +483,7 @@ class Interpreter:
     def _run_transpose(self, track: Track, opcode: int, value: int, ticks: int) -> None:
         track.transpose = value
 
-    def _run_velocity_range(
-        self, track: Track, opcode: int, value: int, ticks: int
-    ) -> None:
+    def _run_velocity_range(self, track: Track, opcode: int, value: int, ticks: int) -> None:
         track.velocity_range = value
 
     def _run_priority(self, track: Track, opcode: int, value: int, ticks: int) -> None:
@@ -553,14 +525,8 @@ class Interpreter:
 
     def _run_printvar(self, track: Track, opcode: int, value: int, ticks: int) -> None:
         stored = self._variable(track, value) or 0
-        event = PrintVar(
-            self.player.tick, self.player.time, track.number, value, stored
-        )
+        event = PrintVar(self.player.tick, self.player.time, track.number, value, stored)
         self.player.report(event)
-
-    #
-    # Track parameters
-    #
 
     def _run_parameter(self, track: Track, opcode: int, value: int, ticks: int) -> None:
         track.parameters[_PARAMETER_COMMANDS[opcode]] = value
@@ -579,18 +545,7 @@ class Interpreter:
 
         track.changed = True
 
-    #
-    # Values and variables
-    #
-
-    def _value_of(
-        self,
-        track: Track,
-        argument: Argument,
-        encoding: Encoding,
-        *,
-        flow: bool = False,
-    ) -> int:
+    def _value_of(self, track: Track, argument: Argument, encoding: Encoding, *, flow: bool = False) -> int:
         if isinstance(argument, int):
             return argument
 
@@ -621,7 +576,7 @@ class Interpreter:
         if number in TRACK_VARIABLES and self.dialect.track_variables:
             return track.variables[number - TRACK_VARIABLES.start]
 
-        self.player.warn(track, f"Variable {number} doesn't exist")
+        self.player.warn(track, f"variable {number!r} is outside the supported range")
         return None
 
     def _note_program_variable(self, number: int) -> None:

@@ -1,3 +1,9 @@
+"""Encode and decode Nintendo Opus packet streams.
+
+Encoder and Decoder wrap native codec state. encode() produces 20 ms packets. decode() removes codec delay and returns
+the requested sample count per channel.
+"""
+
 from array import array
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -15,7 +21,7 @@ class Encoder:
     def encode(self, samples: SampleArray | Buffer) -> bytes:
         with memoryview(samples) as view:
             if view.format not in ("h", "B", "b", "c"):
-                raise TypeError("Opus encoding requires signed 16-bit samples or PCM16 bytes")
+                raise TypeError(f"expected signed 16-bit samples or PCM16 bytes, got buffer format {view.format!r}")
             with view.cast("B") as raw:
                 packet, self.final_range = _opus.encode(self._state, raw)
         return packet
@@ -52,18 +58,11 @@ def encode(audio: Audio, *, bitrate: int = 128000) -> EncodedAudio:
         interleaved = array("h", [0]) * (frame_size * audio.channel_count)
         count = min(frame_size, max(0, audio.sample_count - start))
         for channel, samples in enumerate(audio.channels):
-            interleaved[channel : count * audio.channel_count : audio.channel_count] = (
-                samples[start : start + count]
-            )
+            interleaved[channel : count * audio.channel_count : audio.channel_count] = samples[start : start + count]
         packets.append(encoder.encode(interleaved))
         ranges.append(encoder.final_range)
     return EncodedAudio(
-        tuple(packets),
-        tuple(ranges),
-        audio.sample_rate,
-        audio.channel_count,
-        encoder.lookahead,
-        audio.sample_count,
+        tuple(packets), tuple(ranges), audio.sample_rate, audio.channel_count, encoder.lookahead, audio.sample_count
     )
 
 
@@ -75,8 +74,10 @@ def decode(
     pre_skip: int = 0,
     sample_count: int | None = None,
 ) -> Audio:
-    if pre_skip < 0 or (sample_count is not None and sample_count < 0):
-        raise ValueError("Opus sample positions cannot be negative")
+    if pre_skip < 0:
+        raise ValueError(f"pre_skip must be nonnegative, got {pre_skip!r}")
+    if sample_count is not None and sample_count < 0:
+        raise ValueError(f"sample_count must be nonnegative, got {sample_count!r}")
 
     decoder = Decoder(sample_rate, channels)
     result = [array("h") for _ in range(channels)]
@@ -98,8 +99,10 @@ def decode(
 
         if sample_count is not None and len(result[0]) >= sample_count and not skip:
             break
-    if skip or (sample_count is not None and len(result[0]) != sample_count):
-        raise ValueError("The Opus packets end before the requested samples are available")
+    if skip:
+        raise ValueError(f"pre_skip {pre_skip!r} exceeds the packets' {pre_skip - skip} decoded samples")
+    if sample_count is not None and len(result[0]) != sample_count:
+        raise ValueError(f"decoded {len(result[0])} Opus samples after pre_skip {pre_skip}, expected {sample_count}")
 
     return Audio(result, sample_rate)
 

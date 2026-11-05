@@ -1,17 +1,16 @@
+"""Lay out Nintendo DS ROM filesystems and executable sections.
+
+write() serializes a Rom model and updates its header ranges. The layout keeps file IDs stable while assigning new
+offsets. Filesystem names and allocation tables are written together.
+"""
+
 import struct
 from dataclasses import dataclass
 
 from pysar_core.binary import Buffer, Parts, align_up, largest_alignment
 from pysar_core.binary.structs import offset_of, size_of
 from pysar_core.errors import UnsupportedError, WriteError
-from pysar_core.formats.nds.rom import (
-    DSI_UNIT_FLAG,
-    HEADER_CHECKSUM_FIELD,
-    FileEntry,
-    Rom,
-    RomHeader,
-    crc16,
-)
+from pysar_core.formats.nds.rom import DSI_UNIT_FLAG, HEADER_CHECKSUM_FIELD, FileEntry, Rom, RomHeader, crc16
 from pysar_core.platform import ByteOrder
 
 CAPACITY_UNIT = 0x20000
@@ -86,7 +85,7 @@ class _Layout:
 class _Planner:
     def __init__(self, rom: Rom) -> None:
         if rom.header.unit_code & DSI_UNIT_FLAG:
-            raise UnsupportedError("pysar_core doesn't support DSi ROMs!")
+            raise UnsupportedError("cannot write DSi ROM layouts")
 
         self.rom = rom
         self.header = rom.header
@@ -144,11 +143,7 @@ class _Planner:
 
     def _end(self, moved: set[int]) -> int:
         ends = [end for _, end, owner in self.regions if owner == _NOT_A_FILE]
-        ends += [
-            end
-            for file_id, (start, end) in enumerate(self.fat)
-            if start < end and file_id not in moved
-        ]
+        ends += [end for file_id, (start, end) in enumerate(self.fat) if start < end and file_id not in moved]
         return max(ends, default=0)
 
     def _append(self, moved: list[int], end: int) -> int:
@@ -166,13 +161,13 @@ class _Planner:
     def _capacity(self, needed: int) -> int:
         largest = CAPACITY_UNIT << MAX_DEVICE_CAPACITY
         if needed > largest:
-            message = f"The ROM would take 0x{needed:X} bytes, more than the"
-            raise WriteError(f"{message} largest DS cartridge holds, 0x{largest:X}")
+            raise WriteError(f"rom size 0x{needed:X} exceeds the largest DS cartridge size 0x{largest:X}")
 
         nand_end = self.header.nand_end_of_rom_area * NAND_UNIT
         if nand_end and needed > nand_end:
-            message = f"The ROM would take 0x{needed:X} bytes, more than the"
-            raise WriteError(f"{message} 0x{nand_end:X} its NAND memory leaves it")
+            raise WriteError(
+                f"the ROM would take 0x{needed:X} bytes, more than the 0x{nand_end:X} its NAND memory leaves it"
+            )
 
         capacity = self.header.device_capacity
         while CAPACITY_UNIT << capacity < needed:
@@ -236,14 +231,10 @@ def _regions(rom: Rom) -> list[_Region]:
         if not size:
             continue
         if start + size > len(rom.data):
-            raise WriteError(f"The ROM's {name} extends past the file.")
+            raise WriteError(f"the ROM's {name} extends past the file")
         regions.append((start, start + size, _NOT_A_FILE))
 
-    regions += [
-        (start, end, file_id)
-        for file_id, (start, end) in enumerate(rom.fat)
-        if start < end
-    ]
+    regions += [(start, end, file_id) for file_id, (start, end) in enumerate(rom.fat) if start < end]
     return regions
 
 
@@ -254,30 +245,22 @@ def _icon_title_size(rom: Rom) -> int:
 
     version = rom.data[offset : offset + ICON_TITLE_VERSION_SIZE]
     if len(version) < ICON_TITLE_VERSION_SIZE:
-        raise WriteError("The ROM's icon and title header is cut off.")
+        raise WriteError("the ROM's icon and title header is cut off")
 
     number = int.from_bytes(version, "little")
     size = ICON_TITLE_SIZES.get(number)
     if size is None:
-        raise UnsupportedError(f"Cannot rewrite icon and title version {number:#x}.")
+        raise UnsupportedError(f"cannot rewrite icon and title version {number:#x}")
 
     return size
 
 
 def _collides(regions: list[_Region], file_id: int, start: int, end: int) -> bool:
-    return any(
-        other_start < end and start < other_end
-        for other_start, other_end, owner in regions
-        if owner != file_id
-    )
+    return any(other_start < end and start < other_end for other_start, other_end, owner in regions if owner != file_id)
 
 
 def _alignment(rom: Rom) -> int:
-    alignments = [
-        largest_alignment(start, FILE_ALIGNMENT)
-        for start, end in rom.fat
-        if start < end
-    ]
+    alignments = [largest_alignment(start, FILE_ALIGNMENT) for start, end in rom.fat if start < end]
     return min(alignments, default=FILE_ALIGNMENT)
 
 
@@ -299,9 +282,7 @@ def _padding(rom: Rom, signature_size: int) -> int:
 
 def _padding_after(rom: Rom, regions: list[_Region], file_id: int, default: int) -> int:
     end = rom.fat[file_id][1]
-    following = [
-        start for start, _, owner in regions if owner != file_id and start >= end
-    ]
+    following = [start for start, _, owner in regions if owner != file_id and start >= end]
     if following and min(following) > end:
         return rom.data[end]
 

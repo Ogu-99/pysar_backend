@@ -1,3 +1,9 @@
+"""Define Wii archive playback and file-placement records.
+
+INFO records connect sounds and banks to stored files. Feature ranges select the fields available in each RSAR
+version. The archive module owns block layout and delegates beta records to beta.
+"""
+
 from dataclasses import field, replace
 from typing import Annotated, ClassVar
 
@@ -19,15 +25,10 @@ from pysar_core.binary.structs import (
 from pysar_core.errors import FormatError, WriteError
 from pysar_core.formats.nw4r.fields import OptionalRef, Ref, Table
 from pysar_core.formats.nw4r.references import DataRef
-from pysar_core.formats.nw4r.rsar.versions import (
-    ACTOR_PLAYERS,
-    SOUND_COMMON_INFO_TABLE,
-    USER_PARAMS,
-)
+from pysar_core.formats.nw4r.rsar.versions import ACTOR_PLAYERS, SOUND_COMMON_INFO_TABLE, USER_PARAMS
 from pysar_core.formats.string_trie import NONE
 from pysar_core.versions import Version
 
-# The string id of an item without a name.
 NO_STRING = NONE
 
 SOUND_TYPE_INVALID = 0
@@ -35,16 +36,11 @@ SOUND_TYPE_SEQ = 1
 SOUND_TYPE_STRM = 2
 SOUND_TYPE_WAVE = 3
 
-# The pan settings of sounds that don't set any.
 PAN_MODE_DUAL = 0
 PAN_CURVE_SQRT = 0
 
 TRACKS_FROM_SEQUENCE = 0
 CHANNELS_FROM_STREAM = 0
-
-#
-# Field types
-#
 
 
 class CompactPath(str):
@@ -60,8 +56,7 @@ class _FilePath(Kind):
         path = context.reader.cstring_at(offset)
         end = offset + len(path)
 
-        # The path is compact if the next field's table starts where its
-        # terminator would be.
+        # Compact paths share their terminator position with the following table.
         table = context.struct_start + offset_of(FileInfo, "file_pos_table")
         table_ref = DataRef.read(context.reader, table)
         table_offset = table_ref.resolve(context.required_base, source_offset=table)
@@ -77,11 +72,11 @@ class _FilePath(Kind):
 
         try:
             encoded = value.encode("ascii")
-        except UnicodeEncodeError:
-            raise WriteError(f"External file path {value!r} is not ASCII") from None
+        except UnicodeEncodeError as error:
+            raise WriteError(f"external file path {value!r} is not ASCII") from error
 
         if b"\0" in encoded:
-            raise WriteError(f"External file path {value!r} contains a zero byte")
+            raise WriteError(f"external file path {value!r} contains a zero byte")
 
         context.writer.write(encoded)
 
@@ -96,8 +91,9 @@ class _SoundType(Number):
         (sound_type,) = values
         if not context.stores("sound_info"):
             if sound_type != SOUND_TYPE_INVALID:
-                raise FormatError(f"A sound has type {sound_type} in its common info, "
-                                  f"version {context.version} has it in the sound table", offset=offset)
+                raise FormatError(
+                    f"sound type {sound_type} belongs in the sound table for version {context.version}", offset=offset
+                )
 
             return sound_type
 
@@ -105,7 +101,7 @@ class _SoundType(Number):
         reference = DataRef.read(context.reader, context.struct_start + sound_info)
         info_type = reference.data_type
         if info_type != sound_type:
-            raise FormatError(f"A sound of type {sound_type} has info of type {info_type}", offset=offset)
+            raise FormatError(f"a sound of type {sound_type} has info of type {info_type}", offset=offset)
 
         return sound_type
 
@@ -117,11 +113,6 @@ class _SoundType(Number):
 
 
 FilePath = Annotated[str, _FilePath()]
-
-
-#
-# Structs
-#
 
 
 class Sound3DParam(Struct, size=0x0C):
@@ -277,24 +268,17 @@ class Info(Struct, size=0x30):
     player_table: Ref[Table[Ref[PlayerInfo]]] = field(default_factory=list)
     file_table: Ref[Table[Ref[FileInfo]]] = field(default_factory=list)
     group_table: Ref[Table[Ref[GroupInfo]]] = field(default_factory=list)
-    sound_archive_player_info: Ref[SoundArchivePlayerInfo] = field(
-        default_factory=SoundArchivePlayerInfo
-    )
+    sound_archive_player_info: Ref[SoundArchivePlayerInfo] = field(default_factory=SoundArchivePlayerInfo)
 
 
 class GroupTable(Struct):
     entries: Table[DataRef] = field(default_factory=list)
 
 
-#
-# Entries of the sound table
-#
-
-
 def from_sound_entry(entry: SoundEntry, version: Version) -> SoundCommonInfo:
     is_common = isinstance(entry, SoundCommonInfo)
     if is_common != SOUND_COMMON_INFO_TABLE.available_in(version):
-        raise FormatError(f"A sound has the layout of another version than {version}")
+        raise FormatError(f"a sound has the layout of another version than {version}")
 
     if isinstance(entry, SoundCommonInfo):
         return entry
@@ -307,12 +291,7 @@ def to_sound_entry(sound: SoundCommonInfo, version: Version) -> SoundEntry:
         return sound
 
     details = sound.sound_info
-    common = replace(
-        sound,
-        sound_info=SeqSoundInfo(),
-        pan_mode=PAN_MODE_DUAL,
-        pan_curve=PAN_CURVE_SQRT,
-    )
+    common = replace(sound, sound_info=SeqSoundInfo(), pan_mode=PAN_MODE_DUAL, pan_curve=PAN_CURVE_SQRT)
     if isinstance(details, SeqSoundInfo):
         return _InlineSeqSound(common, details)
 

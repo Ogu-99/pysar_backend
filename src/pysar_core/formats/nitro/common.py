@@ -1,3 +1,9 @@
+"""Read and validate common Nitro sound-file headers.
+
+Nitro format readers share these header and block records. Header checks establish the supported byte order and
+version before individual readers follow file-relative offsets.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Self
@@ -21,11 +27,6 @@ HEADER_SIZE = 0x10
 BLOCK_ALIGNMENT = 4
 
 
-#
-# File header and blocks
-#
-
-
 @dataclass(slots=True)
 class FileHeader:
     magic: str
@@ -39,22 +40,22 @@ class FileHeader:
         reader.seek(0)
         found = reader.magic()
         if found != magic:
-            raise FormatError(f"Expected a {magic} file, got {found!r}", offset=0)
+            raise FormatError(f"expected a {magic} file, got {found!r}", offset=0)
 
         if reader.bytes(2) != ByteOrder.LITTLE.bom:
-            raise FormatError(f"{magic} files have to be little-endian", offset=4)
+            raise FormatError(f"expected little-endian {magic!r} data", offset=4)
 
         reader.byte_order = ByteOrder.LITTLE
         raw_version, file_size, header_size, block_count = reader.unpack("HIHH")
         version = Version.from_u16(raw_version)
         if version not in versions:
-            raise UnsupportedError(f"{magic} version {version} is not supported only {versions}")
+            raise UnsupportedError(f"unsupported {magic!r} version {version}, expected {versions}")
 
         if file_size > reader.size:
-            raise FormatError(f"The {magic} file is cut off: expected 0x{file_size:X} bytes, got 0x{reader.size:X}")
+            raise FormatError(f"the {magic} file is cut off: expected 0x{file_size:X} bytes, got 0x{reader.size:X}")
 
         if file_size < header_size or header_size < HEADER_SIZE:
-            raise FormatError(f"The {magic} file cannot contain its declared header.")
+            raise FormatError(f"the {magic} file cannot contain its declared header")
 
         return cls(magic, version, file_size, header_size, block_count)
 
@@ -62,30 +63,30 @@ class FileHeader:
 def read_blocks(reader: BinaryReader, header: FileHeader, magics: Sequence[str]) -> list[BlockLocation]:
     if header.header_size != HEADER_SIZE:
         size = f"0x{header.header_size:X}"
-        message = f"{header.magic} headers of {size} bytes aren't supported"
-        raise UnsupportedError(message, offset=HEADER_SIZE_OFFSET)
+        raise UnsupportedError(f"unsupported {header.magic!r} header size {size}", offset=HEADER_SIZE_OFFSET)
 
     if header.block_count != len(magics):
         names = ", ".join(magics)
-        message = f"{header.magic} files with {header.block_count} blocks"
-        message = f"{message} aren't supported, only {names}"
-        raise UnsupportedError(message, offset=BLOCK_COUNT_OFFSET)
+        raise UnsupportedError(
+            f"unsupported {header.magic!r} block count {header.block_count}, expected {names}",
+            offset=BLOCK_COUNT_OFFSET,
+        )
 
     blocks = []
     offset = HEADER_SIZE
     for magic in magics:
         block = read_block(reader, offset, magic)
         if offset + block.size > header.file_size:
-            raise FormatError(f"The {magic} block exceeds the declared file size.")
+            raise FormatError(f"the {magic} block exceeds the declared file size")
 
         if block.size % BLOCK_ALIGNMENT:
-            raise UnsupportedError(f"{magic} blocks that aren't padded to {BLOCK_ALIGNMENT} aren't supported", offset=offset)
+            raise UnsupportedError(f"expected {BLOCK_ALIGNMENT}-byte block alignment for {magic!r}", offset=offset)
 
         blocks.append(block)
         offset += block.size
 
     if header.file_size > offset:
-        raise UnsupportedError(f"{header.magic} files with data after their last block aren't supported", offset=offset)
+        raise UnsupportedError(f"unsupported trailing data after the last {header.magic!r} block", offset=offset)
 
     return blocks
 
@@ -99,7 +100,7 @@ def write_file_header(
     header_size: int = HEADER_SIZE,
 ) -> Slot:
     if version not in versions:
-        raise UnsupportedError(f"Cannot write {magic} version {version}, only {versions}")
+        raise UnsupportedError(f"cannot write {magic} version {version}, only {versions}")
 
     writer.write(magic.encode("ascii"))
     writer.write(ByteOrder.LITTLE.bom)

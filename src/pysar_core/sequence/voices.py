@@ -1,3 +1,9 @@
+"""Track sequence voice lifetimes and priority-based stealing.
+
+Voices schedules natural endings and releases without rendering samples. VoiceInfo supplies durations in seconds from
+an instrument model. The oldest voice among the lowest priorities is the first candidate for replacement.
+"""
+
 import heapq
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -31,8 +37,7 @@ class VoiceInfo:
 
 
 class VoiceModel(Protocol):
-    def voice_info(self, note: NoteOn) -> VoiceInfo | None:
-        ...
+    def voice_info(self, note: NoteOn) -> VoiceInfo | None: ...
 
 
 class NoInstruments:
@@ -69,9 +74,7 @@ class Voices:
         return len(self.sounding) >= self.limit
 
     def victim_for(self, priority: int) -> Voice | None:
-        lowest = min(
-            self.sounding.values(), key=lambda voice: (voice.priority, voice.order)
-        )
+        lowest = min(self.sounding.values(), key=lambda voice: (voice.priority, voice.order))
         return lowest if lowest.priority <= priority else None
 
     def add(self, voice: Voice, now: float) -> None:

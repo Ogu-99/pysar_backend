@@ -1,11 +1,16 @@
+"""Reproduce SEQ random choices and record their use.
+
+GameRandom matches the SDK generator. Drawing records the choices a sequence makes and can replace selected draws for
+variation playback. Recorded draw numbers follow execution order rather than command positions.
+"""
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
 from pysar_core.sequence.variables import s32
 
-# The game's random generator is linear congruential
-# and starts with this state when the game starts.
+# Match the SDK seed so untouched playback makes the same random choices as a fresh game.
 RANDOM_SEED = 0x12345678
 RANDOM_MULTIPLIER = 1664525
 RANDOM_INCREMENT = 1013904223
@@ -13,10 +18,10 @@ RANDOM_BITS = 16
 
 
 class RandomSource(Protocol):
-    """Where random values come from"""
+    """Supply unsigned 16-bit draws for sequence playback."""
 
     def next(self) -> int:
-        """Return the next random value from 0 to 0xFFFF"""
+        """Draw the next integer in the inclusive range 0..65535."""
         ...
 
 
@@ -39,13 +44,7 @@ class Draw:
 
 
 class Drawing:
-    def __init__(
-        self,
-        source: RandomSource,
-        choices: Mapping[int, int] | None = None,
-        *,
-        record: bool = False,
-    ) -> None:
+    def __init__(self, source: RandomSource, choices: Mapping[int, int] | None = None, *, record: bool = False) -> None:
         self.source = source
         self.choices = dict(choices or {})
         self.record = record

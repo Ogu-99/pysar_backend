@@ -1,3 +1,9 @@
+"""Read and write pointer-based JAudio instrument banks.
+
+read() handles version 0 IBNK records and their shared effects. write() lays out the bank with its program table.
+The ibnks module selects this layout or the chunk-based version 1 layout.
+"""
+
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Annotated, TypeVar
@@ -68,11 +74,6 @@ RECORD_STRIDES = {
     PERCUSSION_KEYS: 0x20,
     DRUM_SETS: 0x20,
 }
-
-
-#
-# Structs
-#
 
 
 class Rand(Struct, size=0x10):
@@ -202,16 +203,12 @@ class Ibnk0:
 
 def version_of(data: Buffer) -> int:
     if not is_ibnk(data) or len(data) < HEADER_SIZE:
-        raise FormatError("Not an IBNK")
+        raise FormatError("not an IBNK")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     version: int = reader.unpack_at(0, HEADER_FORMAT)[3]
     return version
 
-
-#
-# Reading
-#
 
 R = TypeVar("R")
 S = TypeVar("S", bound=Struct)
@@ -220,9 +217,7 @@ S = TypeVar("S", bound=Struct)
 @dataclass(slots=True)
 class _Reading:
     reader: BinaryReader
-    found: dict[str, dict[int, object]] = field(
-        default_factory=lambda: {kind: {} for kind in GROUP_ALIGNMENTS}
-    )
+    found: dict[str, dict[int, object]] = field(default_factory=lambda: {kind: {} for kind in GROUP_ALIGNMENTS})
 
     def known(self, kind: str, offset: int, cls: type[R]) -> R | None:
         record = self.found[kind].get(offset)
@@ -253,7 +248,7 @@ def read(data: Buffer) -> Ibnk0:
     )
 
     if write(bank) != bytes(data):
-        raise UnsupportedError("IBNKs of version 0 laid out otherwise aren't supported")
+        raise UnsupportedError("ibnks of version 0 laid out otherwise aren't supported")
 
     return bank
 
@@ -261,19 +256,19 @@ def read(data: Buffer) -> Ibnk0:
 def _read_header(reader: BinaryReader) -> int:
     version = version_of(reader.data)
     if version != VERSION:
-        raise UnsupportedError(f"IBNKs of version {version} aren't read as version 0")
+        raise UnsupportedError(f"ibnks of version {version} aren't read as version 0")
 
     _, size, bank_id, _, reserved = reader.unpack_at(0, HEADER_FORMAT)
     reader.check(0, TABLE_END)
 
     if any(reserved):
-        raise UnsupportedError("IBNKs with reserved bytes that aren't zero aren't supported")
+        raise UnsupportedError("ibnks with reserved bytes that aren't zero aren't supported")
 
     if size != reader.size:
-        raise FormatError(f"The IBNK says it's {size} bytes, but has {reader.size}")
+        raise FormatError(f"the IBNK says it's {size} bytes, but has {reader.size}")
 
     if reader.bytes_at(HEADER_SIZE, len(BANK_TAG)) != BANK_TAG:
-        raise FormatError("The IBNK of version 0 has no BANK", offset=HEADER_SIZE)
+        raise FormatError("the IBNK of version 0 has no BANK", offset=HEADER_SIZE)
 
     bank_number: int = bank_id
     return bank_number
@@ -291,9 +286,9 @@ def _read_program(reading: _Reading, number: int, offset: int) -> Program | None
         return _read_drum_set(reading, offset)
 
     if number in VOICE_PROGRAMS:
-        raise UnsupportedError(f"IBNKs with a voice as program 0x{number:X} aren't supported", offset=offset)
+        raise UnsupportedError(f"ibnks with a voice as program 0x{number:X} aren't supported", offset=offset)
 
-    raise FormatError(f"Program 0x{number:X} of the IBNK is a {tag!r} record", offset=offset)
+    raise FormatError(f"program 0x{number:X} of the IBNK is a {tag!r} record", offset=offset)
 
 
 def _read_instrument(reading: _Reading, offset: int) -> Instrument:
@@ -304,13 +299,9 @@ def _read_instrument(reading: _Reading, offset: int) -> Instrument:
     reader = reading.reader
     record = _InstRecord.read(reader, offset)
     instrument = Instrument(record.flag, record.volume, record.pitch)
-    instrument.oscillators = [
-        _read_oscillator(reading, at) for at in record.oscillators
-    ]
+    instrument.oscillators = [_read_oscillator(reading, at) for at in record.oscillators]
     instrument.rands = [_read_fixed(reading, RANDS, at, Rand) for at in record.rands]
-    instrument.senses = [
-        _read_fixed(reading, SENSES, at, Sense) for at in record.senses
-    ]
+    instrument.senses = [_read_fixed(reading, SENSES, at, Sense) for at in record.senses]
     start = offset + size_of(_InstRecord)
     for region_offset in _read_offsets(reader, start, record.key_region_count):
         instrument.key_regions.append(_read_key_region(reading, region_offset))
@@ -412,14 +403,12 @@ def _read_fixed(reading: _Reading, kind: str, offset: int, cls: type[S]) -> S | 
     return reading.keep(kind, offset, cls.read(reading.reader, offset))
 
 
-def _read_velocities(
-    reading: _Reading, position: int, count: int
-) -> list[VelocityRegion]:
+def _read_velocities(reading: _Reading, position: int, count: int) -> list[VelocityRegion]:
     regions = []
     for offset in _read_offsets(reading.reader, position, count):
         region = _read_fixed(reading, VELOCITY_REGIONS, offset, VelocityRegion)
         if region is None:
-            raise FormatError("A velocity region of the IBNK is missing", offset=position)
+            raise FormatError("a velocity region of the IBNK is missing", offset=position)
 
         regions.append(region)
 
@@ -434,16 +423,9 @@ def _in_file_order(found: dict[int, object], cls: type[R]) -> list[R]:
     return [record for _, record in sorted(found.items()) if isinstance(record, cls)]
 
 
-#
-# Writing
-#
-
-
 @dataclass(slots=True)
 class _Layout:
-    records: dict[str, list[object]] = field(
-        default_factory=lambda: {kind: [] for kind in GROUP_ALIGNMENTS}
-    )
+    records: dict[str, list[object]] = field(default_factory=lambda: {kind: [] for kind in GROUP_ALIGNMENTS})
 
     offsets: dict[int, int] = field(default_factory=dict)
     size: int = 0
@@ -462,20 +444,20 @@ class _Layout:
 
         offset = self.offsets.get(id(record))
         if offset is None:
-            raise WriteError(f"An IBNK names {what} that isn't one of the bank's")
+            raise WriteError(f"an IBNK names {what} that isn't one of the bank's")
 
         return offset
 
 
 def write(bank: Ibnk0) -> bytes:
     if len(bank.programs) > PROGRAM_COUNT:
-        raise WriteError(f"IBNKs have {PROGRAM_COUNT} programs, not {len(bank.programs)}")
+        raise WriteError(f"ibnks have {PROGRAM_COUNT} programs, not {len(bank.programs)}")
 
     for number, program in enumerate(bank.programs):
         if isinstance(program, Instrument) and number not in INSTRUMENT_PROGRAMS:
-            raise WriteError(f"Version 0 program {number} cannot hold an instrument.")
+            raise WriteError(f"version 0 program {number} cannot hold an instrument")
         if isinstance(program, DrumSet) and number not in DRUM_SET_PROGRAMS:
-            raise WriteError(f"Version 0 program {number} cannot hold a drum set.")
+            raise WriteError(f"version 0 program {number} cannot hold a drum set")
 
     layout = _layout(bank)
     writer = BinaryWriter(ByteOrder.BIG)
@@ -513,7 +495,7 @@ def _layout(bank: Ibnk0) -> _Layout:
         elif isinstance(program, DrumSet):
             _add_drum_set(layout, program)
         elif program is not None:
-            raise WriteError(f"IBNK programs are instruments or drum sets, not {program!r}")
+            raise WriteError(f"ibnk programs are instruments or drum sets, not {program!r}")
 
     end = TABLE_END
     for kind, records in layout.records.items():
@@ -570,7 +552,7 @@ def _record_size(kind: str, record: object) -> int:
     if isinstance(record, Struct):
         return size_of(type(record))
 
-    raise WriteError(f"IBNKs have no {kind} like {record!r}")
+    raise WriteError(f"ibnks have no {kind} like {record!r}")
 
 
 def _write_record(writer: BinaryWriter, layout: _Layout, kind: str, record: object) -> None:
@@ -593,14 +575,14 @@ def _write_record(writer: BinaryWriter, layout: _Layout, kind: str, record: obje
     elif isinstance(record, Struct):
         record.write(writer)
     else:
-        raise WriteError(f"IBNKs have no {kind} like {record!r}")
+        raise WriteError(f"ibnks have no {kind} like {record!r}")
 
 
 def _write_envelope(writer: BinaryWriter, envelope: Envelope) -> None:
     points = envelope.points
     ends = [point.mode >= FIRST_END_MODE for point in points]
     if not points or not ends[-1] or any(ends[:-1]):
-        raise WriteError("An envelope ends with its only point of mode 0x0B or more")
+        raise WriteError("an envelope ends with its only point of mode 0x0B or more")
 
     for point in points:
         point.write(writer)
@@ -617,9 +599,7 @@ def _write_oscillator(writer: BinaryWriter, layout: _Layout, osc: Oscillator) ->
     ).write(writer)
 
 
-def _write_instrument(
-    writer: BinaryWriter, layout: _Layout, instrument: Instrument
-) -> None:
+def _write_instrument(writer: BinaryWriter, layout: _Layout, instrument: Instrument) -> None:
     _InstRecord(
         instrument.flag,
         instrument.volume,
@@ -634,12 +614,12 @@ def _write_instrument(
 
 def _write_drum_set(writer: BinaryWriter, layout: _Layout, drum_set: DrumSet) -> None:
     if len(drum_set.keys) != DRUM_KEYS:
-        raise WriteError(f"Drum sets have {DRUM_KEYS} keys, not {len(drum_set.keys)}")
+        raise WriteError(f"drum sets have {DRUM_KEYS} keys, not {len(drum_set.keys)}")
 
     keys = tuple(layout.offset_of(key, "a drum key") for key in drum_set.keys)
     if drum_set.pans is None or drum_set.releases is None:
         if drum_set.pans is not None or drum_set.releases is not None:
-            raise WriteError("A drum set stores both its pans and its releases, or neither")
+            raise WriteError("a drum set stores both its pans and its releases, or neither")
 
         _PercRecord(keys).write(writer)
     else:
@@ -649,7 +629,7 @@ def _write_drum_set(writer: BinaryWriter, layout: _Layout, drum_set: DrumSet) ->
 def _slot_offsets(layout: _Layout, records: Sequence[object | None], what: str) -> tuple[int, ...]:
     if len(records) != SLOTS:
         count = len(records)
-        raise WriteError(f"IBNK records have {SLOTS} slots, not {count}, for {what}")
+        raise WriteError(f"ibnk {what} requires {SLOTS} slots, got {count}")
 
     return tuple(layout.offset_of(record, what) for record in records)
 

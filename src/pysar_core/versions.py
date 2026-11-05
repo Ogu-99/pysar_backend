@@ -1,15 +1,24 @@
+"""Represent file versions and the features available in each one.
+
+Version converts packed header values into comparable components. VersionRange has inclusive bounds.
+Feature describes when a field appears or disappears. Family tags select feature rules but do not affect version
+    ordering.
+"""
+
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Self
 
 from pysar_core.platform import Family
 
-SHORT_VERSION_SIZE = 2  # on the Wii
+SHORT_VERSION_SIZE = 2
 LONG_VERSION_SIZE = 4
 
 
 @dataclass(frozen=True, order=True, slots=True)
 class Version:
+    """Compare version components while excluding the optional format-family tag."""
+
     major: int
     minor: int
     micro: int = 0
@@ -18,7 +27,6 @@ class Version:
 
     def __str__(self) -> str:
         parts = [self.major, self.minor, self.micro, self.fix]
-        # Versions are written with at least the major and minor version
         while len(parts) > 2 and parts[-1] == 0:
             parts.pop()
 
@@ -26,36 +34,36 @@ class Version:
 
     @classmethod
     def from_u16(cls, raw: int) -> Self:
-        """Decodes the Wii's 0xMMmm version field"""
+        """Decode the Wii's packed major and minor bytes."""
         major, minor = raw.to_bytes(SHORT_VERSION_SIZE, "big")
         return cls(major, minor)
 
     def to_u16(self) -> int:
-        """Encodes to 0xMMmm. Rejected when "micro" or "fix" values are nonzero."""
+        """Pack major and minor into two bytes. Nonzero micro or fix values raise ValueError."""
         if self.micro or self.fix:
-            raise ValueError(f"Wii files can't store version {self}")
+            raise ValueError(f"cannot store version {str(self)!r} in a Wii two-byte version field")
 
         return int.from_bytes(bytes((self.major, self.minor)), "big")
 
     @classmethod
     def from_u32(cls, raw: int, family: Family | None = None) -> Self:
-        """Decodes a 0xMMmmrrff version field"""
+        """Decode four version components from most to least significant byte."""
         major, minor, micro, fix = raw.to_bytes(LONG_VERSION_SIZE, "big")
         return cls(major, minor, micro, fix, family=family)
 
     def of(self, family: Family) -> Self:
-        """Attaches a family to this version"""
+        """Return a version tagged with family. Reuse this object when the tag already matches."""
         return self if self.family is family else replace(self, family=family)
 
     def to_u32(self) -> int:
-        """Encodes to 0xMMmmrrff"""
+        """Pack four version components from most to least significant byte."""
         parts = (self.major, self.minor, self.micro, self.fix)
         return int.from_bytes(bytes(parts), "big")
 
 
 @dataclass(frozen=True, slots=True)
 class VersionRange:
-    """The versions of a format from oldest (inclusive) to newest (inclusive)"""
+    """Accept versions from oldest through newest with both endpoints included."""
 
     oldest: Version
     newest: Version
@@ -77,12 +85,16 @@ def by_family(ranges: Mapping[Family, VersionRange]) -> dict[Family, VersionRang
     }
 
 
-# The version a change came with
 Since = Version | Mapping[Family, Version]
 
 
 @dataclass(frozen=True, slots=True)
 class Feature:
+    """Define an inclusive introduction and optional exclusive removal version.
+
+    Family mappings allow different thresholds for each format. A family absent from since does not have the feature.
+    """
+
     description: str
     since: Since | None = None
     dropped_in: Since | None = None
@@ -117,6 +129,6 @@ class Feature:
             return value
 
         if version.family is None:
-            raise TypeError(f"Whether files have {self.description} depends on the family of version {version}")
+            raise TypeError(f"feature {self.description!r} requires a family tag on version {str(version)!r}")
 
         return value.get(version.family)

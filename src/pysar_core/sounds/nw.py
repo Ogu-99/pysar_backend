@@ -1,3 +1,9 @@
+"""Adapt 3DS and Wii U sound files to the shared sound API.
+
+The family registry uses this module for newer NintendoWare banks and streams. WaveIdWaves resolves archive references
+lazily and preserves the bank's wave-table numbering.
+"""
+
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 
@@ -36,22 +42,9 @@ from pysar_core.sounds.banks import (
     zones_of,
 )
 from pysar_core.sounds.programs import check_bank_programs
-from pysar_core.sounds.streams import (
-    Stream,
-    StreamLayout,
-    StreamTiming,
-    StreamTrack,
-    stereo_pairs,
-)
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData, WaveSoundEntry
-from pysar_core.sounds.waves import (
-    DSP_ADPCM,
-    FileWaves,
-    WaveReference,
-    Waves,
-    WaveSummary,
-    check_loop,
-)
+from pysar_core.sounds.waves import DSP_ADPCM, FileWaves, WaveReference, Waves, WaveSummary, check_loop
 
 WaveArchiveData = Callable[[int], Buffer | war.WaveArchive]
 FIRST_WAVE_ARCHIVE = 0
@@ -90,7 +83,7 @@ class WaveIdWaves:
         wave_id = self._wave_ids[index]
         archive_index = wave_archive_index(wave_id)
         if archive_index is None:
-            raise RenderError(f"Wave {index} doesn't name a wave archive.")
+            raise RenderError(f"wave {index!r} does not name a wave archive")
 
         return archive_index, wave_id.wave_index
 
@@ -102,13 +95,12 @@ class WaveIdWaves:
             if not isinstance(stored, war.WaveArchive):
                 stored = war.read(stored)
 
-            # A copy of the list, which edits of a parsed wave archive leave
-            # as it is
+            # Keep a snapshot of the wave list so later archive edits cannot change this collection.
             waves = CwavWaves(list(stored.waves))
             self._read[archive_index] = waves
 
         if not 0 <= wave_index < len(waves):
-            raise RenderError(f"Wave archive {archive_index} has no wave {wave_index}.")
+            raise RenderError(f"wave archive {archive_index!r} has no wave at index {wave_index!r}")
 
         return waves, wave_index
 
@@ -150,11 +142,7 @@ def wave_ids_in(contents: object) -> list[WaveId]:
         return [region.wave_id for region in bnk.velocity_regions(contents)]
 
     if isinstance(contents, wsd.WaveSoundSet):
-        return [
-            note.wave_id
-            for wave_sound in contents.wave_sounds
-            for note in wave_sound.notes
-        ]
+        return [note.wave_id for wave_sound in contents.wave_sounds for note in wave_sound.notes]
 
     return []
 
@@ -191,12 +179,8 @@ def wave_with_loop(data: Buffer, loop: tuple[int, int] | None) -> bytes:
     stored = min(wav.samples_in(info.encoding, len(each)) for each in wave.samples)
     start, end = loop if loop is not None else (0, info.loop_end)
     check_loop(start, end, stored)
-    if (
-        info.encoding == wav.ENCODING_IMA_ADPCM
-        and loop is not None
-        and (not info.looped or start != info.loop_start)
-    ):
-        raise UnsupportedError("Creating or moving an IMA-ADPCM loop isn't supported.")
+    if info.encoding == wav.ENCODING_IMA_ADPCM and loop is not None and (not info.looped or start != info.loop_start):
+        raise UnsupportedError(f"cannot create or move IMA-ADPCM loop to sample {start!r}")
 
     info.looped = loop is not None
     info.loop_start = start
@@ -209,22 +193,15 @@ def wave_with_loop(data: Buffer, loop: tuple[int, int] | None) -> bytes:
             continue
 
         param = channel.adpcm.param
-        state = dsp_adpcm.state_at(
-            samples, param.coef, start, hist1=param.yn1, hist2=param.yn2
-        )
+        state = dsp_adpcm.state_at(samples, param.coef, start, hist1=param.yn1, hist2=param.yn2)
         channel.adpcm.loop_param = DspAdpcmLoopParam(
-            loop_pred_scale=state.predictor_scale,
-            loop_yn1=state.hist1,
-            loop_yn2=state.hist2,
+            loop_pred_scale=state.predictor_scale, loop_yn1=state.hist1, loop_yn2=state.hist2
         )
 
-    # The samples after the loop keep what they were, with zeros past the end
-    # of the stored ones
+    # Retain stored samples beyond the loop. Pad only the part that extends past the stored data.
     stored = wav.stored_sample_count(info, wave.platform)
     size = wav.stored_size(info.encoding, stored)
-    wave.samples = [
-        bytes(samples[:size]).ljust(size, b"\0") for samples in wave.samples
-    ]
+    wave.samples = [bytes(samples[:size]).ljust(size, b"\0") for samples in wave.samples]
     return wav.write(wave)
 
 
@@ -247,11 +224,6 @@ def empty_wave_archive(target: Target) -> bytes:
 
 def archived_wave(wave: Buffer) -> bytes:
     return bytes(wave)
-
-
-#
-# Banks
-#
 
 
 def bank_instruments(contents: object) -> list[bnk.Instrument | None] | None:
@@ -287,7 +259,6 @@ def _kind_of(instrument: bnk.Instrument | None) -> ProgramKind | None:
 
 
 def _program_of(instrument: bnk.Instrument | None, wave_ids: WaveIdIndex) -> Program | None:
-    # The waves are numbered like wave_ids, the bank's table of wave IDs.
     if instrument is None:
         return None
 
@@ -324,15 +295,12 @@ def _instrument(region: bnk.VelocityRegion, wave_ids: WaveIdIndex) -> Instrument
 
 
 def stored_region(
-    program: Program | None,
-    bank: bnk.Bank,
-    contents: bnk.Bank,
-    kind: ProgramKind | None = None,
+    program: Program | None, bank: bnk.Bank, contents: bnk.Bank, kind: ProgramKind | None = None
 ) -> bnk.Instrument | None:
     try:
         return bank_instrument(program, bnk.wave_ids_of(bank).table)
     except ValueError as error:
-        raise WriteError(f"The program can't be stored: {error}") from None
+        raise WriteError("cannot store program regions in NintendoWare bank") from error
 
 
 def zone_areas(contents: bnk.Bank, number: int) -> list[Area]:
@@ -342,13 +310,7 @@ def zone_areas(contents: bnk.Bank, number: int) -> list[Area]:
     return [(zone.keys, zone.velocities) for zone in zones_of(program)]
 
 
-def write_bank(
-    bank: Bank,
-    target: Target,
-    *,
-    sample_format: int = DSP_ADPCM,
-    closely: bool = False,
-) -> BankFiles:
+def write_bank(bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, closely: bool = False) -> BankFiles:
     check_bank_programs(bank)
     platform = target.platform
     archive_id = make_item_id(ItemType.WAVE_ARCHIVE, FIRST_WAVE_ARCHIVE)
@@ -356,25 +318,17 @@ def write_bank(
     try:
         instruments = [bank_instrument(program, wave_ids) for program in bank.programs]
     except ValueError as error:
-        raise WriteError(f"The bank can't be written: {error}") from None
+        raise WriteError("cannot store instrument regions in NintendoWare bank") from error
 
     contents = bnk.Bank(instruments, platform, target.version(FileKind.BANK))
     wave_version = target.version(FileKind.WAVE)
     waves = [
         encode_wave(
-            bank.waves.audio(index),
-            encoding=sample_format,
-            platform=platform,
-            version=wave_version,
-            closely=closely,
+            bank.waves.audio(index), encoding=sample_format, platform=platform, version=wave_version, closely=closely
         )
         for index in range(len(bank.waves))
     ]
-    wave_archive = war.WaveArchive(
-        [wav.write(wave) for wave in waves],
-        platform,
-        target.version(FileKind.WAVE_ARCHIVE),
-    )
+    wave_archive = war.WaveArchive([wav.write(wave) for wave in waves], platform, target.version(FileKind.WAVE_ARCHIVE))
     return BankFiles(bnk.write(contents), war.write(wave_archive))
 
 
@@ -385,8 +339,7 @@ def bank_instrument(program: Program | None, wave_ids: list[WaveId]) -> bnk.Inst
     key_parts = []
     for key_region in program:
         velocity_parts = [
-            (region.velocities, _velocity_region(region.instrument, wave_ids))
-            for region in key_region.velocities
+            (region.velocities, _velocity_region(region.instrument, wave_ids)) for region in key_region.velocities
         ]
         velocities = bnk.region_table(velocity_parts)
         if velocities is not None:
@@ -398,7 +351,7 @@ def bank_instrument(program: Program | None, wave_ids: list[WaveId]) -> bnk.Inst
 
 def _velocity_region(instrument: Instrument, wave_ids: list[WaveId]) -> bnk.VelocityRegion:
     if not 0 <= instrument.wave < len(wave_ids):
-        raise ValueError(f"The bank has no wave {instrument.wave}.")
+        raise ValueError(f"bank has no wave at index {instrument.wave!r}")
 
     curve = AdshrCurve(
         attack=instrument.attack,
@@ -418,11 +371,6 @@ def _velocity_region(instrument: Instrument, wave_ids: list[WaveId]) -> bnk.Velo
         interpolation_type=instrument.interpolation,
         adshr_curve=curve,
     )
-
-
-#
-# Wave sounds, sequences and streams
-#
 
 
 def wave_sound_entries(contents: object) -> list[wsd.WaveSound] | None:
@@ -457,12 +405,7 @@ def wave_sound_data_of(data: wsd.WaveSoundSet, waves: Waves) -> WaveSoundData:
             fx_sends=tuple(info.fx_send),
         )
         if filtered:
-            entry = replace(
-                entry,
-                lpf_freq=info.lpf_freq,
-                biquad_type=info.biquad_type,
-                biquad_value=info.biquad_value,
-            )
+            entry = replace(entry, lpf_freq=info.lpf_freq, biquad_type=info.biquad_type, biquad_value=info.biquad_value)
 
         entries.append(entry)
 
@@ -479,10 +422,7 @@ def write_sequence(sequence: AnySequence, target: Target) -> bytes:
     platform = target.platform
     language = seq_language(target.family)
     if not isinstance(sequence, bytecode.Sequence) or not language.takes(sequence):
-        raise WriteError(
-            f"The {sequence.dialect.name} dialect can't be stored as "
-            f"{platform.value} sequences."
-        )
+        raise WriteError(f"cannot store sequence dialect {sequence.dialect.name!r} in a {platform.value} sequence")
 
     code, offsets = language.encode(sequence)
     labels = [seq.Label(name, offset) for name, offset in offsets.items()]

@@ -1,3 +1,9 @@
+"""Apply SEQ variable arithmetic with the engine's integer rules.
+
+calculate() uses signed 16-bit results and leaves division by zero unchanged. The cast functions reproduce stored
+argument widths. divide() and remainder() truncate toward zero instead of using Python's floor-division convention.
+"""
+
 import operator
 from collections.abc import Callable
 
@@ -67,12 +73,8 @@ OPERATIONS: dict[int, Callable[[int, int], int]] = {
     ExOpcode.ADDVAR: operator.add,
     ExOpcode.SUBVAR: operator.sub,
     ExOpcode.MULVAR: operator.mul,
-    ExOpcode.DIVVAR: lambda value, argument: (
-        divide(value, argument) if argument else value
-    ),
-    ExOpcode.MODVAR: lambda value, argument: (
-        remainder(value, argument) if argument else value
-    ),
+    ExOpcode.DIVVAR: lambda value, argument: divide(value, argument) if argument else value,
+    ExOpcode.MODVAR: lambda value, argument: remainder(value, argument) if argument else value,
     ExOpcode.SHIFTVAR: _shift,
     ExOpcode.ANDVAR: operator.and_,
     ExOpcode.ORVAR: operator.or_,

@@ -1,3 +1,9 @@
+"""Read and write Wii instrument banks across beta and retail layouts.
+
+read() loads program regions and available embedded wave metadata. write() selects records by bank version.
+Banks from version 1.2 onward use a separate wave archive.
+"""
+
 from dataclasses import dataclass, field
 from typing import Annotated, Any, ClassVar
 
@@ -58,20 +64,16 @@ from pysar_core.versions import Feature, Version, VersionRange
 MAGIC = "RBNK"
 VERSIONS = VersionRange(Version(0, 1), Version(1, 2))
 
-# The InstParams of version 0.2 are two bytes longer than those of 0.1
+# Version 0.2 extends the version 0.1 instrument record by two bytes.
 INST_PARAM_TAIL = Feature("two more bytes in InstParams", since=Version(0, 2))
 
-# WaveInfos and their channels end with a reserved word in version 1.1 banks
-# I assume 1.1 banks have that as well
+# Version 1.1 banks are treated as having a reserved word after each wave and channel record.
 WAVE_INFO_RESERVED = Feature("reserved words in WaveInfos", since=Version(1, 0))
 
-# The volume and tune of instruments are used since version 1.1.
-# Before that, the game played every instrument at volume 127 and
-# its original pitch.
+# Before version 1.1 playback ignores instrument tuning and uses volume 127.
 INSTRUMENT_VOLUMES = Feature("instrument volumes and tunes", since=Version(1, 1))
 
-# From version 1.2 on, the waves are kept in a separate wave archive and the
-# file no longer has a WAVE block.
+# Version 1.2 moves samples into a separate wave archive and removes WAVE.
 WAVE_ARCHIVES = Feature("waves in a wave archive", since=Version(1, 2))
 
 HEADER_SIZE = 0x20
@@ -79,18 +81,13 @@ BLOCK_ALIGNMENT = 0x20
 
 BLOCK_MAGICS = ("DATA", "WAVE")
 
-# InstRefType
 REGION_INVALID = 0
 REGION_DIRECT = 1
 REGION_RANGE_TABLE = 2
 REGION_INDEX_TABLE = 3
 REGION_NULL = 4
 
-#
-# Beta
-#
 
-# InstRefType beta
 BETA_REGION_DIRECT = 0x01
 BETA_REGION_INDEX_TABLE = 0x10
 BETA_REGION_RANGE_TABLE = 0x11
@@ -98,7 +95,7 @@ BETA_REGION_RANGE_TABLE = 0x11
 BETA_RANGE_KEYS = 8
 HIGHEST_KEY = 127
 
-# Settings for Instparam which are absent in beta versions (< 1.0)
+# Beta layouts omit these settings. Use the corresponding playback defaults.
 _RETAIL_INSTRUMENT_FIELDS = {
     name: Feature(description, since=Version(1, 0))
     for name, description in (
@@ -114,11 +111,6 @@ _RETAIL_INSTRUMENT_FIELDS = {
 WAVE_DATA_LOCATION_INDEX = 0
 NOTE_OFF_TYPE_RELEASE = 0
 NOTE_OFF_TYPE_IGNORE = 1
-
-
-#
-# References to regions
-#
 
 
 class _StructOffset(Kind):
@@ -160,13 +152,11 @@ class _InstRefKind(Kind):
 
         region = REGIONS.get(ref.data_type)
         if region is None:
-            raise FormatError(f"Unknown region type {ref.data_type}", offset=offset)
+            raise FormatError(f"unknown region type {ref.data_type}", offset=offset)
 
         target = ref.resolve(context.required_base, source_offset=offset)
         if target is None:
-            raise FormatError(
-                f"A region of type {ref.data_type} is null", offset=offset
-            )
+            raise FormatError(f"a region of type {ref.data_type} is null", offset=offset)
 
         return context.read(StructKind(region), target)
 
@@ -182,7 +172,7 @@ class _InstRefKind(Kind):
             kind = StructKind(type(value))
             data_type, alignment = value.DATA_TYPE, REF_ALIGNMENT
         else:
-            raise WriteError(f"Not a region: {value!r}")
+            raise WriteError(f"not a region: {value!r}")
 
         base = context.required_base
 
@@ -205,16 +195,10 @@ InstRef = Annotated["Region | None", _InstRefWrapper(in_table=True)]
 ProgramRef = Annotated["Region | None", _InstRefWrapper(in_table=False)]
 
 
-#
-# Structs
-#
-
-
 class InstParam(Struct, size=0x30):
     DATA_TYPE: ClassVar[int] = REGION_DIRECT
 
-    # The wave in the bank's wave archive
-    # or in its WAVE block pre version 1.2.
+    # Wave index in the companion archive or the embedded WAVE block before version 1.2.
     wave_index: s32 = 0
     attack: u8 = 127
     decay: u8 = 127
@@ -224,12 +208,12 @@ class InstParam(Struct, size=0x30):
     wave_data_location_type: u8 = WAVE_DATA_LOCATION_INDEX
     note_off_type: u8 = NOTE_OFF_TYPE_RELEASE
     alternate_assign: u8 = 0
-    # The key at which the wave plays at its own pitch
+    # MIDI key that plays the sample at its original pitch.
     original_key: u8 = 60
     volume: u8 = 127
     pan: u8 = 64
     padding = Padding(1)
-    # A pitch multiplier
+    # Playback-rate multiplier.
     tune: f32 = 1.0
     lfo_table = NullRef("LFO")
     envelope_table = NullRef("Envelope")
@@ -259,27 +243,18 @@ class IndexTable(Struct):
 
 
 Region = InstParam | RangeTable | IndexTable
-REGIONS: dict[int, type[Region]] = {
-    region.DATA_TYPE: region for region in (InstParam, RangeTable, IndexTable)
-}
+REGIONS: dict[int, type[Region]] = {region.DATA_TYPE: region for region in (InstParam, RangeTable, IndexTable)}
 
 
 class _DataBlock(Struct):
     instruments: Table[ProgramRef] = field(default_factory=list)
 
 
-_WaveInfo = Annotated[
-    WaveInfo, EmbeddedWaveInfo(beta.WAVE_CHANNELS, WAVE_INFO_RESERVED)
-]
+_WaveInfo = Annotated[WaveInfo, EmbeddedWaveInfo(beta.WAVE_CHANNELS, WAVE_INFO_RESERVED)]
 
 
 class _WaveBlock(Struct):
     waves: Table[Ref[_WaveInfo]] = field(default_factory=list)
-
-
-#
-# Structs of the beta layout
-#
 
 
 class _BetaInstParam(Struct, size=0x0C):
@@ -305,10 +280,7 @@ class _BetaTableRegionType(Number):
     def decode(self, context: ReadContext, values: tuple[int, ...], offset: int) -> int:
         (region_type,) = values
         if region_type != BETA_REGION_DIRECT:
-            raise UnsupportedError(
-                f"Regions of type 0x{region_type:02X} in tables are not supported",
-                offset=offset,
-            )
+            raise UnsupportedError(f"regions of type 0x{region_type:02X} in tables are not supported", offset=offset)
 
         return region_type
 
@@ -327,15 +299,11 @@ class _BetaRangeCount(ImpliedCount):
         keys: list[int] = context.field("keys")
         start = context.struct_start + offset_of(_BetaRangeTable, "keys")
         if HIGHEST_KEY not in keys:
-            raise FormatError(
-                f"A range table doesn't reach key {HIGHEST_KEY}", offset=start
-            )
+            raise FormatError(f"a range table doesn't reach key {HIGHEST_KEY}", offset=start)
 
         count = keys.index(HIGHEST_KEY) + 1
         if any(keys[count:]):
-            raise FormatError(
-                f"A range table has keys after key {HIGHEST_KEY}", offset=start + count
-            )
+            raise FormatError(f"a range table has keys after key {HIGHEST_KEY}", offset=start + count)
 
         return count
 
@@ -366,11 +334,6 @@ class _BetaDataBlock(Struct):
     instruments: Table[OptionalTypedOffset[_BetaRegion]] = field(default_factory=list)
 
 
-#
-# The bank
-#
-
-
 @dataclass(slots=True)
 class BetaBankLayout:
     table_program_order: list[int] = field(default_factory=list)
@@ -378,18 +341,12 @@ class BetaBankLayout:
 
 @dataclass(slots=True)
 class Rbnk:
-    # Indexed by program number. None for unused programs.
+    # Program numbers are list indexes. Missing programs use None.
     instruments: list[Region | None] = field(default_factory=list)
-    # The WaveInfos of the WAVE block. Since version 1.2 the waves come from a
-    # wave archive so this is None.
+    # None from version 1.2 onward because sample metadata lives in the companion archive.
     waves: list[WaveInfo] | None = None
     version: Version = VERSIONS.newest
     layout: BetaBankLayout = field(default_factory=BetaBankLayout)
-
-
-#
-# Reading
-#
 
 
 def read(data: Buffer) -> Rbnk:
@@ -402,18 +359,12 @@ def read(data: Buffer) -> Rbnk:
 
     if WAVE_ARCHIVES.available_in(version):
         if header.header_size < HEADER_SIZE:
-            raise FormatError(
-                "The RBNK header needs room for DATA and WAVE section entries",
-                offset=HEADER_SIZE_OFFSET,
-            )
+            raise FormatError("the RBNK header needs room for DATA and WAVE section entries", offset=HEADER_SIZE_OFFSET)
 
         wave_entry_offset = FILE_HEADER_SIZE + size_of(BlockLocation)
         wave_location = BlockLocation.read(reader, wave_entry_offset)
         if wave_location.offset or wave_location.size:
-            raise FormatError(
-                "An absent WAVE section must have a zero offset and size",
-                offset=wave_entry_offset,
-            )
+            raise FormatError("an absent WAVE section must have a zero offset and size", offset=wave_entry_offset)
 
     data_block = blocks[0]
     body = data_block.body
@@ -424,25 +375,19 @@ def read(data: Buffer) -> Rbnk:
     if not WAVE_ARCHIVES.available_in(version):
         wave_block = blocks[1]
         body = wave_block.body
-        wave_reader = BinaryReader(
-            reader.view_at(0, wave_block.offset + wave_block.size)
-        )
+        wave_reader = BinaryReader(reader.view_at(0, wave_block.offset + wave_block.size))
         waves = _WaveBlock.read(wave_reader, body, base=body, version=version).waves
 
     return Rbnk(instruments, waves, version)
 
 
-def _read_beta(
-    reader: BinaryReader, blocks: list[BlockLocation], version: Version
-) -> Rbnk:
+def _read_beta(reader: BinaryReader, blocks: list[BlockLocation], version: Version) -> Rbnk:
     data_block, wave_block = blocks
     data_reader = BinaryReader(reader.view_at(0, data_block.offset + data_block.size))
     body = _BetaDataBlock.read(data_reader, data_block.body, base=0, version=version)
     stored = body.instruments
 
-    instruments = [
-        None if region is None else _from_beta_region(region) for region in stored
-    ]
+    instruments = [None if region is None else _from_beta_region(region) for region in stored]
 
     waves = beta.read_wave_block(reader, wave_block, version)
     return Rbnk(instruments, waves, version, _beta_layout(stored))
@@ -452,9 +397,7 @@ def _from_beta_region(stored: _BetaRegion) -> Region:
     if isinstance(stored, _BetaInstParam):
         return converted(stored, InstParam)
 
-    regions: list[Region | None] = [
-        converted(region.param, InstParam) for region in stored.regions
-    ]
+    regions: list[Region | None] = [converted(region.param, InstParam) for region in stored.regions]
 
     if isinstance(stored, _BetaRangeTable):
         return RangeTable(list(stored.keys[: len(regions)]), regions)
@@ -478,18 +421,12 @@ def _beta_layout(regions: list[_BetaRegion | None]) -> BetaBankLayout:
     return BetaBankLayout(table_program_order=stored_order)
 
 
-#
-# Writing
-#
-
-
 def write(rbnk: Rbnk) -> bytes:
     version = rbnk.version
     has_wave_block = not WAVE_ARCHIVES.available_in(version)
     if has_wave_block != (rbnk.waves is not None):
         state = "need" if has_wave_block else "cannot have"
-        message = f"RBNK version {version} files {state} a WAVE block"
-        raise UnsupportedError(message)
+        raise UnsupportedError(f"rbnk version {version} files {state} a WAVE block")
 
     if not HAS_SECTION_TABLE.available_in(version):
         assert rbnk.waves is not None
@@ -497,9 +434,7 @@ def write(rbnk: Rbnk) -> bytes:
 
     writer = BinaryWriter()
     block_count = len(_block_magics(version))
-    file_size = write_file_header(
-        writer, MAGIC, version, VERSIONS, HEADER_SIZE, block_count
-    )
+    file_size = write_file_header(writer, MAGIC, version, VERSIONS, HEADER_SIZE, block_count)
     block_directory = reserve_block_directory(writer, len(BLOCK_MAGICS))
     writer.align(HEADER_SIZE)
 
@@ -507,7 +442,6 @@ def write(rbnk: Rbnk) -> bytes:
         body = _DataBlock(rbnk.instruments)
         body.write(writer, base=data_block.body, version=version)
 
-    # 0 if no wave block
     wave_block = BlockLocation(0, 0)
     if rbnk.waves is not None:
         with write_block(writer, "WAVE", BLOCK_ALIGNMENT) as wave_block:
@@ -524,9 +458,7 @@ def _write_beta(rbnk: Rbnk, waves: list[WaveInfo]) -> bytes:
     version = rbnk.version
     writer = BinaryWriter()
     block_count = len(beta.BLOCK_MAGICS)
-    file_size = write_header_without_directory(
-        writer, MAGIC, version, VERSIONS, block_count
-    )
+    file_size = write_header_without_directory(writer, MAGIC, version, VERSIONS, block_count)
 
     stored = [
         (program, _to_beta_region(region, version))
@@ -540,10 +472,7 @@ def _write_beta(rbnk: Rbnk, waves: list[WaveInfo]) -> bytes:
 
 
 def _write_beta_data_block(
-    writer: BinaryWriter,
-    program_count: int,
-    ordered_regions: list[tuple[int, _BetaRegion]],
-    version: Version,
+    writer: BinaryWriter, program_count: int, ordered_regions: list[tuple[int, _BetaRegion]], version: Version
 ) -> None:
     with write_block(writer, "DATA", SEQUENTIAL_BLOCK_ALIGNMENT):
         writer.zeros(beta.DATA_RESERVED_SIZE)
@@ -562,14 +491,8 @@ def _block_magics(version: Version) -> tuple[str, ...]:
     return BLOCK_MAGICS
 
 
-def _regions_in_write_order(
-    instruments: list[Region | None], layout: BetaBankLayout
-) -> list[tuple[int, Region]]:
-    found = [
-        (program, region)
-        for program, region in enumerate(instruments)
-        if region is not None
-    ]
+def _regions_in_write_order(instruments: list[Region | None], layout: BetaBankLayout) -> list[tuple[int, Region]]:
+    found = [(program, region) for program, region in enumerate(instruments) if region is not None]
     params = [pair for pair in found if isinstance(pair[1], InstParam)]
     tables = [pair for pair in found if not isinstance(pair[1], InstParam)]
 
@@ -583,7 +506,7 @@ def _to_beta_region(region: Region, version: Version) -> _BetaRegion:
         return _to_beta_inst_param(region, version)
 
     if not isinstance(region, RangeTable | IndexTable):
-        raise WriteError(f"Not a region: {region!r}")
+        raise WriteError(f"not a region: {region!r}")
 
     regions = [_to_beta_table_region(inner, version) for inner in region.regions]
     if isinstance(region, IndexTable):
@@ -594,18 +517,11 @@ def _to_beta_region(region: Region, version: Version) -> _BetaRegion:
         raise WriteError("keys and regions need the same number of values")
 
     if len(keys) > BETA_RANGE_KEYS:
-        raise WriteError(
-            f"Range tables of RBNK version {version} have at most "
-            f"{BETA_RANGE_KEYS} regions"
-        )
+        raise WriteError(f"range tables of RBNK version {version} have at most {BETA_RANGE_KEYS} regions")
 
-    # The reader takes the first region that reaches the highest key as the
-    # last one.
+    # A region reaching the maximum key terminates the table during reading.
     if HIGHEST_KEY not in keys or keys.index(HIGHEST_KEY) != len(keys) - 1:
-        raise WriteError(
-            f"In RBNK version {version}, only the last region of a range table "
-            f"ends at key {HIGHEST_KEY}"
-        )
+        raise WriteError(f"in RBNK version {version}, only the last region of a range table ends at key {HIGHEST_KEY}")
 
     unused = BETA_RANGE_KEYS - len(keys)
     return _BetaRangeTable(tuple(keys) + (0,) * unused, regions)
@@ -613,7 +529,7 @@ def _to_beta_region(region: Region, version: Version) -> _BetaRegion:
 
 def _to_beta_table_region(region: Region | None, version: Version) -> _BetaTableRegion:
     if not isinstance(region, InstParam):
-        raise WriteError(f"Tables of RBNK version {version} can only hold InstParams")
+        raise WriteError(f"tables of RBNK version {version} can only hold InstParams")
 
     return _BetaTableRegion(_to_beta_inst_param(region, version))
 

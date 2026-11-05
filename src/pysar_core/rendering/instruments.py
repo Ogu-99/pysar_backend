@@ -1,3 +1,9 @@
+"""Resolve bank notes and load their waves for rendering.
+
+Banks maps sequence bank and program numbers to playable notes. Wave metadata supports duration estimates before sample
+decoding or native voice creation.
+"""
+
 from collections.abc import Callable, Collection, Sequence
 
 from pysar_core.codec.audio import Audio
@@ -37,12 +43,9 @@ class Instruments:
         if not wave.channel_count:
             return None
 
-        # The engine refuses such a wave too, but only when the note reaches
-        # it, after this has worked out how long the note sounds.
+        # Duration estimates divide by this rate before the native engine can validate it.
         if wave.sample_rate <= 0:
-            raise RenderError(
-                f"Wave {instrument.wave} has invalid sample rate {wave.sample_rate}."
-            )
+            raise RenderError(f"wave {instrument.wave!r} sample rate must be positive, got {wave.sample_rate!r}")
 
         pitch = note_pitch(instrument, key)
         if instrument.oscillators is not None:

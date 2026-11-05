@@ -1,14 +1,15 @@
+"""Describe SEQ encodings and playback differences between platforms.
+
+DIALECTS maps archive families to their sequence dialect. A Dialect records opcode availability and interpreter limits.
+The Wii U uses the same SEQ dialect as the 3DS despite differences in its surrounding file formats.
+"""
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Self
 
 from pysar_core.platform import ByteOrder, Family
-from pysar_core.sequence.commands import (
-    NEWER_EX_OPCODES,
-    NEWER_OPCODES,
-    ExOpcode,
-    Opcode,
-)
+from pysar_core.sequence.commands import NEWER_EX_OPCODES, NEWER_OPCODES, ExOpcode, Opcode
 
 NITRO_FRAME_SECONDS = 64 * 2728 / 33_513_982
 
@@ -166,9 +167,4 @@ CTR = Dialect(
     newer_commands=True,
 )
 
-DIALECTS: Mapping[Family, Dialect] = {
-    Family.NITRO: NITRO,
-    Family.NW4R: WII,
-    Family.CTR: CTR,
-    Family.CAFE: CTR,
-}
+DIALECTS: Mapping[Family, Dialect] = {Family.NITRO: NITRO, Family.NW4R: WII, Family.CTR: CTR, Family.CAFE: CTR}

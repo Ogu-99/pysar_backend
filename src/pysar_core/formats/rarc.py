@@ -1,3 +1,9 @@
+"""Read and write Nintendo RARC file archives.
+
+read() reconstructs directory nodes and file entries. write() preserves supported payload order and alignment.
+Layouts with unrepresentable gaps or links are rejected rather than rewritten differently.
+"""
+
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Annotated
@@ -65,7 +71,6 @@ INFO_SIZE = size_of(_Info)
 NODE_SIZE = size_of(_FolderRecord)
 ENTRY_SIZE = size_of(_EntryRecord)
 
-# Entry flags
 FILE = 0x01
 FOLDER = 0x02
 COMPRESSED = 0x04
@@ -118,7 +123,7 @@ class RarcFile:
             return bytes(self.data)
 
         if compression != "Yaz0":
-            raise UnsupportedError(f"Files compressed with {compression} aren't supported")
+            raise UnsupportedError(f"files compressed with {compression} aren't supported")
 
         return yaz0.decompress(self.data)
 
@@ -191,7 +196,7 @@ def _nodes(root: RarcFolder) -> list[_Node]:
     while pending:
         node = pending.pop()
         if id(node.folder) in visited:
-            raise WriteError("A RARC folder cannot appear more than once in its tree")
+            raise WriteError("a RARC folder cannot appear more than once in its tree")
 
         visited.add(id(node.folder))
         index = len(nodes)
@@ -203,11 +208,6 @@ def _nodes(root: RarcFolder) -> list[_Node]:
         )
 
     return nodes
-
-
-#
-# Reading
-#
 
 
 @dataclass(slots=True)
@@ -225,15 +225,15 @@ class _Tables:
 
 def read(data: Buffer) -> Rarc:
     if not is_rarc(data):
-        raise FormatError("Not a RARC: it doesn't start with RARC")
+        raise FormatError("not a RARC: it doesn't start with RARC")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     header = _Header.read(reader, 0)
     if header.header_size != HEADER_SIZE:
-        raise UnsupportedError(f"RARCs with a header of 0x{header.header_size:X} bytes aren't supported")
+        raise UnsupportedError(f"rarcs with a header of 0x{header.header_size:X} bytes aren't supported")
 
     if header.file_size != reader.size:
-        raise FormatError(f"The RARC says it's {header.file_size} bytes, but has {reader.size}")
+        raise FormatError(f"the RARC says it's {header.file_size} bytes, but has {reader.size}")
 
     info = _Info.read(reader, HEADER_SIZE)
     node_start = HEADER_SIZE + info.node_offset
@@ -247,14 +247,8 @@ def read(data: Buffer) -> Rarc:
     tables = _Tables(
         reader=reader,
         string_reader=BinaryReader(reader.view_at(0, string_start + info.string_size)),
-        nodes=[
-            _FolderRecord.read(reader, node_start + index * NODE_SIZE)
-            for index in range(info.node_count)
-        ],
-        entries=[
-            _EntryRecord.read(reader, entry_start + index * ENTRY_SIZE)
-            for index in range(info.entry_count)
-        ],
+        nodes=[_FolderRecord.read(reader, node_start + index * NODE_SIZE) for index in range(info.node_count)],
+        entries=[_EntryRecord.read(reader, entry_start + index * ENTRY_SIZE) for index in range(info.entry_count)],
         string_start=string_start,
         string_size=info.string_size,
         data_start=data_start,
@@ -272,7 +266,7 @@ def read(data: Buffer) -> Rarc:
 
 def _read_folders(tables: _Tables) -> RarcFolder:
     if not tables.nodes:
-        raise FormatError("The RARC has no root folder")
+        raise FormatError("the RARC has no root folder")
 
     root = _read_folder(tables, 0)
     pending = [(0, NO_PARENT, root)]
@@ -285,15 +279,19 @@ def _read_folders(tables: _Tables) -> RarcFolder:
             entry = tables.entries[position]
             name = _string(tables, entry.name_offset)
             if entry.name_hash != name_hash(name):
-                raise UnsupportedError(f"The hash of {name} in the RARC doesn't fit it")
+                raise UnsupportedError(
+                    f"rarc file {name!r} has hash 0x{entry.name_hash:X}, expected 0x{name_hash(name):X}"
+                )
 
             if not entry.flags & FOLDER:
                 folder.entries.append(_read_file(tables, position, name))
                 continue
 
             target = entry.data_offset
-            if target >= len(tables.nodes) or target in visited:
-                raise FormatError(f"The RARC leads to its node {target} twice, or past them")
+            if target >= len(tables.nodes):
+                raise FormatError(f"rarc node index {target} is outside its table of {len(tables.nodes)} nodes")
+            if target in visited:
+                raise FormatError(f"rarc node {target} is referenced more than once")
 
             child = _read_child_folder(tables, entry, name)
             visited.add(target)
@@ -304,17 +302,19 @@ def _read_folders(tables: _Tables) -> RarcFolder:
         _check_dot_entry(tables, end + 1, PARENT, parent)
 
     if len(visited) != len(tables.nodes):
-        raise FormatError("The RARC has nodes that no folder leads to")
+        raise FormatError("the RARC has nodes that no folder leads to")
     return root
 
 
 def _read_child_folder(tables: _Tables, entry: _EntryRecord, name: str) -> RarcFolder:
     if name in DOT_NAMES or entry.flags != FOLDER or entry.file_id != NO_FILE_ID:
-        raise UnsupportedError(f"RARC folders like {name} aren't supported")
+        raise UnsupportedError(
+            f"unsupported RARC folder {name!r} with flags 0x{entry.flags:X} and file ID {entry.file_id}"
+        )
 
     child = _read_folder(tables, entry.data_offset)
     if child.name != name or entry.data_size != FOLDER_SIZE:
-        raise UnsupportedError(f"The entry of the RARC folder {name} doesn't fit its node")
+        raise UnsupportedError(f"rarc folder {name!r} disagrees with node {entry.data_offset}")
     return child
 
 
@@ -323,10 +323,12 @@ def _read_folder(tables: _Tables, index: int) -> RarcFolder:
     name = _string(tables, node.name_offset)
     expected = ROOT_TYPE if index == 0 else _node_type(name)
     if node.type != expected or node.name_hash != name_hash(name):
-        raise UnsupportedError(f"RARC folders of the type {node.type!r}, or with another hash, aren't supported")
+        raise UnsupportedError(f"rarc folder {name!r} has unsupported type {node.type!r} or a mismatched hash")
 
     if node.entry_count < DOT_ENTRIES or node.first_entry + node.entry_count > len(tables.entries):
-        raise FormatError(f"The entries of the RARC folder {name} are broken")
+        raise FormatError(
+            f"rarc folder {name!r} entries {node.first_entry}..{node.first_entry + node.entry_count} are out of bounds"
+        )
 
     return RarcFolder(name)
 
@@ -334,13 +336,17 @@ def _read_folder(tables: _Tables, index: int) -> RarcFolder:
 def _read_file(tables: _Tables, position: int, name: str) -> RarcFile:
     entry = tables.entries[position]
     if not entry.flags & FILE:
-        raise UnsupportedError(f"RARC entries with the flags 0x{entry.flags:02X} aren't supported")
+        raise UnsupportedError(f"rarc entries with the flags 0x{entry.flags:02X} aren't supported")
 
     if tables.synced_ids and entry.file_id != position:
-        raise UnsupportedError(f"RARCs with synced file ids that aren't their entries' indices aren't supported")
+        raise UnsupportedError(
+            f"rarc file {name!r} has ID {entry.file_id}, expected entry index {position} for synced IDs"
+        )
 
     if entry.data_offset + entry.data_size > tables.data_size:
-        raise FormatError(f"The file {name} goes past the end of the RARC's data")
+        raise FormatError(
+            f"rarc file {name!r} ends at {entry.data_offset + entry.data_size}, data size is {tables.data_size}"
+        )
 
     data = tables.reader.view_at(tables.data_start + entry.data_offset, entry.data_size)
     return RarcFile(name, data, entry.flags, entry.file_id)
@@ -349,15 +355,15 @@ def _read_file(tables: _Tables, position: int, name: str) -> RarcFile:
 def _check_dot_entry(tables: _Tables, position: int, name: str, target: int) -> None:
     entry = tables.entries[position]
     if _string(tables, entry.name_offset) != name or entry.flags != FOLDER:
-        raise UnsupportedError('RARC folders that don\'t end with "." and ".." aren\'t supported')
+        raise UnsupportedError('rarc folders that don\'t end with "." and ".." aren\'t supported')
 
     if entry.data_offset != target:
-        raise FormatError(f'The "{name}" entry of the RARC leads to another folder')
+        raise FormatError(f"rarc entry {name!r} references node {entry.data_offset}, expected {target}")
 
 
 def _string(tables: _Tables, offset: int) -> str:
     if not 0 <= offset < tables.string_size:
-        raise FormatError("A name of the RARC is outside its strings", offset=offset)
+        raise FormatError("a name of the RARC is outside its strings", offset=offset)
 
     return tables.string_reader.cstring_at(tables.string_start + offset, NAME_ENCODING)
 
@@ -366,25 +372,20 @@ def _check_layout(reader: BinaryReader, rarc: Rarc) -> None:
     try:
         metadata, files, file_size = _layout(rarc)
     except WriteError as error:
-        raise UnsupportedError("The RARC's layout cannot be reproduced") from error
+        raise UnsupportedError("the RARC's layout cannot be reproduced") from error
 
     if reader.view_at(0, len(metadata)) != metadata:
-        raise UnsupportedError("RARCs laid out otherwise aren't supported")
+        raise UnsupportedError("rarc metadata differs from the supported layout")
 
     end = len(metadata)
     for start, data in files:
         if any(reader.view_at(end, start - end)):
-            raise UnsupportedError("RARCs with data between their files aren't supported", offset=end)
+            raise UnsupportedError("nonzero padding between file payloads in RARC", offset=end)
 
         end = start + len(data)
 
     if any(reader.view_at(end, file_size - end)):
-        raise UnsupportedError("RARCs with data after their files aren't supported")
-
-
-#
-# Writing
-#
+        raise UnsupportedError(f"rarc has {reader.size - end} unexpected bytes after its files")
 
 
 def write(rarc: Rarc) -> bytes:
@@ -427,12 +428,7 @@ def _layout(rarc: Rarc) -> tuple[bytes, list[tuple[int, Buffer]], int]:
 
     metadata = BinaryWriter(ByteOrder.BIG)
 
-    _Header(
-        file_size=size,
-        data_offset=data_offset,
-        data_size=data_size,
-        mram_size=data_size,
-    ).write(metadata)
+    _Header(file_size=size, data_offset=data_offset, data_size=data_size, mram_size=data_size).write(metadata)
     _Info(
         node_count=len(nodes),
         node_offset=node_offset,
@@ -457,7 +453,9 @@ def _layout(rarc: Rarc) -> tuple[bytes, list[tuple[int, Buffer]], int]:
     return metadata.getvalue(), file_positions, size
 
 
-def _entry_table(rarc: Rarc, nodes: list[_Node], name_offsets: dict[int, int]) -> tuple[bytes, list[tuple[int, Buffer]], int]:
+def _entry_table(
+    rarc: Rarc, nodes: list[_Node], name_offsets: dict[int, int]
+) -> tuple[bytes, list[tuple[int, Buffer]], int]:
     node_indices = {id(node.folder): index for index, node in enumerate(nodes)}
     writer = BinaryWriter(ByteOrder.BIG)
     files: list[tuple[int, Buffer]] = []
@@ -486,16 +484,10 @@ def _entry_table(rarc: Rarc, nodes: list[_Node], name_offsets: dict[int, int]) -
 
 
 def _write_entry(
-    writer: BinaryWriter,
-    file_id: int,
-    name: str,
-    name_offset: int,
-    flags: int,
-    start: int,
-    size: int,
+    writer: BinaryWriter, file_id: int, name: str, name_offset: int, flags: int, start: int, size: int
 ) -> None:
     if name_offset > NAME_OFFSET_MASK:
-        raise WriteError(f"The name {name!r} exceeds the RARC's 24-bit name offsets")
+        raise WriteError(f"the name {name!r} exceeds the RARC's 24-bit name offsets")
 
     flags_and_name = flags << FLAGS_SHIFT | name_offset
     _EntryRecord(file_id, name_hash(name), flags_and_name, start, size).write(writer)
@@ -526,15 +518,15 @@ def _check_files(nodes: list[_Node]) -> None:
             path = node.path + file.name
 
             if id(file) in visited:
-                raise WriteError(f"The RARC file {path!r} appears more than once")
+                raise WriteError(f"the RARC file {path!r} appears more than once")
 
             visited.add(id(file))
             if not 0 <= file.flags <= 0xFF or file.flags & (FILE | FOLDER) != FILE:
-                raise WriteError(f"Invalid RARC file flags 0x{file.flags:X} for {path!r}")
+                raise WriteError(f"unsupported RARC file flags 0x{file.flags:X} for {path!r}")
 
             elsewhere = file.flags & (LOAD_TO_ARAM | LOAD_FROM_DVD)
             if elsewhere or not file.flags & LOAD_TO_MRAM:
-                raise UnsupportedError(f"RARC files that don't load into MRAM! {path} isn't supported")
+                raise UnsupportedError(f"rarc file {path!r} does not load into MRAM")
 
 
 def _default_next_file_id(rarc: Rarc) -> int:
@@ -551,8 +543,8 @@ def _node_type(name: str) -> bytes:
 
 def _encode_name(name: str) -> bytes:
     if "\0" in name:
-        raise WriteError(f"The RARC name {name!r} contains a null character")
+        raise WriteError(f"the RARC name {name!r} contains a null character")
     try:
         return name.encode(NAME_ENCODING)
-    except UnicodeEncodeError:
-        raise WriteError(f"The name {name!r} can't be written in Shift-JIS") from None
+    except UnicodeEncodeError as error:
+        raise WriteError(f"the name {name!r} can't be written in Shift-JIS") from error

@@ -1,4 +1,3 @@
-// Stateful Opus packets, with independent streams allowed to run without the GIL.
 
 #define Py_LIMITED_API 0x030B0000
 #define PY_SSIZE_T_CLEAN
@@ -11,7 +10,7 @@
 
 #define ENCODER_NAME "pysar_core.codec._opus.encoder"
 #define DECODER_NAME "pysar_core.codec._opus.decoder"
-// A 120 ms packet can hold at most 48 frames of 1275 bytes, plus framing.
+// Allow 48 maximum-size frames plus framing for a 120 ms packet.
 #define MAX_PACKET_BYTES 65535
 
 typedef struct {
@@ -32,11 +31,11 @@ static int check_format(int rate, int channels)
 {
     if (rate != 8000 && rate != 12000 && rate != 16000 && rate != 24000 && rate != 48000) {
         PyErr_Format(PyExc_ValueError,
-                     "Opus needs a sample rate of 8000, 12000, 16000, 24000 or 48000, not %d", rate);
+                     "sample_rate %d is unsupported by Opus. Expected 8000/12000/16000/24000/48000 Hz", rate);
         return -1;
     }
     if (channels != 1 && channels != 2) {
-        PyErr_Format(PyExc_ValueError, "Opus packets need one or two channels, not %d", channels);
+        PyErr_Format(PyExc_ValueError, "channel count for Opus must be 1 or 2, got %d", channels);
         return -1;
     }
     return 0;
@@ -47,7 +46,7 @@ static void opus_error(int code)
     if (code == OPUS_ALLOC_FAIL) {
         PyErr_NoMemory();
     } else {
-        PyErr_Format(PyExc_ValueError, "Opus: %s", opus_strerror(code));
+        PyErr_Format(PyExc_ValueError, "libopus returned error %d: %s", code, opus_strerror(code));
     }
 }
 
@@ -80,7 +79,7 @@ static PyObject *create_encoder(PyObject *module, PyObject *args)
         return NULL;
     }
     if (bitrate < 500 || bitrate > 512000) {
-        PyErr_SetString(PyExc_ValueError, "Opus bitrate must be between 500 and 512000 bits per second");
+        PyErr_Format(PyExc_ValueError, "bitrate must be 500 through 512000 bits per second, got %d", bitrate);
         return NULL;
     }
     Encoder *encoder = calloc(1, sizeof(*encoder));
@@ -166,7 +165,7 @@ static PyObject *encode(PyObject *module, PyObject *args)
         goto done;
     }
     if (encoder->busy) {
-        PyErr_SetString(PyExc_RuntimeError, "This Opus encoder is already encoding a packet");
+        PyErr_SetString(PyExc_RuntimeError, "encoder for Opus is already encoding a packet");
         goto done;
     }
     encoder->busy = 1;
@@ -176,11 +175,12 @@ static PyObject *encode(PyObject *module, PyObject *args)
     if (pcm.len % (2 * encoder->channels) != 0 ||
         (frame != rate / 400 && frame != rate / 200 && frame != rate / 100 && frame != rate / 50 &&
          frame != rate / 25 && frame != 3 * rate / 50)) {
-        PyErr_SetString(PyExc_ValueError,
-                        "PCM must contain 2.5, 5, 10, 20, 40 or 60 ms of interleaved 16-bit audio");
+        PyErr_Format(PyExc_ValueError,
+                     "byte count for PCM %zd at %d Hz with %d channels must hold 2.5/5/10/20/40/60 ms of audio",
+                     pcm.len, rate, encoder->channels);
         goto done;
     }
-    // Copy while holding the GIL: the input may be a writable or unaligned buffer.
+    // Snapshot under the GIL because Python can mutate the input during encoding. The copy also aligns PCM samples.
     samples = malloc((size_t)pcm.len);
     packet = malloc(MAX_PACKET_BYTES);
     if (samples == NULL || packet == NULL) {
@@ -234,13 +234,14 @@ static PyObject *decode(PyObject *module, PyObject *args)
         goto done;
     }
     if (decoder->busy) {
-        PyErr_SetString(PyExc_RuntimeError, "This Opus decoder is already decoding a packet");
+        PyErr_SetString(PyExc_RuntimeError, "decoder for Opus is already decoding a packet");
         goto done;
     }
     decoder->busy = 1;
     entered = 1;
     if (data.len < 1 || data.len > MAX_PACKET_BYTES) {
-        PyErr_SetString(PyExc_ValueError, "An Opus packet must contain 1 to 65535 bytes");
+        PyErr_Format(PyExc_ValueError, "packet length for Opus must be 1 through %d bytes, got %zd", MAX_PACKET_BYTES,
+                     data.len);
         goto done;
     }
     packet = malloc((size_t)data.len);
@@ -255,7 +256,8 @@ static PyObject *decode(PyObject *module, PyObject *args)
         goto done;
     }
     if (frame == 0 || frame > decoder->rate * 120 / 1000) {
-        PyErr_SetString(PyExc_ValueError, "An Opus packet must hold at most 120 ms of audio");
+        PyErr_Format(PyExc_ValueError, "packet for Opus has %d samples at %d Hz, expected 1 through %d", frame,
+                     decoder->rate, decoder->rate * 120 / 1000);
         goto done;
     }
     samples = malloc((size_t)frame * (size_t)decoder->channels * sizeof(*samples));
@@ -295,7 +297,8 @@ static PyObject *packet_samples(PyObject *module, PyObject *args)
         goto done;
     }
     if (data.len < 1 || data.len > MAX_PACKET_BYTES) {
-        PyErr_SetString(PyExc_ValueError, "An Opus packet must contain 1 to 65535 bytes");
+        PyErr_Format(PyExc_ValueError, "packet length for Opus must be 1 through %d bytes, got %zd", MAX_PACKET_BYTES,
+                     data.len);
         goto done;
     }
     int samples = opus_packet_get_nb_samples(data.buf, (opus_int32)data.len, rate);
@@ -321,6 +324,8 @@ static PyMethodDef methods[] = {
 static struct PyModuleDef module_definition = {
     .m_base = PyModuleDef_HEAD_INIT,
     .m_name = "pysar_core.codec._opus",
+    .m_doc = "Encode and decode Opus packets.\n\n"
+             "Capsules own codec state. Separate codecs can run concurrently. Each capsule rejects overlapping calls.",
     .m_size = 0,
     .m_methods = methods,
 };

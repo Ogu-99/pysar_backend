@@ -1,3 +1,9 @@
+"""Read and write packed BCSV game tables.
+
+Bcsv keeps field masks and storage offsets alongside row values. read() decodes text with Windows code page 932.
+layout_fields() assigns field storage for newly created tables before write().
+"""
+
 import enum
 import struct
 from collections.abc import Iterator, Mapping, Sequence
@@ -8,11 +14,9 @@ from pysar_core.binary.structs import Struct, size_of, u8, u16, u32
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
 from pysar_core.platform import ByteOrder
 
-# What the strings are encoded in
 ENCODING = "cp932"
 PADDING = b"@"
 ALIGNMENT = 0x20
-# Strings embedded in an entry take this many bytes.
 EMBEDDED_STRING_SIZE = 32
 HASH_FACTOR = 31
 U32 = 0xFFFFFFFF
@@ -20,10 +24,8 @@ BYTE = 0x100
 SIGNED_BYTE = 0x80
 
 KNOWN_NAMES: tuple[str, ...] = (
-    # BgmParam
     "SoundIdName",
     "Volume",
-    # MultiBgmInfo
     "MultiBgmName",
     "BgmName",
     "StreamName",
@@ -32,7 +34,6 @@ KNOWN_NAMES: tuple[str, ...] = (
     "LoopBeat",
     "LoopStartSample",
     "LoopEndSample",
-    # StageBgmInfo and ScenarioBgmInfo
     "StageName",
     *(f"ChangeBgmIdName{index}" for index in range(6)),
     *(f"ChangeBgmState{index}" for index in range(6)),
@@ -41,11 +42,9 @@ KNOWN_NAMES: tuple[str, ...] = (
     "StartType",
     "StartFrame",
     "IsPrepare",
-    # SoundIdToInstList
     "SoundId",
     "BankProgNoName",
     "BankProgNo",
-    # ActionSound
     "ObjName",
     "TriggerName",
     "SoundLabel",
@@ -97,11 +96,6 @@ PLACE_ORDER = (
 )
 
 Value = int | float | str
-
-
-#
-# Structs
-#
 
 
 class BcsvHeader(Struct, size=0x10):
@@ -175,26 +169,20 @@ def field_name(hash_value: int, known: Mapping[int, str] = _KNOWN) -> str:
     return known.get(hash_value, f"[{hash_value:08X}]")
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Bcsv:
     reader = BinaryReader(data, ByteOrder.BIG)
     if reader.size < HEADER_SIZE:
-        raise FormatError("The BCSV is shorter than its header")
+        raise FormatError(f"bcsv header needs {HEADER_SIZE} bytes, got {reader.size}")
 
     header = BcsvHeader.read(reader, 0)
     fields_end = HEADER_SIZE + header.field_count * FIELD_SIZE
     entries_end = header.entry_data_offset + header.entry_count * header.entry_size
     if header.entry_data_offset < fields_end or entries_end > reader.size:
-        raise FormatError("The BCSV's entries aren't where its header says")
+        raise FormatError(
+            f"bcsv entries {header.entry_data_offset}..{entries_end} exceed their region {fields_end}..{reader.size}"
+        )
 
-    fields = [
-        BcsvField.read(reader, HEADER_SIZE + index * FIELD_SIZE)
-        for index in range(header.field_count)
-    ]
+    fields = [BcsvField.read(reader, HEADER_SIZE + index * FIELD_SIZE) for index in range(header.field_count)]
     for each in fields:
         _check_field(each, header.entry_size)
 
@@ -206,7 +194,7 @@ def read(data: Buffer) -> Bcsv:
         try:
             values = [_value(each, entry, reader, entries_end) for each in fields]
         except UnicodeDecodeError as error:
-            raise FormatError(f"BCSV entry {index} has invalid text.") from error
+            raise FormatError(f"bcsv entry {index} has invalid text") from error
         table.rows.append(values)
 
     return table
@@ -215,11 +203,11 @@ def read(data: Buffer) -> Bcsv:
 def _check_field(each: BcsvField, entry_size: int) -> None:
     try:
         kind = each.kind
-    except ValueError:
-        raise UnsupportedError(f"BCSV fields of type {each.data_type} aren't supported") from None
+    except ValueError as error:
+        raise UnsupportedError(f"bcsv fields of type {each.data_type} aren't supported") from error
 
     if each.offset + kind.size > entry_size:
-        raise FormatError(f"The BCSV field {each.name} lies outside its entries")
+        raise FormatError(f"bcsv field {each.name!r} ends at {each.offset + kind.size}, entry size is {entry_size}")
 
 
 def _value(each: BcsvField, entry: bytes, reader: BinaryReader, pool: int) -> Value:
@@ -252,18 +240,13 @@ def _decoded(each: BcsvField, raw: int) -> int:
 
 def _string(reader: BinaryReader, offset: int) -> str:
     if offset >= reader.size:
-        raise FormatError("A string of the BCSV lies past its end")
+        raise FormatError(f"bcsv string offset {offset} is outside the {reader.size}-byte file")
 
     end = bytes(reader.view_at(offset, reader.size - offset)).find(b"\0")
     if end < 0:
-        raise FormatError("A string of the BCSV doesn't end")
+        raise FormatError(f"bcsv string at 0x{offset:X} has no null terminator")
 
     return reader.bytes_at(offset, end).decode(ENCODING)
-
-
-#
-# Writing
-#
 
 
 def write(table: Bcsv) -> bytes:
@@ -275,7 +258,7 @@ def write(table: Bcsv) -> bytes:
     entries = []
     for index, row in enumerate(table.rows):
         if len(row) != len(table.fields):
-            raise WriteError(f"Entry {index} of the BCSV doesn't have a value per field")
+            raise WriteError(f"bcsv entry {index} has {len(row)} values, expected {len(table.fields)} fields")
 
         stored = table.stored[index] if index < len(table.stored) else b""
         entry = bytearray(stored[:entry_size].ljust(entry_size, b"\0"))
@@ -283,7 +266,7 @@ def write(table: Bcsv) -> bytes:
             try:
                 _place(entry, each, value, pool)
             except UnicodeEncodeError as error:
-                raise WriteError(f"Invalid {ENCODING} text in {each.name!r}.") from error
+                raise WriteError(f"cannot encode field {each.name!r} using {ENCODING}") from error
 
         entries.append(bytes(entry))
 
@@ -298,17 +281,17 @@ def _place(entry: bytearray, each: BcsvField, value: Value, pool: "_Pool") -> No
     kind, place = each.kind, each.offset
     if kind is FieldType.FLOAT:
         if not isinstance(value, int | float):
-            raise WriteError(f"The BCSV field {each.name} holds numbers")
+            raise WriteError(f"bcsv field {each.name!r} requires a number, got {value!r}")
 
         entry[place : place + 4] = struct.pack(">f", value)
         return
 
     if kind in (FieldType.STRING, FieldType.STRING_OFFSET):
         if not isinstance(value, str):
-            raise WriteError(f"The BCSV field {each.name} holds text")
+            raise WriteError(f"bcsv field {each.name!r} requires text, got {value!r}")
 
         if "\0" in value:
-            raise WriteError(f"BCSV field {each.name!r} cannot contain a null byte.")
+            raise WriteError(f"bcsv field {each.name!r} contains a null byte: {value!r}")
 
         if kind is FieldType.STRING:
             entry[place : place + EMBEDDED_STRING_SIZE] = _embedded(each, value)
@@ -317,7 +300,7 @@ def _place(entry: bytearray, each: BcsvField, value: Value, pool: "_Pool") -> No
         return
 
     if not isinstance(value, int) or isinstance(value, bool):
-        raise WriteError(f"The BCSV field {each.name} holds whole numbers")
+        raise WriteError(f"bcsv field {each.name!r} requires an integer, got {value!r}")
 
     size = kind.size
     bits = size * 8
@@ -327,10 +310,10 @@ def _place(entry: bytearray, each: BcsvField, value: Value, pool: "_Pool") -> No
     lowest = -(1 << (bits - 1)) if signed else 0
     highest = (1 << (bits - 1)) - 1 if signed else mask >> each.shift
     if not lowest <= value <= highest:
-        raise WriteError(f"{value} doesn't fit the BCSV field {each.name}")
+        raise WriteError(f"value {value!r} is outside the range of BCSV field {each.name!r}")
 
     if not signed and (value << each.shift) & ~mask:
-        raise WriteError(f"{value} doesn't fit the BCSV field {each.name}")
+        raise WriteError(f"value {value!r} is outside the range of BCSV field {each.name!r}")
 
     raw = int.from_bytes(entry[place : place + size], "big")
     raw = (raw & ~mask) | (((value & full) << each.shift) & mask)
@@ -340,7 +323,9 @@ def _place(entry: bytearray, each: BcsvField, value: Value, pool: "_Pool") -> No
 def _embedded(each: BcsvField, value: str) -> bytes:
     encoded = value.encode(ENCODING)
     if len(encoded) >= EMBEDDED_STRING_SIZE:
-        raise WriteError(f"{value!r} is too long for the BCSV field {each.name}")
+        raise WriteError(
+            f"bcsv field {each.name!r} allows fewer than {EMBEDDED_STRING_SIZE} encoded bytes, got {value!r}"
+        )
 
     return encoded.ljust(EMBEDDED_STRING_SIZE, b"\0")
 

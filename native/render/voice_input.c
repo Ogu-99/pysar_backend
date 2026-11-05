@@ -188,8 +188,8 @@ int voice_input_done(const VoiceInput *source, const RenderSystem *system)
     return source->finished && source->silence_read >= SINC_SPAN;
 }
 
-static void resample_by_sample(VoiceInput *source, const RenderWave *wave, SrcTaps coefficients,
-                               uint32_t ratio, int samples, float *out)
+static void resample_by_sample(VoiceInput *source, const RenderWave *wave, SrcTaps coefficients, uint32_t ratio,
+                               int samples, float *out)
 {
     float *history = source->history;
     for (int i = 0; i < samples; i++) {
@@ -277,8 +277,7 @@ static float sinc_sample(const float *place, float fraction, float cutoff, int r
     return weights != 0.0f ? sum / weights : 0.0f;
 }
 
-static void resample_sinc_by_sample(VoiceInput *source, const RenderWave *wave, uint32_t ratio, int samples,
-                                    float *out)
+static void resample_sinc_by_sample(VoiceInput *source, const RenderWave *wave, uint32_t ratio, int samples, float *out)
 {
     float cutoff = sinc_cutoff(ratio);
     int reach = sinc_reach(cutoff);
@@ -330,8 +329,7 @@ static void resample_sinc(VoiceInput *source, const RenderWave *wave, uint32_t r
     source->fraction = (uint32_t)end & (RATIO_ONE - 1);
 }
 
-static void resample_jaudio(VoiceInput *source, const RenderWave *wave, uint32_t ratio, int samples,
-                            float *out)
+static void resample_jaudio(VoiceInput *source, const RenderWave *wave, uint32_t ratio, int samples, float *out)
 {
     uint64_t end = source->fraction + (uint64_t)ratio * (uint32_t)samples;
     uint32_t reads = (uint32_t)(end >> RATIO_FRACTION_BITS);
@@ -378,8 +376,8 @@ static void resample_jaudio(VoiceInput *source, const RenderWave *wave, uint32_t
     source->fraction = (uint32_t)end & (RATIO_ONE - 1);
 }
 
-void voice_input_resample(VoiceInput *source, const RenderWave *wave, const RenderSystem *system,
-                          int filter_set, uint32_t ratio, int samples, float *out)
+void voice_input_resample(VoiceInput *source, const RenderWave *wave, const RenderSystem *system, int filter_set,
+                          uint32_t ratio, int samples, float *out)
 {
     if (system->sinc_resampling) {
         resample_sinc(source, wave, ratio, samples, out);

@@ -1,18 +1,16 @@
+"""Detect repeated sequence state and audible loop boundaries.
+
+LoopFinder compares player snapshots after jumps and across independent track periods. It distinguishes exact state
+repetition from loops affected by randomness. Loop times are seconds and loop positions are sequence ticks.
+"""
+
 import math
 from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from functools import partial
 from typing import NamedTuple, Protocol
 
-from pysar_core.sequence.events import (
-    Event,
-    NoteOff,
-    NoteOn,
-    OscillatorChange,
-    TrackChange,
-    TrackEnd,
-    TrackStart,
-)
+from pysar_core.sequence.events import Event, NoteOff, NoteOn, OscillatorChange, TrackChange, TrackEnd, TrackStart
 
 Snapshot = tuple[object, ...]
 
@@ -29,11 +27,9 @@ class LoopTrack(Protocol):
     def number(self) -> int: ...
 
     @property
-    def going_on(self) -> bool:
-        ...
+    def going_on(self) -> bool: ...
 
-    def place(self) -> Snapshot:
-        ...
+    def place(self) -> Snapshot: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,9 +133,7 @@ class LoopFinder:
             passed = all(track.number in self._passes for track in passing)
             if passed and (passing or not polling):
                 ticks, seconds = max(self._passes.values())
-                loop = Loop(
-                    tick - ticks, time - seconds, tick, time, False, random=True
-                )
+                loop = Loop(tick - ticks, time - seconds, tick, time, False, random=True)
                 self._found(loop)
                 return
 
@@ -188,9 +182,7 @@ class LoopFinder:
             first = self._states.setdefault((common, part), (tick, time, random_flow))
             start_tick, start_time, random_flow_then = first
             if start_tick != tick and random_flow_then == random_flow:
-                rounds[number] = _Round(
-                    start_tick, start_time, tick - start_tick, time - start_time
-                )
+                rounds[number] = _Round(start_tick, start_time, tick - start_tick, time - start_time)
 
         self._last_time = time
         self.provisional = self._may_come_round(going_on)
@@ -206,9 +198,7 @@ class LoopFinder:
         if held_whole is not None:
             if not held or ticks >= held_whole:
                 return False
-        elif not _far_off(list(repeats.values())) and not (
-            held and _held_off(list(repeats.values()), ticks)
-        ):
+        elif not _far_off(list(repeats.values())) and not (held and _held_off(list(repeats.values()), ticks)):
             return False
 
         latest = max(repeats.values(), key=lambda repeat: repeat.start_tick)
@@ -228,15 +218,10 @@ class LoopFinder:
 
     def _heard_round(self, repeats: Mapping[int, _Round]) -> tuple[int, float, bool]:
         heard = self._heard
-        playing = [
-            repeat
-            for number, repeat in repeats.items()
-            if heard.get(number, -1) > repeat.start_tick
-        ]
+        playing = [repeat for number, repeat in repeats.items() if heard.get(number, -1) > repeat.start_tick]
 
         held = len(playing) > 0 and any(
-            heard.get(number, -1) <= repeat.start_tick and repeat.ticks > 1
-            for number, repeat in repeats.items()
+            heard.get(number, -1) <= repeat.start_tick and repeat.ticks > 1 for number, repeat in repeats.items()
         )
         if not playing:
             playing = list(repeats.values())
@@ -326,7 +311,6 @@ def unheard(batch: Sequence[Event], notes: dict[int, NoteOn], starts: dict[int, 
             if not event.continues:
                 starts[event.voice] = event.time
         elif isinstance(event, NoteOff):
-            # A note that's released can't go on anymore
             notes.pop(event.voice, None)
 
     return quiet
@@ -334,9 +318,7 @@ def unheard(batch: Sequence[Event], notes: dict[int, NoteOn], starts: dict[int, 
 
 def _struck_again(batch: Sequence[Event], notes: Mapping[int, NoteOn], starts: Mapping[int, float]) -> set[int]:
     struck: set[int] = set()
-    new = [
-        event for event in batch if isinstance(event, NoteOn) and not event.continues
-    ]
+    new = [event for event in batch if isinstance(event, NoteOn) and not event.continues]
     if not new:
         return struck
 

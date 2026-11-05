@@ -1,3 +1,9 @@
+"""Play Nintendo SDK sequences as timestamped events.
+
+Player runs a SEQ command graph in its dialect and manages track scheduling. A VoiceModel supplies instrument lifetimes
+without producing PCM. The shared playing.perform() collector returns events and loop information for the run.
+"""
+
 from collections.abc import Iterable, Mapping, Set
 from dataclasses import replace
 
@@ -16,12 +22,7 @@ from pysar_core.sequence.events import (
     TrackStart,
 )
 from pysar_core.sequence.interpreter import Interpreter
-from pysar_core.sequence.playing import (
-    MAX_COMMANDS_PER_TICK,
-    Hang,
-    LoopState,
-    PlayerCore,
-)
+from pysar_core.sequence.playing import MAX_COMMANDS_PER_TICK, Hang, LoopState, PlayerCore
 from pysar_core.sequence.randomness import Draw, Drawing, GameRandom, RandomSource
 from pysar_core.sequence.starts import initial_variables, start_of
 from pysar_core.sequence.tracks import (
@@ -88,9 +89,7 @@ class Player(PlayerCore):
             used = tracks >> number & 1
             self.tracks.append(self._new_track(number) if used else None)
 
-        drawing = Drawing(
-            random if random is not None else GameRandom(), choices, record=record_draws
-        )
+        drawing = Drawing(random if random is not None else GameRandom(), choices, record=record_draws)
         self._interpreter = Interpreter(
             self.items,
             self.positions,
@@ -115,10 +114,6 @@ class Player(PlayerCore):
     @property
     def program_variables(self) -> list[int]:
         return self._interpreter.program_variables
-
-    #
-    # Ticks
-    #
 
     def _begin(self) -> None:
         for parameter, value in (
@@ -215,7 +210,7 @@ class Player(PlayerCore):
         while track.wait == 0 and not track.waits_for_notes:
             commands += 1
             if limit is not None and commands > limit:
-                self.warn(track, f"The track runs more than {limit} commands a tick")
+                self.warn(track, f"track exceeds {limit} commands in one tick")
                 return False
 
             if commands > MAX_COMMANDS_PER_TICK:
@@ -242,10 +237,7 @@ class Player(PlayerCore):
     @property
     def moving(self) -> bool:
         return self._main_volume_ramp.moving or any(
-            ramp.moving
-            for track in self.tracks
-            if track is not None
-            for ramp in track.ramps
+            ramp.moving for track in self.tracks if track is not None for ramp in track.ramps
         )
 
     def _jumped(self) -> Set[int]:
@@ -255,16 +247,9 @@ class Player(PlayerCore):
         tracks = [track for track in self.tracks if track is not None]
         share = self.loops.share
         variables = share(tuple(self.variables))
-        parts = {
-            track.number: share((track.number, track.flow(self.time)))
-            for track in tracks
-        }
+        parts = {track.number: share((track.number, track.flow(self.time))) for track in tracks}
         flow = (variables, tuple(parts.values()))
-        content = (
-            self.main_volume,
-            self._main_volume_ramp.state(),
-            tuple(share(track.content()) for track in tracks),
-        )
+        content = (self.main_volume, self._main_volume_ramp.state(), tuple(share(track.content()) for track in tracks))
 
         random_flow = self._interpreter.random_flow
         return LoopState(flow, content, tracks, random_flow, parts, (variables,))
@@ -273,10 +258,6 @@ class Player(PlayerCore):
         self._main_volume_ramp.move_to(value, ticks)
         if ticks <= 0:
             self.change(PlayerParameter.MAIN_VOLUME, value)
-
-    #
-    # Values
-    #
 
     def _set(self, parameter: PlayerParameter, value: int) -> int:
         if parameter is PlayerParameter.MAIN_VOLUME:
@@ -308,27 +289,16 @@ class Player(PlayerCore):
             for lfo, settings in enumerate(track.lfos):
                 self._report_settings(track, settings.items(), lfo)
 
-    def _report_settings(
-        self,
-        track: Track,
-        settings: Iterable[tuple[TrackParameter, int]],
-        lfo: int,
-    ) -> None:
+    def _report_settings(self, track: Track, settings: Iterable[tuple[TrackParameter, int]], lfo: int) -> None:
         for parameter, value in settings:
             key = (parameter, lfo)
             if track.reported.get(key) != value:
                 track.reported[key] = value
                 self._report_change(track, parameter, value, lfo)
 
-    def _report_change(
-        self, track: Track, parameter: TrackParameter, value: int, lfo: int
-    ) -> None:
+    def _report_change(self, track: Track, parameter: TrackParameter, value: int, lfo: int) -> None:
         event = TrackChange(self.tick, self.time, track.number, parameter, value, lfo)
         self._events.append(event)
-
-    #
-    # Tracks and notes
-    #
 
     def open(self, track: Track, position: int) -> None:
         track.position = position
@@ -365,17 +335,8 @@ class Player(PlayerCore):
 
         track.voices.clear()
 
-    def _release(
-        self,
-        track: Track,
-        voice: Voice,
-        *,
-        immediately: bool = False,
-        release: int | None = None,
-    ) -> None:
-        self._release_voice(
-            track.number, voice, immediately=immediately, release=release
-        )
+    def _release(self, track: Track, voice: Voice, *, immediately: bool = False, release: int | None = None) -> None:
+        self._release_voice(track.number, voice, immediately=immediately, release=release)
 
     def _steal(self, voice: Voice) -> None:
         owner = self.tracks[voice.track]
@@ -423,14 +384,7 @@ class Player(PlayerCore):
 
         return bent
 
-    def _note_event(
-        self,
-        track: Track,
-        voice: Voice | None,
-        key: int,
-        velocity: int,
-        length: int,
-    ) -> NoteOn:
+    def _note_event(self, track: Track, voice: Voice | None, key: int, velocity: int, length: int) -> NoteOn:
         number = self._new_voice_number() if voice is None else voice.number
         envelope = track.envelope
         return NoteOn(
@@ -465,7 +419,7 @@ class Player(PlayerCore):
 
 
 def _bent(info: VoiceInfo | None, track: Track) -> VoiceInfo | None:
-    # for a sample bent up half a semitone, which ends about 50 ms sooner.
+    # This compensates for a half-semitone upward bend ending the sample about 50 ms early.
     bend = track.pitch_bend.value
     if info is None or info.duration is None or not bend:
         return info

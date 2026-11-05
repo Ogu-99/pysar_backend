@@ -299,8 +299,7 @@ int64_t jai2_read_register(JaiCore *core, int32_t slot, int64_t number)
 int jai2_first_track_sets(JaiCore *core, int32_t slot, int parameter, int64_t value)
 {
     if (track_of(core, slot)->parent != JAI_NONE) {
-        return jai_warn(core, slot, "Only the first track sets the %s",
-                        parameter == JAI_TEMPO ? "tempo" : "timebase");
+        return jai_warn(core, slot, "Only the first track sets the %s", parameter == JAI_TEMPO ? "tempo" : "timebase");
     }
 
     return jai_change(core, parameter, value);
@@ -386,8 +385,7 @@ int jai2_read_data(JaiCore *core, int32_t slot, int64_t offset, int size, int64_
         return JAI_OK;
     }
 
-    return jai_warn(core, slot, "The track reads 0x%llX, outside the sequence data",
-                    (long long)(offset & U32));
+    return jai_warn(core, slot, "The track reads 0x%llX, outside the sequence data", (long long)(offset & U32));
 }
 
 int jai2_check_interrupt(JaiCore *core, int32_t slot)
@@ -410,8 +408,7 @@ int jai2_check_interrupt(JaiCore *core, int32_t slot)
     track->interrupts &= ~((int64_t)1 << kind);
     int64_t target;
     int found;
-    if (jai2_read_data(core, slot, track->interrupt_table + OFFSET_SIZE * kind, OFFSET_SIZE, &target,
-                       &found) < 0) {
+    if (jai2_read_data(core, slot, track->interrupt_table + OFFSET_SIZE * kind, OFFSET_SIZE, &target, &found) < 0) {
         return JAI_FAILED;
     }
 
@@ -432,8 +429,7 @@ int jai2_check_interrupt(JaiCore *core, int32_t slot)
 
 int jai2_reg(JaiCore *core, int32_t slot, int64_t operation, int64_t number, int64_t operand)
 {
-    int reads =
-        operation != OP_LOAD && operation != OP_RANDOM && operation >= 0 && operation <= OP_LOAD_U32_AT;
+    int reads = operation != OP_LOAD && operation != OP_RANDOM && operation >= 0 && operation <= OP_LOAD_U32_AT;
     int64_t current = reads ? jai2_read_register(core, slot, number) : 0;
     int64_t target = number;
     int64_t value;

@@ -1,3 +1,9 @@
+"""Describe timestamped changes produced by sequence playback.
+
+Sequence players emit these immutable records for renderers and playback analysis. Event times are seconds from the
+start. Note lengths use sequence ticks. Sweep flags select milliseconds or subframes instead of ticks.
+"""
+
 import enum
 from dataclasses import dataclass
 
@@ -47,9 +53,7 @@ class TrackParameter(enum.Enum):
 
 JAI_ONE = 0x10000
 
-JAI_PARAMETERS = frozenset(
-    parameter for parameter in TrackParameter if parameter.name.startswith("JAI_")
-)
+JAI_PARAMETERS = frozenset(parameter for parameter in TrackParameter if parameter.name.startswith("JAI_"))
 
 
 class PlayerParameter(enum.Enum):

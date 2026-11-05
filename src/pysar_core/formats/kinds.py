@@ -1,3 +1,9 @@
+"""Describe detected sound-file kinds without importing parsers.
+
+FileKind classifies the resource carried by a file. Detected records its format and optional header metadata.
+Parser-backed recognition and format availability live in detection and support.
+"""
+
 import enum
 from dataclasses import dataclass
 
@@ -40,7 +46,7 @@ class FileKind(enum.Enum):
             names = JAUDIO1_NAMES if family is Family.JAUDIO1 else JAUDIO_NAMES
         name = names.get(self)
         if name is None:
-            raise ValueError(f"{family.value} has no {self.name.lower()} files")
+            raise ValueError(f"file kind {self.name.lower()!r} is unavailable for family {family.value!r}")
 
         return name
 
@@ -50,9 +56,10 @@ class FileKind(enum.Enum):
 
         stem = NITRO_STEMS.get(self)
         if stem is None:
-            raise ValueError(f"The DS has no {self.name.lower()} files")
+            raise ValueError(f"the DS has no {self.name.lower()} files")
 
         return stem
+
 
 NITRO_STEMS = {
     FileKind.SOUND_ARCHIVE: "DAT",

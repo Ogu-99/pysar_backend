@@ -17,8 +17,7 @@
 #define FULL_ATTACK   0x40
 #define FULL_RELEASE  0x20
 
-static const int64_t VIBRATO_POINTS[] = {0, 0,  0,       0, 20, 0x7FFF, 0,         20, 0,
-                                         0, 20, -0x4000, 0, 20, 0,      MODE_LOOP, 0,  1};
+static const int64_t VIBRATO_POINTS[] = {0, 0, 0, 0, 20, 0x7FFF, 0, 20, 0, 0, 20, -0x4000, 0, 20, 0, MODE_LOOP, 0, 1};
 static const int64_t TREMOLO_POINTS[] = {0, 0,  0x7FFF, 0, 20, 0,      0,         20, -0x7FFF,
                                          0, 20, 0,      0, 20, 0x7FFF, MODE_LOOP, 0,  1};
 static const int64_t RELEASE_POINTS[] = {0, 10, 0, MODE_STOP, 1, 0};
@@ -92,8 +91,7 @@ static JaiOscillator envelope(JaiCore *core)
 static JaiOscillator simple(JaiCore *core, int which)
 {
     JaiTable table = which ? core->tremolo_table : core->vibrato_table;
-    JaiOscillator oscillator = {
-        which ? TARGET_VOLUME : TARGET_PITCH, which ? 1.0 : 0.8, table, table, 0.0, 1.0, 1};
+    JaiOscillator oscillator = {which ? TARGET_VOLUME : TARGET_PITCH, which ? 1.0 : 0.8, table, table, 0.0, 1.0, 1};
     return oscillator;
 }
 
@@ -106,10 +104,9 @@ void jai1_start_oscillators(JaiCore *core, JaiTrack *track)
 
 int jai1_same_oscillator(const JaiOscillator *one, const JaiOscillator *other)
 {
-    return one->target == other->target && one->rate == other->rate &&
-           one->attack.content == other->attack.content && one->release.content == other->release.content &&
-           one->width == other->width && one->vertex == other->vertex &&
-           one->release_continues == other->release_continues;
+    return one->target == other->target && one->rate == other->rate && one->attack.content == other->attack.content &&
+           one->release.content == other->release.content && one->width == other->width &&
+           one->vertex == other->vertex && one->release_continues == other->release_continues;
 }
 
 void jai1_moved(JaiTrack *track, int param, double value)
@@ -224,8 +221,8 @@ static int osc_full(JaiCore *core, int32_t slot, const int64_t *values)
         oscillator.release = release;
     }
 
-    oscillator.release_continues = (uint8_t)(oscillator.attack.identity >= 0 &&
-                                             oscillator.attack.identity == oscillator.release.identity);
+    oscillator.release_continues =
+        (uint8_t)(oscillator.attack.identity >= 0 && oscillator.attack.identity == oscillator.release.identity);
     track->oscillators[which] = oscillator;
     core->changed = 1;
     return JAI_OK;
@@ -277,8 +274,7 @@ int jai1_settings(JaiCore *core, int32_t slot, int opcode, const int64_t *values
             return jai1_stop_notes(core, slot);
         case 0xEB:
             for (int index = 0; index < count; index++) {
-                int64_t value =
-                    index < 3 ? values[index] : jai_trunc(jai_f32((double)values[index] * jai_f32(327.67)));
+                int64_t value = index < 3 ? values[index] : jai_trunc(jai_f32((double)values[index] * jai_f32(327.67)));
                 if (PAN_ARGUMENTS + index < JAI_REGISTERS_1) {
                     track->registers[PAN_ARGUMENTS + index] = value & U16;
                 }

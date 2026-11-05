@@ -1,3 +1,9 @@
+"""Read and write NintendoWare wave archives.
+
+read() exposes embedded wave payloads in index order. write() emits the archive's offset table and file block.
+The wav module owns the format of each embedded wave.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer
@@ -19,10 +25,7 @@ from pysar_core.versions import Version, VersionRange, by_family
 
 KIND = "WAR"
 VERSIONS = by_family(
-    {
-        Family.CTR: VersionRange(Version(1, 0), Version(1, 0)),
-        Family.CAFE: VersionRange(Version(0, 1), Version(0, 1)),
-    }
+    {Family.CTR: VersionRange(Version(1, 0), Version(1, 0)), Family.CAFE: VersionRange(Version(0, 1), Version(0, 1))}
 )
 
 BLOCK_TYPES = (ElementType.WAR_INFO_BLOCK, ElementType.WAR_FILE_BLOCK)
@@ -35,11 +38,6 @@ class WaveArchive:
     waves: list[bytes | memoryview] = field(default_factory=list)
     platform: Platform = Platform.THREE_DS
     version: Version = VERSIONS[Family.CTR].newest
-
-
-#
-# Reading
-#
 
 
 def read(data: Buffer) -> WaveArchive:
@@ -56,16 +54,11 @@ def read(data: Buffer) -> WaveArchive:
     for reference in table:
         start = reference.resolve(0)
         if start is None:
-            raise FormatError("A wave of the wave archive is missing")
+            raise FormatError("a wave of the wave archive is missing")
 
         waves.append(files.view_at(start, reference.size))
 
     return WaveArchive(waves, header.platform, header.version)
-
-
-#
-# Writing
-#
 
 
 def write(archive: WaveArchive) -> bytes:

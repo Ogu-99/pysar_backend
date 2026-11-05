@@ -1,3 +1,9 @@
+"""Read Nintendo SoundLink resource tables.
+
+read() exposes the supported user and call tables with their parameters. The game_audio package interprets those
+records for playback. Unsupported resource versions are rejected before table traversal.
+"""
+
 import math
 import zlib
 from dataclasses import dataclass, field
@@ -109,9 +115,7 @@ class Call:
     @property
     def asset_name(self) -> str | None:
         parameter = self.parameters.get("AssetName")
-        return (
-            parameter.value if parameter and isinstance(parameter.value, str) else None
-        )
+        return parameter.value if parameter and isinstance(parameter.value, str) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,9 +129,7 @@ class User:
     def find(self, key: str) -> Call | None:
         found = [call for call in self.calls if call.key == key and call.parent == -1]
         if len(found) > 1:
-            raise FormatError(
-                f"SLink user {self.name!r} has duplicate root key {key!r}."
-            )
+            raise FormatError(f"slink user {self.name!r} has duplicate root key {key!r}")
         return found[0] if found else None
 
 
@@ -144,9 +146,7 @@ class Slink:
 
 def read(data: Buffer) -> Slink:
     reader = _Reader(data)
-    return Slink(
-        reader.version, tuple(reader.user_offsets), reader.asset_definitions, reader
-    )
+    return Slink(reader.version, tuple(reader.user_offsets), reader.asset_definitions, reader)
 
 
 class _Reader:
@@ -155,19 +155,17 @@ class _Reader:
         reader = self.reader
         header = _Header.read(reader, 0)
         if header.magic != b"XLNK":
-            raise FormatError("The data is not an XLNK sound-link database.")
+            raise FormatError(f"xlnk magic must be b'XLNK', got {header.magic!r}")
 
         if header.file_size != reader.size:
-            raise FormatError("The XLNK declared size does not match the supplied data.")
+            raise FormatError(f"xlnk declared size is {header.file_size}, supplied data has {reader.size} bytes")
 
         self.version = header.version
         if self.version not in (33, 34):
-            raise UnsupportedError(f"XLNK version {self.version} is not supported.")
+            raise UnsupportedError(f"xlnk version {self.version} is not supported")
 
         definitions_start = self.read_user_table(header.user_count)
-        size, user_count, asset_count, _, trigger_count = reader.unpack_at(
-            definitions_start, "5I"
-        )
+        size, user_count, asset_count, _, trigger_count = reader.unpack_at(definitions_start, "5I")
 
         self.asset_parameters_start = definitions_start + align_up(size, 8)
         self.trigger_parameters_start = header.trigger_parameters_offset
@@ -188,11 +186,11 @@ class _Reader:
         ]
 
         if regions != sorted(regions) or definitions_start + size > self.asset_parameters_start:
-            raise FormatError("The XLNK tables overlap or are out of order.")
+            raise FormatError("the XLNK tables overlap or are out of order")
 
         self.read_definitions(definitions_start, size, user_count, asset_count, trigger_count)
         if asset_count > 64:
-            raise UnsupportedError("XLNK asset parameter masks larger than 64 bits are not supported.")
+            raise UnsupportedError(f"xlnk asset parameter count {asset_count} exceeds its 64-bit mask")
 
         self.locate_value_tables(header)
         self.locate_user_ranges()
@@ -204,26 +202,22 @@ class _Reader:
         self.random_count = header.random_range_count
         self.curve_count = header.curve_count
         self.curve_point_count = header.curve_point_count
-        self.direct_values_start = local + 8 * (
-            header.local_property_count + header.local_property_enum_count
-        )
+        self.direct_values_start = local + 8 * (header.local_property_count + header.local_property_enum_count)
         self.random_ranges_start = self.direct_values_start + self.direct_count * 4
         self.curves_start = self.random_ranges_start + self.random_count * 8
         self.curve_points_start = self.curves_start + self.curve_count * 24
-        self.check_range(
-            local,
-            self.curve_points_start + self.curve_point_count * 8 - local,
-            self.user_data_start,
-        )
+        self.check_range(local, self.curve_points_start + self.curve_point_count * 8 - local, self.user_data_start)
 
     def locate_user_ranges(self) -> None:
         positions = sorted(self.user_offsets.values())
         if len(set(positions)) != len(positions):
-            raise FormatError("The XLNK user records share a data offset.")
+            raise FormatError("the XLNK user records share a data offset")
 
         for start in positions:
             if start < self.user_data_start or start >= self.conditions_start:
-                raise FormatError("The XLNK user record is outside the user-data region.")
+                raise FormatError(
+                    f"xlnk user at 0x{start:X} is outside 0x{self.user_data_start:X}..0x{self.conditions_start:X}"
+                )
 
         self.user_ends = dict(pairwise([*positions, self.conditions_start]))
 
@@ -234,39 +228,24 @@ class _Reader:
         self.reader.check(offsets, count * 8)
         hashes = tuple(self.reader.u32_at(start + i * 4) for i in range(count))
         if tuple(sorted(set(hashes))) != hashes:
-            raise FormatError("The XLNK user hashes must be unique and sorted.")
+            raise FormatError("the XLNK user hashes must be unique and sorted")
 
-        self.user_offsets = {
-            key: self.u64_at(offsets + i * 8) for i, key in enumerate(hashes)
-        }
+        self.user_offsets = {key: self.u64_at(offsets + i * 8) for i, key in enumerate(hashes)}
         return offsets + count * 8
 
-    def read_definitions(
-        self,
-        start: int,
-        size: int,
-        user_count: int,
-        asset_count: int,
-        trigger_count: int,
-    ) -> None:
+    def read_definitions(self, start: int, size: int, user_count: int, asset_count: int, trigger_count: int) -> None:
         count = user_count + asset_count + trigger_count
         strings = start + 24 + 24 * count
         self.check_range(start + 24, count * 24, start + size)
-        definitions = tuple(
-            self.read_definition(start + 24 + 24 * i, strings, start + size)
-            for i in range(count)
-        )
+        definitions = tuple(self.read_definition(start + 24 + 24 * i, strings, start + size) for i in range(count))
         self.user_definitions = definitions[:user_count]
         self.asset_definitions = definitions[user_count : user_count + asset_count]
-        groups = (
-            ("user", self.user_definitions),
-            ("asset", self.asset_definitions),
-        )
+        groups = (("user", self.user_definitions), ("asset", self.asset_definitions))
 
         for group, members in groups:
             names = [definition.name for definition in members]
             if len(set(names)) != len(names):
-                raise FormatError(f"The XLNK {group} parameter definitions contain duplicate names.")
+                raise FormatError(f"the XLNK {group} parameter definitions contain duplicate names")
 
     def u64_at(self, offset: int) -> int:
         value: int = self.reader.unpack_at(offset, "Q")[0]
@@ -276,7 +255,7 @@ class _Reader:
         self.reader.check(offset, size)
         if offset + size > end:
             raise FormatError(
-                "The XLNK record crosses its table boundary.", offset=offset
+                f"xlnk record ends at 0x{offset + size:X}, past its table boundary 0x{end:X}", offset=offset
             )
 
     def read_string(self, offset: int, base: int | None = None, end: int | None = None) -> str:
@@ -298,7 +277,7 @@ class _Reader:
         elif kind in (2, 3, 5):
             default = bool(value) if kind == 2 else value
         else:
-            raise UnsupportedError(f"XLNK parameter type {kind} is not supported.")
+            raise UnsupportedError(f"xlnk parameter type {kind} is not supported")
         return Definition(self.read_string(name, strings, end), kind, default)
 
     def read_parameter(self, raw: int, definition: Definition) -> Parameter:
@@ -306,7 +285,7 @@ class _Reader:
         value: Scalar | Reference | RandomRange | Curve
         if kind == 0:
             if index >= self.direct_count:
-                raise FormatError("The XLNK parameter references a value outside the direct-value table.")
+                raise FormatError(f"xlnk direct-value index {index} exceeds its table of {self.direct_count} entries")
 
             offset = self.direct_values_start + index * 4
             if definition.kind == 1:
@@ -324,11 +303,9 @@ class _Reader:
             value = self.read_curve(index)
         elif kind == 3 or 6 <= kind < 18:
             if index >= self.random_count:
-                raise FormatError("The XLNK parameter references a range outside the random table.")
+                raise FormatError(f"xlnk random-range index {index} exceeds its table of {self.random_count} entries")
 
-            low, high = self.reader.unpack_at(
-                self.random_ranges_start + index * 8, "ff"
-            )
+            low, high = self.reader.unpack_at(self.random_ranges_start + index * 8, "ff")
 
             value = RandomRange(low, high)
         elif kind == 5:
@@ -340,16 +317,17 @@ class _Reader:
 
     def read_curve(self, index: int) -> Curve:
         if index >= self.curve_count:
-            raise FormatError("The XLNK parameter references a curve outside the curve table.")
+            raise FormatError(f"xlnk curve index {index} exceeds its table of {self.curve_count} entries")
 
         start, count, kind, is_global, name = self.reader.unpack_at(self.curves_start + index * 24, "4HQ")
 
         if start + count > self.curve_point_count:
-            raise FormatError("The XLNK curve references points outside the curve-point table.")
+            raise FormatError(
+                f"xlnk curve points {start}..{start + count} exceed the table of {self.curve_point_count} points"
+            )
 
         points = tuple(
-            self.reader.unpack_at(self.curve_points_start + i * 8, "ff")
-            for i in range(start, start + count)
+            self.reader.unpack_at(self.curve_points_start + i * 8, "ff") for i in range(start, start + count)
         )
 
         return Curve(self.read_string(name), bool(is_global), kind, points)
@@ -363,20 +341,15 @@ class _Reader:
         mask = self.u64_at(start)
 
         if mask >> len(self.asset_definitions):
-            raise FormatError("The XLNK asset mask refers to an undefined parameter.")
+            raise FormatError(f"xlnk asset mask 0x{mask:X} refers to an undefined parameter")
 
         self.check_range(start + 8, mask.bit_count() * 4, self.trigger_parameters_start)
-        parameters = {
-            definition.name: Parameter(-1, definition.default)
-            for definition in self.asset_definitions
-        }
+        parameters = {definition.name: Parameter(-1, definition.default) for definition in self.asset_definitions}
 
         cursor = start + 8
         for i, definition in enumerate(self.asset_definitions):
             if mask & (1 << i):
-                parameters[definition.name] = self.read_parameter(
-                    self.reader.u32_at(cursor), definition
-                )
+                parameters[definition.name] = self.read_parameter(self.reader.u32_at(cursor), definition)
                 cursor += 4
 
         self.asset_parameters[offset] = parameters
@@ -393,7 +366,7 @@ class _Reader:
             self.check_range(start, 8, self.names_start)
             weight = self.reader.unpack_at(start + 4, "f")[0]
             if not math.isfinite(weight) or weight < 0:
-                raise FormatError("The XLNK random weight must be finite and nonnegative.")
+                raise FormatError(f"xlnk random weight must be finite and nonnegative, got {weight!r}")
 
             return Condition(kind, weight=weight)
 
@@ -411,11 +384,7 @@ class _Reader:
             if property_type == 3:
                 value = bool(value)
 
-            name = (
-                self.read_string(self.u64_at(start + 16))
-                if property_type == 0
-                else None
-            )
+            name = self.read_string(self.u64_at(start + 16)) if property_type == 0 else None
 
             return Condition(
                 kind,
@@ -423,11 +392,12 @@ class _Reader:
                 comparison=comparison,
                 value=value,
                 enum_name=name,
-                raw=self.reader.bytes_at(start, size))
+                raw=self.reader.bytes_at(start, size),
+            )
 
         sizes = {3: 16, 4: 8, 5: 4, 6: 4}
         if kind not in sizes:
-            raise UnsupportedError(f"XLNK condition type {kind} is not supported.")
+            raise UnsupportedError(f"xlnk condition type {kind} is not supported")
 
         self.check_range(start, sizes[kind], self.names_start)
         return Condition(kind, raw=self.reader.bytes_at(start, sizes[kind]))
@@ -436,12 +406,12 @@ class _Reader:
         self.check_range(start, 16, end)
         kind, not_all, _, _, first, last = self.reader.unpack_at(start, "4Bii")
         if kind >= len(CONTAINER_NAMES):
-            raise UnsupportedError(f"XLNK container type {kind} is not supported.")
+            raise UnsupportedError(f"xlnk container type {kind} is not supported")
         if kind == 6 and first == last == -1:
             children: tuple[int, ...] = ()
         else:
             if not 0 <= first <= last < calls:
-                raise FormatError("The XLNK container has an invalid range of child calls.")
+                raise FormatError(f"xlnk child call range {first}..{last} is outside 0..{calls - 1}")
             children = tuple(range(first, last + 1))
 
         name = None
@@ -460,13 +430,7 @@ class _Reader:
         self.check_range(start, size, end)
 
         return Container(
-            kind,
-            children,
-            not bool(not_all),
-            name,
-            bool(is_global),
-            bool(action),
-            self.reader.bytes_at(start, size),
+            kind, children, not bool(not_all), name, bool(is_global), bool(action), self.reader.bytes_at(start, size)
         )
 
     def user(self, name: str) -> User | None:
@@ -483,15 +447,11 @@ class _Reader:
         cursor = start + 56
 
         self.check_range(cursor, local_count * 8 + len(self.user_definitions) * 4, end)
-        local_properties = tuple(
-            self.read_string(self.u64_at(cursor + i * 8)) for i in range(local_count)
-        )
+        local_properties = tuple(self.read_string(self.u64_at(cursor + i * 8)) for i in range(local_count))
 
         cursor += local_count * 8
         parameters = {
-            definition.name: self.read_parameter(
-                self.reader.u32_at(cursor + i * 4), definition
-            )
+            definition.name: self.read_parameter(self.reader.u32_at(cursor + i * 4), definition)
             for i, definition in enumerate(self.user_definitions)
         }
 
@@ -501,37 +461,27 @@ class _Reader:
         containers = calls_start + count * 48
         trigger_start = start + self.u64_at(start + 48)
         if not containers <= trigger_start <= end:
-            raise FormatError("The XLNK user trigger table overlaps its calls or exceeds its data.")
+            raise FormatError("the XLNK user trigger table overlaps its calls or exceeds its data")
 
         calls = tuple(
-            self.read_call(
-                calls_start + index * 48, index, count, containers, trigger_start
-            )
-            for index in range(count)
+            self.read_call(calls_start + index * 48, index, count, containers, trigger_start) for index in range(count)
         )
 
         _check_call_parents(calls)
         return User(name, key, calls, parameters, local_properties)
 
     def read_call(self, offset: int, index: int, count: int, containers: int, end: int) -> Call:
-        (key_offset,
-        asset_index,
-        flags,
-        duration,
-        parent,
-        guid,
-        _,
-        parameter_offset,
-        condition_offset) = self.reader.unpack_at(offset, "QhHiiII4xQQ")
+        (key_offset, asset_index, flags, duration, parent, guid, _, parameter_offset, condition_offset) = (
+            self.reader.unpack_at(offset, "QhHiiII4xQQ")
+        )
 
         if parent < -1 or parent >= count or parent == index:
-            raise FormatError("The XLNK call has an invalid parent index.", offset=offset)
+            raise FormatError(
+                f"xlnk call {index} has parent index {parent}, expected -1 or another call in 0..{count - 1}",
+                offset=offset,
+            )
 
-        container = (
-            self.read_container(containers + parameter_offset, end, count)
-            if flags & 1
-            else None
-        )
+        container = self.read_container(containers + parameter_offset, end, count) if flags & 1 else None
 
         return Call(
             self.read_string(key_offset),
@@ -541,7 +491,7 @@ class _Reader:
             duration,
             {} if container else self.read_asset(parameter_offset),
             container,
-            self.read_condition(condition_offset)
+            self.read_condition(condition_offset),
         )
 
 
@@ -551,7 +501,7 @@ def _check_call_parents(calls: tuple[Call, ...]) -> None:
         ancestors: set[int] = set()
         while index != -1 and index not in checked:
             if index in ancestors:
-                raise FormatError("The XLNK call parents form a cycle.")
+                raise FormatError("the XLNK call parents form a cycle")
             ancestors.add(index)
             index = calls[index].parent
 

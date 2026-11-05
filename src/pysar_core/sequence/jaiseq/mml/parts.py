@@ -1,3 +1,9 @@
+"""Collect the JaiSeq items reachable from one entry point.
+
+part_of() follows command flow and includes referenced data or tables. It preserves the sequence's original item order
+for partial MML listings. Referenced items can be shared with other entry points.
+"""
+
 from collections.abc import Mapping
 
 from pysar_core.sequence.commands import Command, Data
@@ -7,11 +13,7 @@ from pysar_core.sequence.jaiseq.flow import flow_of
 from pysar_core.sequence.jaiseq.listing import reached
 
 
-def part_of(
-    sequence: Sequence,
-    start: str | Command,
-    positions: Mapping[Item, int] | None = None,
-) -> list[Item]:
+def part_of(sequence: Sequence, start: str | Command, positions: Mapping[Item, int] | None = None) -> list[Item]:
     if positions is None:
         positions = sequence.positions()
 

@@ -61,12 +61,12 @@ typedef struct {
 
 void jaudio_track_reset(JaudioTrack *track);
 void jaudio_track_set(JaudioTrack *track, JaudioTrackParameter parameter, int line, int value);
-void jaudio_mix_lines(JaudioLine lines[JAUDIO_MIX_LINES], int dsp, float scale, const float *samples,
-                      int count, float *out);
+void jaudio_mix_lines(JaudioLine lines[JAUDIO_MIX_LINES], int dsp, float scale, const float *samples, int count,
+                      float *out);
 float jaudio_output_scale(float scale, float output_gain);
 
-int64_t jaudio_ramp_side(int dsp, float scale, const float *samples, const int64_t *whole, int count,
-                        int current, int delta, float *out);
+int64_t jaudio_ramp_side(int dsp, float scale, const float *samples, const int64_t *whole, int count, int current,
+                         int delta, float *out);
 void jaudio_whole_samples(int dsp, const float *samples, int count, int64_t *whole);
 
 #endif

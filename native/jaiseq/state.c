@@ -289,8 +289,8 @@ int jai_loop_state(JaiCore *core, JaiArray *flow, JaiArray *content, JaiArray *p
             return jai_out_of_memory(core);
         }
 
-        if (number_state(core, &core->flows, track->path, state, &track->has_numbered_flow,
-                         &track->numbered_flow, &track->numbered_flow_state, &number) < 0) {
+        if (number_state(core, &core->flows, track->path, state, &track->has_numbered_flow, &track->numbered_flow,
+                         &track->numbered_flow_state, &number) < 0) {
             return JAI_FAILED;
         }
 
@@ -364,9 +364,9 @@ int jai_check_for_loop(JaiCore *core)
     JAI_AT(*flow, int64_t, 1) = core->timebase;
     int status = jai_loop_state(core, flow, content, parts, tracks);
     if (status == JAI_OK) {
-        status = jai_finder_check(core, &JAI_AT(*flow, int64_t, 0), flow->count, (int64_t *)content->data,
-                                  content->count, (int32_t *)tracks->data, (int64_t *)parts->data,
-                                  tracks->count, NULL, 0);
+        status =
+            jai_finder_check(core, &JAI_AT(*flow, int64_t, 0), flow->count, (int64_t *)content->data, content->count,
+                             (int32_t *)tracks->data, (int64_t *)parts->data, tracks->count, NULL, 0);
     }
 
     if (status == JAI_OK && core->finder.loop.found) {

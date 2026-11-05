@@ -1,3 +1,9 @@
+"""Write SEQ MML while preserving labels and unknown bytecode.
+
+to_mml() produces editable text. listing() also maps command indexes to source-line numbers. Generated labels identify
+unnamed branch targets by byte offset. Commands without a safe textual form remain raw bytes.
+"""
+
 import re
 from collections.abc import Callable
 from typing import NamedTuple
@@ -54,7 +60,6 @@ def listing(sequence: Sequence) -> Listing:
     for item in sequence.commands:
         declarations = labels.declared_at(item)
         if declarations:
-            # A blank line before every label but the first
             if lines:
                 lines.append("")
 
@@ -83,20 +88,18 @@ class _Unnamed(NamedTuple):
 
 
 class _Labels:
-    # Generated labels use byte offsets so unnamed branch targets remain
-    # recognizable when the text is edited.
+    # Use byte offsets in generated labels to keep unnamed targets recognizable after text edits.
     def __init__(self, sequence: Sequence) -> None:
-        # The label lines before each command
         self._declarations: dict[Command | Data, list[str]] = {}
         self._names: dict[Command | Data, str] = {}
         positions = sequence.positions()
 
         for index, (name, command) in enumerate(sequence.labels.items()):
             if command not in positions:
-                raise WriteError(f"The label {name!r} points outside the sequence.")
+                raise WriteError(f"label {name!r} points outside the sequence")
 
             if not _LABEL_NAME.fullmatch(name):
-                raise WriteError(f"The label {name!r} can't be written as MML.")
+                raise WriteError(f"label {name!r} cannot be represented in MML")
 
             written = f"::{name}" if name.startswith("_") else name
             declaration = f"{written}: ;; @labl-index {index}"
@@ -123,7 +126,7 @@ class _Labels:
 
     def name_of(self, command: Command | None) -> str:
         if command is None or command not in self._names:
-            raise WriteError("A jump points to a command outside the sequence.")
+            raise WriteError("jump target is absent from the sequence")
 
         return self._names[command]
 
@@ -210,7 +213,7 @@ def _parts_of(command: Command, labels: _Labels, unnamed: _Unnamed) -> _Parts:
         return _Parts(EX_NAMES[command.opcode], fixed, command.argument)
 
     if not isinstance(command, Simple):
-        raise WriteError(f"The command type {type(command).__name__} is unknown.")
+        raise WriteError(f"unsupported command type {type(command).__name__!r}")
 
     switch = SWITCHES.get(command.opcode)
     is_plain = not command.conditional and command.time is None

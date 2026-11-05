@@ -1,3 +1,9 @@
+"""Find the shortest audible period within a sequence performance.
+
+heard_loop_of() compares note and control events after state-loop detection. It can replay a sequence to confirm a
+later exact period. Voice settling times prevent moving the loop boundary into an audible attack.
+"""
+
 import copy
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -9,12 +15,7 @@ from typing import NamedTuple
 from pysar_core.sequence.events import Event, NoteOff, NoteOn, PlayerChange
 from pysar_core.sequence.holding import quiet_from, silent_tail
 from pysar_core.sequence.loops import HEARD_KINDS, LONG_LOOP_SECONDS, Loop, unheard
-from pysar_core.sequence.playing import (
-    DEFAULT_MAX_TICKS,
-    Performance,
-    SequencePlayer,
-    perform,
-)
+from pysar_core.sequence.playing import DEFAULT_MAX_TICKS, Performance, SequencePlayer, perform
 from pysar_core.sequence.randomness import RandomSource
 from pysar_core.sequence.voices import VoiceModel
 
@@ -72,12 +73,7 @@ def may_go_round_sooner(performance: Performance, silences: Sequence[tuple[float
 
 
 def loop_heard(
-    events: Sequence[Event],
-    start: int,
-    ticks: int,
-    seconds: float,
-    voices: VoiceModel,
-    heard: Heard | None = None,
+    events: Sequence[Event], start: int, ticks: int, seconds: float, voices: VoiceModel, heard: Heard | None = None
 ) -> Loop | None:
     def settles(note: NoteOn) -> float:
         info = voices.voice_info(note)
@@ -129,11 +125,7 @@ def heard_loop(
     heard = _heard_on(events) if heard is None else heard
     signs = heard.signs
     end = start_tick + ticks
-    loop = {
-        tick - start_tick: sign
-        for tick, sign in signs.items()
-        if start_tick <= tick < end
-    }
+    loop = {tick - start_tick: sign for tick, sign in signs.items() if start_tick <= tick < end}
     if not loop:
         return None
 
@@ -141,9 +133,7 @@ def heard_loop(
         (
             each
             for each in _divisors(ticks)
-            if all(
-                loop.get((tick + each) % ticks) == sign for tick, sign in loop.items()
-            )
+            if all(loop.get((tick + each) % ticks) == sign for tick, sign in loop.items())
         ),
         None,
     )
@@ -162,10 +152,7 @@ def heard_loop(
 
     times = heard.times
     settled = _settled(events, first, settles, seconds / ticks)
-    first = min(
-        (tick for tick, time in times.items() if tick >= first and time >= settled),
-        default=end,
-    )
+    first = min((tick for tick, time in times.items() if tick >= first and time >= settled), default=end)
     if first >= end:
         return None
 
@@ -173,10 +160,7 @@ def heard_loop(
 
 
 def repeats_sooner(
-    events: Iterable[Event],
-    start_tick: int,
-    ticks: int,
-    signs: Mapping[int, tuple[object, ...]] | None = None,
+    events: Iterable[Event], start_tick: int, ticks: int, signs: Mapping[int, tuple[object, ...]] | None = None
 ) -> bool:
     if signs is None:
         signs = _heard_on(events).signs
@@ -192,9 +176,7 @@ def repeats_sooner(
             break
 
         if signs[later] == signs[first] and all(
-            signs.get(tick + period) == signs[tick]
-            for tick in stretch
-            if tick + period < end
+            signs.get(tick + period) == signs[tick] for tick in stretch if tick + period < end
         ):
             return True
 
@@ -208,7 +190,6 @@ class HeardSigns:
         self._keys: dict[int, int] = {}
         self.signs: dict[int, tuple[object, ...]] = {}
         self.times: dict[int, float] = {}
-        # The ticks something is heard on, in order
         self.ticks: list[int] = []
 
     def add(self, batch: list[Event]) -> None:
@@ -240,12 +221,7 @@ def _heard_on(events: Iterable[Event]) -> Heard:
     return Heard(heard.signs, heard.times)
 
 
-def _settled(
-    events: Iterable[Event],
-    tick: int,
-    settles: Callable[[NoteOn], float],
-    tick_seconds: float,
-) -> float:
+def _settled(events: Iterable[Event], tick: int, settles: Callable[[NoteOn], float], tick_seconds: float) -> float:
     settled = 0.0
     for event in events:
         if event.tick >= tick:
@@ -275,11 +251,7 @@ def _divisors(number: int) -> list[int]:
 
 def _sign(event: Event, keys: dict[int, int]) -> tuple[object, ...]:
     values: list[object] = [type(event).__name__]
-    values += [
-        getattr(event, field.name)
-        for field in fields(event)
-        if field.name not in _UNHEARD_FIELDS
-    ]
+    values += [getattr(event, field.name) for field in fields(event) if field.name not in _UNHEARD_FIELDS]
     if isinstance(event, NoteOff):
         values.append(keys.get(event.voice))
         values.append(None if event.at is None else round(event.at - event.time, 9))

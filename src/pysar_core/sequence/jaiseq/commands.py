@@ -1,3 +1,9 @@
+"""Represent JaiSeq instructions and referenced data.
+
+Instruction operands can contain registers or references to other items. The bytecode layer resolves stored addresses
+into those references. JAudio1 and JAudio2 share these records but use separate opcode tables.
+"""
+
 import enum
 from dataclasses import dataclass, field
 
@@ -88,11 +94,6 @@ class Condition(enum.IntEnum):
     NOT_NEGATIVE = 5
 
 
-#
-# Operands
-#
-
-
 @dataclass(frozen=True, slots=True)
 class Register:
     number: int
@@ -105,11 +106,6 @@ class JumpTable:
 
 Item = Command | Data | JumpTable
 Operand = int | Register | Item
-
-
-#
-# Commands
-#
 
 
 @dataclass(eq=False, slots=True)

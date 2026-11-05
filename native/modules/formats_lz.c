@@ -8,30 +8,33 @@
 
 #include "compression/lz.h"
 
-static void raise_status(int status)
+static void raise_status(int status, Py_ssize_t input_size)
 {
     switch (status) {
         case LZ_NO_MEMORY:
             PyErr_NoMemory();
             break;
         case LZ_NOT_LZ:
-            PyErr_SetString(PyExc_ValueError, "The data isn't compressed with LZ10 or LZ11");
+            PyErr_Format(PyExc_ValueError, "input of %zd bytes has no LZ10 or LZ11 header", input_size);
             break;
         case LZ_BAD_DISTANCE:
-            PyErr_SetString(PyExc_ValueError, "The compressed data repeats bytes from before its start");
+            PyErr_Format(PyExc_ValueError, "back-reference precedes the start of the LZ output (%zd input bytes)",
+                         input_size);
             break;
         case LZ_TOO_LARGE:
             PyErr_SetString(PyExc_OverflowError,
-                            "The data exceeds LZ10/LZ11's 4 GiB limit or the addressable buffer size");
+                            "output size for LZ10/LZ11 exceeds the 4 GiB format limit or addressable memory");
             break;
         case LZ_OUTPUT_TOO_SMALL:
-            PyErr_SetString(PyExc_ValueError, "The output buffer is smaller than the decompressed data");
+            PyErr_Format(PyExc_ValueError, "output buffer is shorter than the declared LZ output (%zd input bytes)",
+                         input_size);
             break;
         case LZ_TRUNCATED:
-            PyErr_SetString(PyExc_ValueError, "The compressed data ends too early");
+            PyErr_Format(PyExc_ValueError, "compressed LZ input ends before the stream is complete (%zd bytes)",
+                         input_size);
             break;
         default:
-            PyErr_Format(PyExc_RuntimeError, "Unknown LZ status: %d", status);
+            PyErr_Format(PyExc_RuntimeError, "unexpected LZ codec status %d", status);
             break;
     }
 }
@@ -59,12 +62,12 @@ static PyObject *decompress(PyObject *module, PyObject *args)
     size_t header_size;
     int status = lz_header(bytes, (size_t)data.len, &kind, &length, &header_size);
     if (status != LZ_OK) {
-        raise_status(status);
+        raise_status(status, data.len);
         goto done;
     }
 
     if (length > (size_t)PY_SSIZE_T_MAX) {
-        PyErr_SetString(PyExc_OverflowError, "The decompressed data wouldn't fit into a Python bytes object");
+        PyErr_Format(PyExc_OverflowError, "decompressed size %zu exceeds Python\'s bytes limit", length);
         goto done;
     }
 
@@ -79,7 +82,7 @@ static PyObject *decompress(PyObject *module, PyObject *args)
     Py_END_ALLOW_THREADS
 
     if (status != LZ_OK) {
-        raise_status(status);
+        raise_status(status, data.len);
         goto done;
     }
 
@@ -118,9 +121,9 @@ static PyObject *compress(PyObject *module, PyObject *args)
 
     PyObject *result = NULL;
     if (status != LZ_OK) {
-        raise_status(status);
+        raise_status(status, data.len);
     } else if (out_size > (size_t)PY_SSIZE_T_MAX) {
-        PyErr_SetString(PyExc_OverflowError, "The compressed data wouldn't fit into a Python bytes object");
+        PyErr_Format(PyExc_OverflowError, "compressed size %zu exceeds Python\'s bytes limit", out_size);
     } else {
         result = PyBytes_FromStringAndSize((const char *)out, (Py_ssize_t)out_size);
     }
@@ -131,10 +134,6 @@ static PyObject *compress(PyObject *module, PyObject *args)
     return result;
 }
 
-//
-// Module
-//
-
 static PyMethodDef methods[] = {
     {"decompress", decompress, METH_VARARGS, NULL},
     {"compress", compress, METH_VARARGS, NULL},
@@ -144,6 +143,8 @@ static PyMethodDef methods[] = {
 static struct PyModuleDef module_definition = {
     .m_base = PyModuleDef_HEAD_INIT,
     .m_name = "pysar_core.formats._lz",
+    .m_doc = "Compress and decompress LZ data in native code.\n\n"
+             "Public callers use formats.lz. Input is snapshotted before the codec releases the GIL.",
     .m_size = 0,
     .m_methods = methods,
 };

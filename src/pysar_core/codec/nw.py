@@ -1,3 +1,9 @@
+"""Encode and decode newer NintendoWare audio.
+
+The wave and stream helpers support 3DS and Wii U containers. They apply platform byte order and translate loop state
+between file records and Audio.
+"""
+
 from array import array
 
 from pysar_core.binary import align_up
@@ -28,16 +34,13 @@ from pysar_core.formats.nw.wav import ChannelInfo, Wave, WaveInfo
 from pysar_core.platform import ByteOrder, Family, Platform
 from pysar_core.versions import Version
 
-LOOP_ALIGNMENTS = {
-    Platform.THREE_DS: 64 * wav.DSP_ADPCM_FRAME_SAMPLES,
-    Platform.WII_U: wav.DSP_ADPCM_FRAME_SAMPLES,
-}
+LOOP_ALIGNMENTS = {Platform.THREE_DS: 64 * wav.DSP_ADPCM_FRAME_SAMPLES, Platform.WII_U: wav.DSP_ADPCM_FRAME_SAMPLES}
 
 
 def _decoder(encoding: int, adpcm: DspAdpcmInfo | ImaAdpcmInfo | None, byte_order: ByteOrder) -> ChannelDecoder:
     if encoding == wav.ENCODING_DSP_ADPCM:
         if not isinstance(adpcm, DspAdpcmInfo):
-            raise FormatError("A DSP-ADPCM channel has no DSP-ADPCM info")
+            raise FormatError("channel in DSP-ADPCM audio is missing its predictor parameters")
 
         param = adpcm.param
         return DspAdpcmDecoder(param.coef, (param.yn1, param.yn2))
@@ -49,9 +52,9 @@ def _decoder(encoding: int, adpcm: DspAdpcmInfo | ImaAdpcmInfo | None, byte_orde
         return PcmDecoder(PCM8_SAMPLE_SIZE, byte_order)
 
     if encoding == wav.ENCODING_IMA_ADPCM:
-        raise UnsupportedError("IMA-ADPCM can't be decoded")
+        raise UnsupportedError("decoding IMA-ADPCM is not supported for NintendoWare audio")
 
-    raise UnsupportedError(f"Unknown encoding {encoding}")
+    raise UnsupportedError(f"unsupported NintendoWare sample encoding {encoding!r}")
 
 
 def decode_wave(wave: Wave) -> Audio:
@@ -72,9 +75,7 @@ def wave_loop(info: WaveInfo) -> tuple[int, int] | None:
 def decode_stream(stream: Stream) -> Audio:
     info = stream.info
     byte_order = stream.platform.byte_order
-    decoders = [
-        _decoder(info.encode_method, adpcm, byte_order) for adpcm in stream.channels
-    ]
+    decoders = [_decoder(info.encode_method, adpcm, byte_order) for adpcm in stream.channels]
     channels = [array("h") for _ in decoders]
     data = memoryview(stream.sample_data)
     for block in range(info.block_count):
@@ -114,9 +115,7 @@ def encode_wave(
     stored = _loop_wave(info, audio, platform, version)
     loop_start = info.loop_start if info.looped else None
     byte_order = platform.byte_order
-    adpcm, samples = _encoded(
-        stored, encoding, byte_order, loop_start, kind="wave", closely=closely
-    )
+    adpcm, samples = _encoded(stored, encoding, byte_order, loop_start, kind="wave", closely=closely)
     info.channels = [ChannelInfo(adpcm=each) for each in adpcm]
     return Wave(info, samples, platform, version)
 
@@ -135,9 +134,7 @@ def _loop_wave(info: WaveInfo, audio: Audio, platform: Platform, version: Versio
         info.original_loop_start = start
 
     after = moved + of_platform(wav.LOOP_TAIL_SAMPLES, platform)
-    return [
-        samples + _loop_part(samples, audio.loop, after) for samples in audio.channels
-    ]
+    return [samples + _loop_part(samples, audio.loop, after) for samples in audio.channels]
 
 
 def _encoded(
@@ -150,22 +147,18 @@ def _encoded(
     closely: bool,
 ) -> tuple[list[DspAdpcmInfo | None], list[bytes | memoryview]]:
     if encoding == wav.ENCODING_DSP_ADPCM:
-        encoded = dsp_adpcm.encode_channels(
-            channels, loop_start=loop_start, closely=closely
-        )
+        encoded = dsp_adpcm.encode_channels(channels, loop_start=loop_start, closely=closely)
         infos: list[DspAdpcmInfo | None] = [_dsp_adpcm_info(each) for each in encoded]
         return infos, [each.data for each in encoded]
 
     if encoding == wav.ENCODING_PCM16:
-        data: list[bytes | memoryview] = [
-            pcm.encode_pcm16(channel, byte_order) for channel in channels
-        ]
+        data: list[bytes | memoryview] = [pcm.encode_pcm16(channel, byte_order) for channel in channels]
         return [None] * len(channels), data
 
     if encoding == wav.ENCODING_PCM8:
         return [None] * len(channels), [pcm.encode_pcm8(each) for each in channels]
 
-    raise UnsupportedError(f"{kind.capitalize()}s can't be encoded in encoding {encoding}")
+    raise UnsupportedError(f"cannot encode {kind} with NintendoWare encoding {encoding!r}")
 
 
 def _loop_part(samples: SampleArray, loop: tuple[int, int], count: int) -> SampleArray:
@@ -196,8 +189,7 @@ def encode_stream(
     version = version.of(family_of(platform))
     most = of_platform(stm.PLAYED_CHANNELS, platform)
     if audio.channel_count > most:
-        raise UnsupportedError(f"Streams of on the platform {platform.value} have at most {most} channels, "
-                               f"not {audio.channel_count}")
+        raise UnsupportedError(f"{platform.value} streams support at most {most} channels, got {audio.channel_count}")
 
     block_samples = wav.samples_in(encoding, stm.BLOCK_SIZE)
     info = StreamSoundInfo(
@@ -212,9 +204,7 @@ def encode_stream(
 
     loop_start = info.loop_start if info.is_loop else None
     byte_order = platform.byte_order
-    channels, data = _encoded(
-        stored, encoding, byte_order, loop_start, kind="stream", closely=closely
-    )
+    channels, data = _encoded(stored, encoding, byte_order, loop_start, kind="stream", closely=closely)
     seek_data = None
     if encoding == wav.ENCODING_DSP_ADPCM:
         seek_data = _seek_data(stored, info, byte_order)
@@ -250,9 +240,7 @@ def _loop_stream(info: StreamSoundInfo, audio: Audio, platform: Platform, versio
     info.loop_start = start + moved
     info.frame_count = end + moved
     after = moved + of_platform(wav.LOOP_TAIL_SAMPLES, platform)
-    return [
-        samples + _loop_part(samples, audio.loop, after) for samples in audio.channels
-    ]
+    return [samples + _loop_part(samples, audio.loop, after) for samples in audio.channels]
 
 
 def _count_blocks(info: StreamSoundInfo, stored_samples: int) -> None:
@@ -278,10 +266,7 @@ def _blocks(channels: list[bytes | memoryview], info: StreamSoundInfo) -> bytes:
         last = block == info.block_count - 1
         size = info.last_block_padded_bytes if last else info.one_block_bytes
         start = block * info.one_block_bytes
-        parts.extend(
-            bytes(channel[start : start + size]).ljust(size, b"\0")
-            for channel in channels
-        )
+        parts.extend(bytes(channel[start : start + size]).ljust(size, b"\0") for channel in channels)
 
     return b"".join(parts)
 

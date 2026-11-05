@@ -1,3 +1,9 @@
+"""Describe playable instrument banks independently of their storage format.
+
+Programs contain key ranges and velocity ranges from 0 through 127. Instruments refer to entries in the bank's wave
+collection. BankFiles carries serialized output and conversion warnings.
+"""
+
 import enum
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -92,23 +98,19 @@ Part = TypeVar("Part")
 
 
 def layered_program(
-    layers: Sequence[AnyLayer],
-    instrument_of: Callable[[list[AnyLayer]], Instrument | None],
+    layers: Sequence[AnyLayer], instrument_of: Callable[[list[AnyLayer]], Instrument | None]
 ) -> Program | None:
     parts = []
     for keys in _parts(layer.keys for layer in layers):
         playing = [layer for layer in layers if _covers(layer.keys, keys)]
         parts.append((keys, _velocity_regions(playing, instrument_of)))
 
-    program = tuple(
-        KeyRegion(keys, velocities) for keys, velocities in _merged(parts) if velocities
-    )
+    program = tuple(KeyRegion(keys, velocities) for keys, velocities in _merged(parts) if velocities)
     return program or None
 
 
 def _velocity_regions(
-    layers: list[AnyLayer],
-    instrument_of: Callable[[list[AnyLayer]], Instrument | None],
+    layers: list[AnyLayer], instrument_of: Callable[[list[AnyLayer]], Instrument | None]
 ) -> tuple[VelocityRegion, ...]:
     parts = []
     for part in _parts(layer.velocities for layer in layers):
@@ -116,9 +118,7 @@ def _velocity_regions(
         parts.append((part, instrument_of(playing)))
 
     return tuple(
-        VelocityRegion(velocities, instrument)
-        for velocities, instrument in _merged(parts)
-        if instrument is not None
+        VelocityRegion(velocities, instrument) for velocities, instrument in _merged(parts) if instrument is not None
     )
 
 
@@ -169,11 +169,7 @@ class Bank:
         return None
 
     def zones(self) -> list[Zone]:
-        return [
-            zone
-            for number, program in enumerate(self.programs)
-            for zone in zones_of(program, number)
-        ]
+        return [zone for number, program in enumerate(self.programs) for zone in zones_of(program, number)]
 
 
 @dataclass(slots=True)

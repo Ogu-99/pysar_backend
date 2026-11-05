@@ -1,7 +1,7 @@
-"""Read WAV audio and write PCM WAV files.
+"""Decode WAV samples and write signed 16-bit PCM.
 
-read_wav() converts supported integer and float samples to signed 16-bit Audio. write_wav() writes that representation.
-WavWriter streams interleaved samples to a seekable file. Loop endpoints in the public API are exclusive.
+read_wav() converts supported PCM and floating-point input to Audio. write_wav() writes an Audio object.
+WavWriter writes incrementally to a caller-owned seekable file. Public loop end positions are exclusive.
 """
 
 import io
@@ -129,7 +129,7 @@ def _to_16_bit(data: memoryview, format_tag: int, bits: int, sample_size: int, d
         return pcm.decode_pcm16(data, ByteOrder.LITTLE)
 
     if format_tag == WAVE_FORMAT_PCM and bits == 8:
-        # WAV PCM8 stores silence as 0x80 instead of zero.
+        # Unsigned PCM8 silence is centered at 0x80.
         return pcm.decode_pcm8(bytes(data).translate(_FLIP_SIGN))
 
     if format_tag == WAVE_FORMAT_PCM and bits in (24, 32):
@@ -190,10 +190,10 @@ def write_wav(audio: Audio) -> bytes:
 
 
 class WavWriter:
-    """Stream interleaved PCM samples to a borrowed seekable file.
+    """Write PCM samples to a borrowed seekable stream.
 
-    Call finish() to patch the header after writing. The caller owns and closes the file.
-    Individual writes may split frames. The complete stream must contain whole frames.
+    finish() patches the header after the final write. The caller closes the stream.
+    Writes may split frames but the final sample count must contain complete frames.
     """
 
     def __init__(self, file: BinaryIO, channel_count: int, sample_rate: int, *, floats: bool = False) -> None:

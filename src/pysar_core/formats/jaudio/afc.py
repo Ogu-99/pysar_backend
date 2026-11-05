@@ -1,3 +1,9 @@
+"""Read and write stereo AFC streams used by JAudio1.
+
+read() validates stream headers and retains encoded sample frames. build() creates a stream from encoded channels.
+Channel helpers interleave or select complete AFC frames without decoding them.
+"""
+
 import struct
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -19,16 +25,10 @@ FRAME_SAMPLES = 16
 FRAME_RATE = 30
 SAMPLE_RATE_MAX = 0xFFFF
 
-# The loop flag of a stream that loops.
 LOOPS = 1
 
 IDENTIFYING_FORMAT = ">IIHHH"
 IDENTIFYING_SIZE = 0x10
-
-
-#
-# Structs
-#
 
 
 class AfcHeader(Struct, size=0x20):
@@ -86,7 +86,7 @@ def file_size(data: Buffer) -> int:
 
 def channel_frames(stream: AfcStream, channel: int) -> bytes:
     if not 0 <= channel < CHANNELS:
-        raise ValueError(f"Streams have no channel {channel}")
+        raise ValueError(f"streams have no channel {channel}")
 
     view = memoryview(stream.data).cast("B")
     count = len(view) // (FRAME_SIZE * CHANNELS)
@@ -101,12 +101,12 @@ def channel_frames(stream: AfcStream, channel: int) -> bytes:
 
 def interleave(channels: Sequence[Buffer]) -> bytes:
     if len(channels) != CHANNELS:
-        raise WriteError(f"Streams have {CHANNELS} channels, not {len(channels)}")
+        raise WriteError(f"streams have {CHANNELS} channels, not {len(channels)}")
 
     sizes = {len(channel) for channel in channels}
     size = sizes.pop()
     if sizes or size % FRAME_SIZE:
-        raise WriteError("Both channels of a stream need the same whole frames")
+        raise WriteError("both channels of a stream need the same whole frames")
 
     data = bytearray(size * CHANNELS)
     for channel, frames in enumerate(channels):
@@ -118,61 +118,47 @@ def interleave(channels: Sequence[Buffer]) -> bytes:
     return bytes(data)
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> AfcStream:
     reader = BinaryReader(data, ByteOrder.BIG)
     header = AfcHeader.read(reader, 0)
     _check_header(header)
     end = HEADER_SIZE + header.data_size
     if end > reader.size:
-        message = f"The stream says it's 0x{end:X} bytes, but has 0x{reader.size:X}"
-        raise FormatError(message)
+        raise FormatError(f"the stream says it's 0x{end:X} bytes, but has 0x{reader.size:X}")
 
     padding = reader.view_at(end, reader.size - end)
     if reader.size != align_up(end, ALIGNMENT) or any(padding):
-        message = "Streams with data after their frames aren't supported"
-        raise UnsupportedError(message, offset=end)
+        raise UnsupportedError("streams with data after their frames aren't supported", offset=end)
 
     return AfcStream(header, reader.view_at(HEADER_SIZE, header.data_size))
 
 
 def _check_header(header: AfcHeader) -> None:
     if header.audio_format != FORMAT_ADPCM:
-        message = f"AFC streams of the format {header.audio_format}"
-        raise UnsupportedError(f"{message} aren't supported")
+        raise UnsupportedError(f"afc streams of the format {header.audio_format} aren't supported")
 
     if header.frame_samples != FRAME_SAMPLES:
-        raise UnsupportedError("AFC ADPCM frames must contain 16 samples.")
+        raise UnsupportedError("afc ADPCM frames must contain 16 samples")
 
     if header.sample_rate == 0:
-        raise FormatError("The AFC sample rate must be greater than zero.")
+        raise FormatError("the AFC sample rate must be greater than zero")
 
     if header.data_size != data_size(header.sample_count):
-        message = f"Streams whose frames take 0x{header.data_size:X} bytes"
         raise UnsupportedError(
-            f"{message} for {header.sample_count} samples aren't supported"
+            f"streams whose frames take 0x{header.data_size:X} bytes for {header.sample_count} samples aren't supported"
         )
 
     if header.loops and not 0 <= header.loop_start < header.sample_count:
-        message = f"The stream's loop starts at {header.loop_start}"
-        raise FormatError(f"{message}, outside its {header.sample_count} samples")
-
-
-#
-# Writing
-#
+        raise FormatError(f"the stream's loop starts at {header.loop_start}, outside its {header.sample_count} samples")
 
 
 def write(stream: AfcStream) -> bytes:
     header = replace(stream.header, data_size=len(stream.data))
     expected = data_size(header.sample_count)
     if header.data_size != expected:
-        message = f"The frames of {header.sample_count} samples take 0x{expected:X}"
-        raise WriteError(f"{message} bytes, not 0x{header.data_size:X}")
+        raise WriteError(
+            f"the frames of {header.sample_count} samples take 0x{expected:X} bytes, not 0x{header.data_size:X}"
+        )
 
     _check_header(header)
     writer = BinaryWriter(ByteOrder.BIG)
@@ -182,23 +168,22 @@ def write(stream: AfcStream) -> bytes:
     return writer.getvalue()
 
 
-def build(channels: Sequence[Buffer], sample_count: int, sample_rate: int, *, loop_start: int | None = None) -> AfcStream:
+def build(
+    channels: Sequence[Buffer], sample_count: int, sample_rate: int, *, loop_start: int | None = None
+) -> AfcStream:
     if not 0 < sample_rate <= SAMPLE_RATE_MAX:
-        raise WriteError(f"Streams play at up to {SAMPLE_RATE_MAX} Hz, not {sample_rate}")
+        raise WriteError(f"streams play at up to {SAMPLE_RATE_MAX} Hz, not {sample_rate}")
 
     if loop_start is not None and not 0 <= loop_start < sample_count:
-        raise WriteError(f"The loop start {loop_start} is outside the {sample_count} samples")
+        raise WriteError(f"the loop start {loop_start} is outside the {sample_count} samples")
 
     data = interleave(channels)
     if len(data) != data_size(sample_count):
-        raise WriteError(f"The channels hold {len(data) // CHANNELS} bytes of frames each, "
-                         f"not those of {sample_count} samples")
+        raise WriteError(
+            f"the channels hold {len(data) // CHANNELS} bytes of frames each, not those of {sample_count} samples"
+        )
 
     header = AfcHeader(
-        len(data),
-        sample_count,
-        sample_rate,
-        loop_flag=0 if loop_start is None else LOOPS,
-        loop_start=loop_start or 0,
+        len(data), sample_count, sample_rate, loop_flag=0 if loop_start is None else LOOPS, loop_start=loop_start or 0
     )
     return AfcStream(header, data)

@@ -1,3 +1,9 @@
+"""Read and write NintendoWare wave-sound collections.
+
+read() loads wave IDs and playback entries with their note records. write() rebuilds the collection tables.
+The entries refer to companion wave archives rather than containing sample bytes.
+"""
+
 import enum
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -56,10 +62,7 @@ VERSIONS = by_family(
 )
 
 
-FILTERS = Feature(
-    "the filters of wave sounds",
-    since={Family.CTR: Version(1, 0, 1), Family.CAFE: Version(0, 1, 1)},
-)
+FILTERS = Feature("the filters of wave sounds", since={Family.CTR: Version(1, 0, 1), Family.CAFE: Version(0, 1, 1)})
 
 BLOCK_TYPES = (ElementType.WAR_INFO_BLOCK,)
 
@@ -85,13 +88,9 @@ class NoteInfoOption(enum.IntEnum):
     SEND = 8
     ENVELOPE = 9
 
+
 INFO_OPTIONS = frozenset(
-    {
-        WaveSoundInfoOption.PAN,
-        WaveSoundInfoOption.PITCH,
-        WaveSoundInfoOption.SEND,
-        WaveSoundInfoOption.ENVELOPE,
-    }
+    {WaveSoundInfoOption.PAN, WaveSoundInfoOption.PITCH, WaveSoundInfoOption.SEND, WaveSoundInfoOption.ENVELOPE}
 )
 
 WAVE_SOUND_INFO_FIELDS = {
@@ -114,11 +113,6 @@ NOTE_INFO_FIELDS = {
 
 def _no_fx_sends() -> list[int]:
     return [0] * SHARED_AUX_BUSES
-
-
-#
-# Structs
-#
 
 
 class NoteEvent(Struct, size=0x10):
@@ -146,11 +140,6 @@ class _SendValue(Struct):
     main_send: u8 = 127
     count = Count(u8, "fx_send")
     fx_send: list[u8] = field(default_factory=_no_fx_sends)
-
-
-#
-# Wave sound data
-#
 
 
 @dataclass(slots=True)
@@ -198,7 +187,7 @@ class WaveSound:
 
     info: WaveSoundInfo = field(default_factory=WaveSoundInfo)
     tracks: list[TrackInfo] = field(default_factory=list)
-    # The game only plays the wave of the first note.
+    # Playback uses only the first note's wave even when later notes reference others.
     notes: list[NoteInfo] = field(default_factory=list)
 
 
@@ -219,11 +208,6 @@ def single_note_wave_sound(wave_id: WaveId, platform: Platform = Platform.THREE_
     info = WaveSoundInfo(fx_send=[0] * of_platform(AUX_BUSES, platform))
     notes = [NoteInfo(wave_id)]
     return WaveSound(info, tracks=[TrackInfo([NoteEvent()])], notes=notes)
-
-
-#
-# Reading
-#
 
 
 def read(data: Buffer) -> WaveSoundSet:
@@ -255,10 +239,7 @@ class _Reader:
         self.wave_ids = wave_ids
 
     def items(self, table: int, type_id: int) -> list[int]:
-        return [
-            reference.target(table, type_id)
-            for reference in read_reference_table(self.reader, table)
-        ]
+        return [reference.target(table, type_id) for reference in read_reference_table(self.reader, table)]
 
     def wave_sound(self, offset: int) -> WaveSound:
         stored = _WaveSoundData.read(self.reader, offset)
@@ -306,11 +287,7 @@ class _Reader:
         return note
 
     def _sends_and_envelope(
-        self,
-        item: WaveSoundInfo | NoteInfo,
-        offset: int,
-        send: int | None,
-        envelope: int | None,
+        self, item: WaveSoundInfo | NoteInfo, offset: int, send: int | None, envelope: int | None
     ) -> None:
         if send is not None:
             start = offset + send
@@ -321,11 +298,6 @@ class _Reader:
 
         if envelope is not None:
             item.adshr_curve = read_envelope(self.reader, offset + envelope)
-
-
-#
-# Writing
-#
 
 
 def write(wave_sound_set: WaveSoundSet) -> bytes:
@@ -415,11 +387,7 @@ class _Writer:
 
     def _note(self, note: NoteInfo) -> None:
         check_unstored(note, NOTE_INFO_FIELDS)
-        values = {
-            **note_setting_values(note),
-            NoteInfoOption.SEND: 0,
-            NoteInfoOption.ENVELOPE: 0,
-        }
+        values = {**note_setting_values(note), NoteInfoOption.SEND: 0, NoteInfoOption.ENVELOPE: 0}
         stored = {bit: value for bit, value in values.items() if bit in note.options}
 
         start = self.writer.pos
@@ -429,17 +397,12 @@ class _Writer:
         self._sends_and_envelope(note, start, send, envelope)
 
     def _sends_and_envelope(
-        self,
-        item: WaveSoundInfo | NoteInfo,
-        start: int,
-        send: Slot | None,
-        envelope: Slot | None,
+        self, item: WaveSoundInfo | NoteInfo, start: int, send: Slot | None, envelope: Slot | None
     ) -> None:
         writer = self.writer
         if send is not None:
             if len(item.fx_send) > MAX_FX_SENDS:
-                message = f"stores at most {MAX_FX_SENDS} effect sends"
-                raise WriteError(f"A wave sound or note {message}")
+                raise WriteError(f"a wave sound or note stores at most {MAX_FX_SENDS} effect sends")
 
             sends = writer.pos
             writer.fill(send, sends - start)
@@ -449,11 +412,6 @@ class _Writer:
         if envelope is not None:
             writer.fill(envelope, writer.pos - start)
             write_envelope(writer, item.adshr_curve)
-
-
-#
-# Helpers
-#
 
 
 def wave_ids_of(wave_sound_set: WaveSoundSet) -> WaveIdIndex:

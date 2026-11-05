@@ -1,3 +1,9 @@
+"""Compress and decompress Nintendo Yaz0 data.
+
+decompress() validates the wrapper and translates native decoder errors. compress() accepts compression levels 1
+through 9. The native implementation performs the byte-stream coding.
+"""
+
 from pysar_core.binary import Buffer
 from pysar_core.errors import FormatError, WriteError
 from pysar_core.formats import _yaz0
@@ -19,7 +25,7 @@ def is_yaz0(data: Buffer) -> bool:
 
 def decompressed_size(data: Buffer) -> int:
     if not is_yaz0(data):
-        raise FormatError("The data isn't compressed with Yaz0")
+        raise FormatError("the data isn't compressed with Yaz0")
 
     size = bytes(data[SIZE_OFFSET : SIZE_OFFSET + SIZE_BYTES])
     return int.from_bytes(size, "big")
@@ -29,7 +35,7 @@ def decompress(data: Buffer) -> bytes:
     try:
         return _yaz0.decompress(data)
     except ValueError as error:
-        raise FormatError(str(error)) from None
+        raise FormatError(f"cannot decompress Yaz0 data of {len(data)} bytes") from error
 
 
 def decompress_start(data: Buffer, size: int) -> bytes:
@@ -63,7 +69,7 @@ def _repeat(view: bytes, position: int, out: bytearray) -> int:
     count = step[0] >> 4
     count, size = (step[2] + 0x12, 3) if count == 0 else (count + 2, 2)
     if distance > len(out):
-        raise FormatError("Yaz0 data repeats bytes from before its start")
+        raise FormatError("yaz0 data repeats bytes from before its start")
 
     for _ in range(count):
         out.append(out[-distance])
@@ -75,4 +81,4 @@ def compress(data: Buffer, *, level: int = DEFAULT_LEVEL) -> bytes:
     try:
         return _yaz0.compress(data, level)
     except OverflowError as error:
-        raise WriteError(str(error)) from None
+        raise WriteError(f"cannot compress {len(data)} bytes as Yaz0") from error

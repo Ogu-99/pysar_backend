@@ -1,3 +1,10 @@
+"""Describe the storage of binary record fields.
+
+Kind defines fixed-size encoding and variable-size reading or writing. Struct annotations normally use the numeric
+aliases and wrappers exported by binary.structs. Padding and computed counts occupy bytes without becoming dataclass
+    fields.
+"""
+
 import struct
 from typing import TYPE_CHECKING, Annotated, Any, get_origin
 
@@ -9,79 +16,31 @@ if TYPE_CHECKING:
 
 
 def format_size(fmt: str) -> int:
-    """Returns sizeof(fmt) """
-    return struct.calcsize("=" + fmt) # use "=" so we use native byte order without padding through alignment
-                                      # If you don't believe me, look here
-                                      # https://docs.python.org/3/library/struct.html#byte-order-size-and-alignment
+    """Measure a struct format using standard sizes without native alignment."""
+    return struct.calcsize("=" + fmt)
 
 
 class Kind:
-    """
-    The encoding type for a field of a struct, or more simple:
-    the datatype of a struct field, such as
-
-    a number   (u8, u16, count, ...)
-    a boolean
-
-    but also "special kinds" like a count, padding etc.
-    So this class describes, of what kind a field inside a structure is.
-    """
-
-    # If this is set to "True", this is an actual field of the dataclass
-    # i.e. u32 magic would have is_field = True
-    #
-    # But we don't want everything of the structure to be an actual field of the
-    # dataclass, say you have this struct:
-    #
-    # struct A {
-    #    u32 magic;     (=> is_field = true)
-    #    u16 version;   (=> is_field = true)
-    #    u16 padding;   (=> is_field = false)
-    # }
-    #
-    # We don't really care about the padding and don't want it as an actual field
-    # in our dataclass BUT we need to account for that while reading/writing the struct,
-    # so we can set a padding to is_field = false, resulting in (hypothetically):
-    #
-    # @dataclass()
-    # class A:
-    #    magic:   u32
-    #    version: u16
-    #
+    """Define one field's inline encoding and alignment. Non-field kinds can occupy bytes without storing attributes."""
 
     is_field = True
 
     @property
     def alignment(self) -> int:
-        return 1  # 1 is basically no alignment, like u8 aren't aligned
+        return 1
 
     def alignment_for(self, version: Version | None) -> int:
-        """Returns the alignment of a specific version"""
+
         return self.alignment
 
     @property
     def format(self) -> str | None:
-        """
-        Returns the format string for this kind without explicit byte order.
-
-        If the kind cannot be described by a standard Python format, i.e. a
-        zero-terminated string (having an unknown size until its computed)
-        this function will return None.
-        """
+        """Struct format without a byte-order prefix. None selects variable-size read() and write()."""
         return None
 
     @property
     def value_count(self) -> int:
-        # Idk how else to explain it
-        """How many separate values struct.unpack() returns for this kind.
-        See this table of examples:
-
-        Format | Unpacked result | value_count |
-        "H"       (500,)               1
-        "3H"     (10, 20, 30)          3
-        "4s"      (b"abcd",)           1
-        "4x"        ()                 0 (padding produces nothing)
-        """
+        """Number of values consumed by struct packing. Padding consumes none and a byte string consumes one."""
         return 1
 
     def decode(self, context: "ReadContext", values: tuple[Any, ...], offset: int) -> Any:
@@ -91,29 +50,21 @@ class Kind:
         return (value,)
 
     def read(self, context: "ReadContext", offset: int) -> tuple[Any, int]:
-        """Read at offset and return (value, end_offset)"""
-        raise NotImplementedError(f"{type(self).__name__} has a fixed size")
+        """Return the value and the byte offset after its inline data."""
+        raise NotImplementedError(f"{type(self).__name__} uses fixed-size encoding")
 
     def write(self, context: "WriteContext", value: Any) -> None:
-        raise NotImplementedError(f"{type(self).__name__} has a fixed size")
-
-
-#
-# Declaration of "base kinds", such as Number and Boolean
-# and several other byte kinds.
-#
+        raise NotImplementedError(f"{type(self).__name__} uses fixed-size encoding")
 
 
 class Number(Kind):
-    """A number of any type (u8, u16, ...)"""
-
     def __init__(self, code: str) -> None:
         self.code = code
         self.size = format_size(code)
 
     @property
     def alignment(self) -> int:
-        # A number is aligned to its size
+
         return self.size
 
     @property
@@ -121,8 +72,8 @@ class Number(Kind):
         return self.code
 
 
-class Boolean(Number): # see we even inherit from Number
-    """0 or 1 interpreted as a boolean"""
+class Boolean(Number):
+    """Decode any nonzero stored number as True. Encoding writes zero or one."""
 
     def decode(self, context: "ReadContext", values: tuple[Any, ...], offset: int) -> Any:
         return bool(values[0])
@@ -131,27 +82,24 @@ class Boolean(Number): # see we even inherit from Number
         return (int(value),)
 
 
-# todo: document this when I have time
 class Padding(Kind):
+    """Skip uninterpreted bytes when reading and write zeros. Optional feature conditions control their presence."""
+
     is_field = False
 
     def __init__(
-        self,
-        size: int,
-        *,
-        when_feature_present: Feature | None = None,
-        when_feature_absent: Feature | None = None,
+        self, size: int, *, when_feature_present: Feature | None = None, when_feature_absent: Feature | None = None
     ) -> None:
 
         if when_feature_present is not None and when_feature_absent is not None:
-            raise TypeError("Cannot have when_feature_present or when_feature_absent defined simultaneously")
+            raise TypeError("padding accepts when_feature_present or when_feature_absent, not both")
 
         self.size = size
         self.feature = when_feature_present or when_feature_absent
         self.requires_feature = when_feature_present is not None
 
     def present_in(self, version: Version) -> bool:
-        """Return whether the selected version includes these padding bytes."""
+
         if self.feature is None:
             return True
 
@@ -177,7 +125,7 @@ class Padding(Kind):
 
 
 class Reserved(Padding):
-    """Reserved bytes with unknown meaning, which are always. This is NOT a padding"""
+    """Require zero-filled reserved bytes. Nonzero content raises UnsupportedError."""
 
     @property
     def format(self) -> str:
@@ -191,7 +139,7 @@ class Reserved(Padding):
         (data,) = values
 
         if any(data):
-            raise UnsupportedError("Reserved bytes that aren't zero are not supported", offset=offset)
+            raise UnsupportedError(f"reserved bytes must be zero, got {data!r}", offset=offset)
 
         return None
 
@@ -199,17 +147,18 @@ class Reserved(Padding):
         return (bytes(self.size),)
 
 
-# document this or I will get flamed
 def _number_kind(hint: Any) -> Number:
     if get_origin(hint) is Annotated:
         number = hint.__metadata__[-1]
         if isinstance(number, Number):
             return number
 
-    raise TypeError(f"A Count has to be a number type, not {hint!r}")
+    raise TypeError(f"count requires a numeric field annotation, got {hint!r}")
 
-# todo: document this or I will get flamed
+
 class Count(Kind):
+    """Store a shared length for the named list fields. The count is computed during writing."""
+
     is_field = False
 
     def __init__(self, number: Any, *fields: str) -> None:
@@ -228,10 +177,7 @@ class Count(Kind):
         length = int(context.field(name))
 
         if length < 0:
-            raise FormatError(
-                f"{name} counts a negative number of values: {length}",
-                offset=context.struct_start
-            )
+            raise FormatError(f"count field {name!r} must be nonnegative, got {length}", offset=context.struct_start)
 
         return length
 
@@ -239,19 +185,22 @@ class Count(Kind):
         return length
 
     def encode(self, context: "WriteContext", value: Any, offset: int) -> tuple[Any, ...]:
-        # remove all list that the file version does not have
+
         stored = [name for name in self.fields if context.stores(name)]
         lengths = {len(context.field(name)) for name in stored}
 
         if len(lengths) > 1:
-            names = " and ".join(stored)
-            raise WriteError(f"{names} need the same number of values")
+            raise WriteError(
+                f"list lengths differ: {' / '.join(f'{name}={len(context.field(name))}' for name in stored)}"
+            )
 
         length = lengths.pop() if lengths else 0
         return (self.stored_value(context, length),)
 
 
 class RangeEnd(Count):
+    """Store an inclusive range end and derive the list length from its start field."""
+
     def __init__(self, number: Any, start: str, *fields: str) -> None:
         super().__init__(number, *fields)
         self.start = start
@@ -262,22 +211,23 @@ class RangeEnd(Count):
 
         if last < first:
             raise FormatError(
-                f"{name} ends a range at {last}, before its start {first}",
-                offset=context.struct_start
+                f"range end {name!r} is {last}, before start {self.start!r} at {first}", offset=context.struct_start
             )
 
         return last - first + 1
 
     def stored_value(self, context: "WriteContext", length: int) -> int:
         if length == 0:
-            raise WriteError("A range needs at least one value")
+            raise WriteError("an inclusive range cannot be empty")
 
         return int(context.field(self.start)) + length - 1
 
 
 class ImpliedCount(Count):
+    """Reserve no bytes for a count supplied by a format-specific subclass."""
+
     def __init__(self, *fields: str) -> None:
-        # there's no number to read or write
+
         self.fields = fields
 
     @property
@@ -293,14 +243,14 @@ class ImpliedCount(Count):
         return 0
 
     def decode(self, context: "ReadContext", values: tuple[Any, ...], offset: int) -> int:
-        raise NotImplementedError(f"{type(self).__name__} id invalid")
+        raise NotImplementedError(f"{type(self).__name__} must supply its count when decoding")
 
     def encode(self, context: "WriteContext", value: Any, offset: int) -> tuple[Any, ...]:
         return ()
 
 
 class CString(Kind):
-    """A zero terminated ASCII string"""
+    """Store ASCII text followed by a zero byte."""
 
     def read(self, context: "ReadContext", offset: int) -> tuple[Any, int]:
         text = context.reader.cstring_at(offset)
@@ -310,9 +260,9 @@ class CString(Kind):
         context.writer.cstring(value)
 
 
-# Used to wrap out types, i.e. if we need a u16 ref, so
-# Ref[u16]
 class Wrapper:
+    """Build a field kind from the inner type of an Annotated declaration."""
+
     def wrap(self, inner: Any) -> Kind:
         raise NotImplementedError
 
@@ -320,11 +270,9 @@ class Wrapper:
 def add_to_path(error: PysarCoreError, step: str | int) -> None:
     error.struct_path = (step, *error.struct_path)
 
-# todo: better documentation, better code, because otherwise I will get crucified
+
 class FixedArray(Kind):
-    """
-    A fixed number of values of one kind
-    """
+    """Encode a tuple with a fixed element count. Elements must have fixed-size formats."""
 
     def __init__(self, item: Kind, length: int) -> None:
         self.item = item
@@ -365,7 +313,7 @@ class FixedArray(Kind):
 
     def encode(self, context: "WriteContext", value: Any, offset: int) -> tuple[Any, ...]:
         if len(value) != self.length:
-            raise WriteError(f"Expected length {self.length} but got {len(value)}")
+            raise WriteError(f"expected {self.length} array elements, got {len(value)}")
 
         item = self.item
         size = format_size(self._item_format)
@@ -383,13 +331,13 @@ class FixedArray(Kind):
         item_format = self.item.format
 
         if item_format is None:
-            raise TypeError("A fixed array can only hold values of a fixed size")
+            raise TypeError(f"fixed array elements require a fixed size, got {type(self.item).__name__}")
 
         return item_format
 
 
 class CountedList(Kind):
-    """A list of one type with N elements, where N is included in the data"""
+    """Read a list using the count associated with its enclosing field."""
 
     def __init__(self, item: Kind) -> None:
         self.item = item
@@ -423,17 +371,7 @@ class CountedList(Kind):
 
         return items, position
 
-    def _read_fixed(
-            self,
-            context: "ReadContext",
-            offset: int,
-            count: int,
-            fmt: str,
-            size: int
-    ) -> tuple[Any, int]:
-
-        # Use this function to batch read a list with fixed-sized/known-sized
-        # elements
+    def _read_fixed(self, context: "ReadContext", offset: int, count: int, fmt: str, size: int) -> tuple[Any, int]:
 
         reader = context.reader
         available = max(0, reader.size - offset) if offset >= 0 else 0
@@ -447,8 +385,8 @@ class CountedList(Kind):
 
         end_offset = offset + count * size
         item = self.item
-        # Only these exact kinds need no decoding context. Subclasses may
-        # validate values or follow references in their decode() methods
+
+        # Subclasses can validate or follow references. Only these exact kinds can bypass decode().
         if type(item) in (Number, Boolean) and len(fmt) == 1 and fmt in "bBhHiIlLqQefd":
             values = reader.unpack_at(offset, f"{count}{fmt}")
             if type(item) is Boolean:
@@ -472,10 +410,6 @@ class CountedList(Kind):
             context.write_inline(self.item, item)
             context.steps.pop()
 
-
-#
-# The types that fields are annotated with
-#
 
 u8 = Annotated[int, Number("B")]
 s8 = Annotated[int, Number("b")]

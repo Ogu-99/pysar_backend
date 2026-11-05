@@ -1,3 +1,9 @@
+"""Adapt JaiSeq operations to the common sequence language interface.
+
+JaiSeqLanguage binds bytecode and MML conversion to one dialect. Its player() method selects the matching JAudio
+generation and rejects settings that the engine does not support.
+"""
+
 from collections.abc import Mapping
 from typing import Any
 
@@ -7,12 +13,7 @@ from pysar_core.sequence.commands import Command
 from pysar_core.sequence.flow import SequenceFlow
 from pysar_core.sequence.game_interface import GameInterface
 from pysar_core.sequence.jaiseq import flow, game_interface, mml
-from pysar_core.sequence.jaiseq.bytecode import (
-    Sequence,
-    command_offsets,
-    decode,
-    encode,
-)
+from pysar_core.sequence.jaiseq.bytecode import Sequence, command_offsets, decode, encode
 from pysar_core.sequence.jaiseq.dialect import JAUDIO2, JaiDialect
 from pysar_core.sequence.jaiseq.jaudio1.player import Jai1Player
 from pysar_core.sequence.jaiseq.player import DSP_VOICES, Bytecode, JaiPlayer
@@ -72,19 +73,12 @@ class JaiSeqLanguage:
             if name in names:
                 own[name] = value
             elif name not in _SEQ_SETTINGS:
-                raise TypeError(f"JaiSeq's player has no setting {name}.")
+                raise TypeError(f"unknown JaiSeq player setting {name!r}")
             elif not _is_default(value, _SEQ_SETTINGS[name]):
-                raise UnsupportedError(f"JaiSeq has no {name.replace('_', ' ')}.")
+                raise UnsupportedError(f"setting {name!r} is unsupported for JaiSeq playback")
 
         player = Jai1Player if self.dialect.generation == 1 else JaiPlayer
-        return player(
-            sequence,
-            start,
-            voices=voices,
-            voice_limit=voice_limit,
-            ends_reported=ends_reported,
-            **own,
-        )
+        return player(sequence, start, voices=voices, voice_limit=voice_limit, ends_reported=ends_reported, **own)
 
     def to_mml(self, sequence: Sequence) -> str:
         return mml.to_mml(sequence)
@@ -102,18 +96,12 @@ class JaiSeqLanguage:
         return mml.vocabulary(self.dialect)
 
     def flow_of(
-        self,
-        sequence: Sequence,
-        start: str | Command,
-        positions: Mapping[Any, int] | None = None,
+        self, sequence: Sequence, start: str | Command, positions: Mapping[Any, int] | None = None
     ) -> SequenceFlow:
         return flow.flow_of(sequence, start, positions)
 
     def game_interface(
-        self,
-        sequence: Sequence,
-        start: str | Command,
-        positions: Mapping[Any, int] | None = None,
+        self, sequence: Sequence, start: str | Command, positions: Mapping[Any, int] | None = None
     ) -> GameInterface:
         return game_interface.game_interface(sequence, start, positions)
 

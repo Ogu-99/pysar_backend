@@ -1,3 +1,9 @@
+"""Expose Nintendo DS sound-archive records and I/O.
+
+read() loads SDAT metadata and embedded files. write() rebuilds the archive from those records.
+The archive module owns storage placement. The info and symb modules define item settings and names.
+"""
+
 from pysar_core.formats.nitro.common import VERSIONS
 from pysar_core.formats.nitro.sdat.archive import (
     BLOCK_COUNT,

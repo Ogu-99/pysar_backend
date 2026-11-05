@@ -1,3 +1,9 @@
+"""Describe JaiSeq operand layouts and JAudio2 opcodes.
+
+JaiDialect describes each instruction for bytecode and MML conversion. JAUDIO2 supplies the standard JAudio2 table.
+JAudio1 dialects reuse these records with their own command tables and operand layouts.
+"""
+
 import enum
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -20,12 +26,7 @@ class OperandType(enum.IntEnum):
         return _SIZES[self]
 
 
-_SIZES = {
-    OperandType.U8: 1,
-    OperandType.U16: 2,
-    OperandType.U24: 3,
-    OperandType.REGISTER: 1,
-}
+_SIZES = {OperandType.U8: 1, OperandType.U16: 2, OperandType.U24: 3, OperandType.REGISTER: 1}
 
 
 class Points(enum.Enum):
@@ -118,80 +119,65 @@ _REG = OperandType.REGISTER
 _JAUDIO2_COMMANDS = dict(
     [
         _info(Opcode.EXTENDED, layout=Layout.EXTENDED),
-        # key, voice, velocity
+        # Note operands: key then voice then velocity.
         _info(Opcode.NOTE_ON, _U8, _U8, _U8),
-        # voice
+        # This operand selects the voice to release.
         _info(Opcode.NOTE_OFF, _U8),
-        # flags, key, velocity, length
+        # Gate-note operands: flags then key then velocity then length.
         _info(Opcode.NOTE, _U8, _U8, _U8, _U16),
         _info(Opcode.SET_LAST_NOTE, _U8),
-        # parameter, value
+        # The parameter index precedes its value.
         _info(Opcode.PARAM_E, _U8, _U8),
         _info(Opcode.PARAM_I, _U8, _U16),
-        # parameter, value, ticks
+        # Ramped parameters add a tick count after the value.
         _info(Opcode.PARAM_EI, _U8, _U8, _U16),
         _info(Opcode.PARAM_II, _U8, _U16, _U16),
-        # child, start
+        # The child index precedes the entry-point address.
         _info(Opcode.OPEN_TRACK, _U8, _U24, address=1, points=Points.CODE),
         _info(Opcode.CLOSE_TRACK, _U8),
         _info(Opcode.CALL, _U24, address=0, points=Points.CODE),
-        # condition, target
+        # Conditional branches store the condition before the target address.
         _info(Opcode.CALL_F, _U8, _U24, address=1, points=Points.CODE),
         _info(Opcode.RET, flow=Flow.ENDS),
         _info(Opcode.RET_F, _U8, flow=Flow.ENDS_IF_ALWAYS, condition=0),
         _info(Opcode.JMP, _U24, address=0, points=Points.CODE, flow=Flow.ENDS),
-        _info(
-            Opcode.JMP_F,
-            _U8,
-            _U24,
-            address=1,
-            points=Points.CODE,
-            flow=Flow.ENDS_IF_ALWAYS,
-            condition=0,
-        ),
-        # index, table
-        _info(
-            Opcode.JMP_TABLE,
-            _REG,
-            _U24,
-            address=1,
-            points=Points.JUMP_TABLE,
-            flow=Flow.ENDS,
-        ),
+        _info(Opcode.JMP_F, _U8, _U24, address=1, points=Points.CODE, flow=Flow.ENDS_IF_ALWAYS, condition=0),
+        # The table index precedes the table address.
+        _info(Opcode.JMP_TABLE, _REG, _U24, address=1, points=Points.JUMP_TABLE, flow=Flow.ENDS),
         _info(Opcode.CALL_TABLE, _REG, _U24, address=1, points=Points.JUMP_TABLE),
-        # count
+        # Zero loop count repeats forever.
         _info(Opcode.LOOP_S, _U16),
         _info(Opcode.LOOP_E),
-        # port, register
+        # A port index is followed by the destination register.
         _info(Opcode.READ_PORT, _U8, _U8),
-        # port, value
+        # A port index is followed by the value to write.
         _info(Opcode.WRITE_PORT, _U8, _REG),
         _info(Opcode.CHECK_PORT_IMPORT, _U8),
         _info(Opcode.CHECK_PORT_EXPORT, _U8),
         _info(Opcode.PARENT_WRITE_PORT, _U8, _REG),
-        # child and port in a nibble each, value
+        # The first byte packs the child index and port into separate nibbles.
         _info(Opcode.CHILD_WRITE_PORT, _U8, _REG),
         _info(Opcode.PARENT_READ_PORT, _U8, _U8),
         _info(Opcode.CHILD_READ_PORT, _U8, _U8),
-        # register, value
+        # The destination register precedes its new value.
         _info(Opcode.REG_LOAD, _U8, _U16),
-        # operation, register, value
+        # Register arithmetic stores the operation before the destination and value.
         _info(Opcode.REG, _U8, _U8, _REG),
         _info(Opcode.REG_I, _U8, _U8, _U16),
         _info(Opcode.REG_UNI, _U8, _U8),
-        # operation, register, table, index
+        # Table operations store the operation before the destination and table address. The index follows.
         _info(Opcode.REG_TBL_LOAD, _U8, _U8, _U24, _REG, address=2, points=Points.DATA),
         _info(Opcode.TEMPO, _U16),
         _info(Opcode.BANK_PRG, _U16),
         _info(Opcode.BANK, _U8),
         _info(Opcode.PRG, _U8),
-        # oscillator, scale
+        # The oscillator index precedes its scale.
         _info(Opcode.ENV_SCALE_SET, _U8, _U16),
-        # oscillator, envelope
+        # The oscillator index precedes its envelope address.
         _info(Opcode.ENV_SET, _U8, _U24, address=1, points=Points.DATA),
-        # attack, hold, decay, sustain, release
+        # Envelope stages are attack then hold then decay then sustain then release.
         _info(Opcode.SIMPLE_ADSR, _U16, _U16, _U16, _U16, _U16),
-        # bus, mix
+        # The bus index precedes its mix level.
         _info(Opcode.BUS_CONNECT, _U8, _U16),
         _info(Opcode.IIR_CUT_OFF, _U8),
         _info(Opcode.IIR_SET, _U16, _U16, _U16, _U16),
@@ -213,7 +199,7 @@ _JAUDIO2_COMMANDS = dict(
         _info(Opcode.DIS_INTERRUPT, _U16),
         _info(Opcode.RET_I, flow=Flow.ENDS),
         _info(Opcode.CLR_I),
-        # count, interval
+        # Interrupt timers store a repeat count followed by a tick interval.
         _info(Opcode.INT_TIMER, _U8, _U16),
         _info(Opcode.SYNC_CPU, _U16),
         _info(Opcode.PRINTF, layout=Layout.TEXT),

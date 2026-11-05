@@ -192,8 +192,7 @@ static size_t longest_match(const Matcher *matcher, size_t position, size_t *dis
     const uint8_t *here = matcher->data + position;
     size_t best = 0;
     size_t candidate = matcher->head[hash_at(matcher, position)];
-    for (int steps = 0;
-         candidate != NO_POSITION && position - candidate <= WINDOW && steps < matcher->chain_limit;
+    for (int steps = 0; candidate != NO_POSITION && position - candidate <= WINDOW && steps < matcher->chain_limit;
          steps++) {
         const uint8_t *there = matcher->data + candidate;
 
@@ -243,8 +242,7 @@ static void begin_step(Emitter *emitter)
 static void emit_literal(Emitter *emitter, uint8_t byte)
 {
     begin_step(emitter);
-    emitter->buffer[emitter->flag_at] =
-        (uint8_t)(emitter->buffer[emitter->flag_at] | 1u << emitter->steps_left);
+    emitter->buffer[emitter->flag_at] = (uint8_t)(emitter->buffer[emitter->flag_at] | 1u << emitter->steps_left);
     emitter->buffer[emitter->written++] = byte;
 }
 

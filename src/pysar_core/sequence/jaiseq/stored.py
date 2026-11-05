@@ -1,3 +1,9 @@
+"""Read and write individual JaiSeq commands for JAudio2.
+
+read_command() preserves operand encodings and register prefixes. CommandWriter emits bytes while collecting addresses
+for the bytecode layer to patch. Shared operand and printf utilities also support the JAudio1 command codec.
+"""
+
 from collections.abc import Callable
 from typing import Literal, NamedTuple
 
@@ -20,13 +26,7 @@ from pysar_core.sequence.jaiseq.commands import (
     Register,
     Wait,
 )
-from pysar_core.sequence.jaiseq.dialect import (
-    CommandInfo,
-    JaiDialect,
-    Layout,
-    OperandType,
-    Points,
-)
+from pysar_core.sequence.jaiseq.dialect import CommandInfo, JaiDialect, Layout, OperandType, Points
 
 OFFSET_SIZE = 3
 MAX_OFFSET = (1 << 8 * OFFSET_SIZE) - 1
@@ -53,19 +53,14 @@ class Found(NamedTuple):
     addresses: tuple[tuple[int, Points, int], ...] = ()
 
 
-#
-# Reading
-#
-
-
 def read_command(view: memoryview, start: int, dialect: JaiDialect) -> Found:
     if dialect.reader is not None:
         return dialect.reader(view, start, dialect)
 
     try:
         return _read_command(view, start, dialect)
-    except IndexError:
-        raise FormatError("The sequence data ends in the middle of a command", offset=start) from None
+    except IndexError as error:
+        raise FormatError("sequence data ends inside a command", offset=start) from error
 
 
 def _read_command(view: memoryview, start: int, dialect: JaiDialect) -> Found:
@@ -89,21 +84,15 @@ def _read_command(view: memoryview, start: int, dialect: JaiDialect) -> Found:
 
     if opcode < dialect.first_opcode:
         if prefix is None:
-            raise FormatError(
-                f"0x{byte:02X} isn't the start of a {dialect.name} command.",
-                offset=start,
-            )
+            raise FormatError(f"opcode {byte:#04x} is unavailable in {dialect.name!r}", offset=start)
 
-        raise FormatError("A register prefix has to come before a command of the table", offset=start)
+        raise FormatError("register prefix is not followed by a table opcode", offset=start)
 
     info = dialect.info(opcode)
     if info.layout is Layout.EXTENDED:
         extended = view[position]
         if extended >= dialect.extended_count:
-            raise FormatError(
-                f"Extended opcode 0x{extended:02X} is past the game's table.",
-                offset=start,
-            )
+            raise FormatError(f"extended opcode {extended:#04x} exceeds the command table", offset=start)
 
         return Found(Extended(extended, prefix), position + 1)
 
@@ -128,12 +117,7 @@ def _read_note(view: memoryview, start: int, dialect: JaiDialect) -> Found:
 
 
 def read_instruction(
-    view: memoryview,
-    position: int,
-    opcode: int,
-    dialect: JaiDialect,
-    prefix: bytes | None,
-    covered: int,
+    view: memoryview, position: int, opcode: int, dialect: JaiDialect, prefix: bytes | None, covered: int
 ) -> Found:
     info = dialect.info(opcode)
     operands: list[Operand] = []
@@ -173,7 +157,7 @@ def _read_variable_length(view: memoryview, position: int, dialect: JaiDialect) 
             stored = None if size == _variable_length_size(value) else size
             return value, stored, position
 
-    raise FormatError("A variable length number is too long.", offset=start)
+    raise FormatError(f"variable-length integer exceeds {dialect.variable_length_bytes} bytes", offset=start)
 
 
 def _read_printf(view: memoryview, position: int, dialect: JaiDialect, prefix: bytes | None) -> Found:
@@ -203,7 +187,7 @@ def scan_text(data: Buffer, start: int, limit: int) -> tuple[int, int, bool]:
             if following == TEXT_END:
                 return position - 1, values, True
 
-            # The letter after "%" takes a place in the buffer of its own
+            # Each printf conversion letter also occupies one byte in the engine buffer.
             if byte == TEXT_VALUE:
                 values += 1
                 index += 1
@@ -216,17 +200,12 @@ def scan_text(data: Buffer, start: int, limit: int) -> tuple[int, int, bool]:
 def covered_operands(prefix: bytes) -> int:
     count = (prefix[0] & PREFIX_COUNT_MASK) + 1
     mask = prefix[1]
-    covered = (
-        1 << index for index in range(count) if mask & FIRST_OPERAND_BIT >> index
-    )
+    covered = (1 << index for index in range(count) if mask & FIRST_OPERAND_BIT >> index)
     return sum(covered)
 
 
 def stored_types(info: CommandInfo, covered: int) -> list[OperandType]:
-    return [
-        OperandType.REGISTER if covered >> index & 1 else kind
-        for index, kind in enumerate(info.operands)
-    ]
+    return [OperandType.REGISTER if covered >> index & 1 else kind for index, kind in enumerate(info.operands)]
 
 
 def usual_prefix(dialect: JaiDialect, info: CommandInfo, operands: list[Operand]) -> bytes | None:
@@ -245,31 +224,18 @@ def _variable_length_size(value: int) -> int:
     return max(1, -(-value.bit_length() // VARIABLE_LENGTH_BITS))
 
 
-#
-# Writing
-#
-
-
 class CommandWriter:
-    def __init__(
-        self,
-        writer: BinaryWriter,
-        dialect: JaiDialect,
-        write_offset: Callable[[Item], None],
-    ) -> None:
+    def __init__(self, writer: BinaryWriter, dialect: JaiDialect, write_offset: Callable[[Item], None]) -> None:
         self.writer = writer
         self.dialect = dialect
         self.write_offset = write_offset
-        # The opcodes of the commands that aren't Instructions
+        # Some command records have dedicated encodings outside the instruction table.
         items = list(dialect.commands.items())
         self._opcodes = {info.layout: opcode for opcode, info in reversed(items)}
 
     def write(self, command: Command) -> None:
         if command.conditional:
-            raise WriteError(
-                "JaiSeq has no if prefix: conditions are operands of "
-                "call_f, jmp_f and ret_f."
-            )
+            raise WriteError("conditions belong in JaiSeq branch operands. The if prefix is unsupported")
 
         if isinstance(command, Note):
             self._write_note(command)
@@ -285,23 +251,23 @@ class CommandWriter:
         elif isinstance(command, Extended):
             self._write_extended(command)
         else:
-            raise WriteError(f"{type(command).__name__} isn't a JaiSeq command.")
+            raise WriteError(f"unsupported JaiSeq command type {type(command).__name__!r}")
 
     def _write_note(self, note: Note) -> None:
         if note.key not in self.dialect.notes:
-            raise WriteError(f"Key {note.key} is outside the notes.")
+            raise WriteError(f"note key must be 0..127, got {note.key!r}")
 
-        _check_byte(note.flags, "The flags of a note")
-        _check_byte(note.velocity, "The velocity of a note")
+        _check_byte(note.flags, "note flags")
+        _check_byte(note.velocity, "note velocity")
         if note.gate is not None:
-            raise WriteError("Only JAudio1's gate notes store a gate.")
+            raise WriteError("gate operands are only stored by JAudio1 notes")
 
         gate = note.voice == GATE_VOICE
         if gate and note.length is None:
-            raise WriteError("A note on voice 0 is a gate note, which needs a length.")
+            raise WriteError("voice 0 requires a note length")
 
         if not gate and note.length is not None:
-            raise WriteError("Only the gate notes of voice 0 have a length.")
+            raise WriteError("only voice 0 accepts a note length")
 
         self.writer.write(bytes((note.key, note.flags, note.velocity)))
         if note.length is not None:
@@ -309,10 +275,10 @@ class CommandWriter:
 
     def _write_note_off(self, command: NoteOff) -> None:
         if not 0 <= command.voice < VOICES:
-            raise WriteError(f"Voice {command.voice} is outside the voices 0 to 7.")
+            raise WriteError(f"note-off voice must be 0..7, got {command.voice!r}")
 
         if command.release is not None:
-            raise WriteError("Only JAudio1's note-offs store a release.")
+            raise WriteError("note-off release operands are only stored by JAudio1")
 
         alias = NOTE_OFF_ALIAS if command.alias else 0
         self.writer.u8(self.dialect.note_offs.start | alias | command.voice)
@@ -321,18 +287,16 @@ class CommandWriter:
         dialect = self.dialect
         opcode = command.opcode
         if not dialect.first_opcode <= opcode <= _MAX_BYTE:
-            raise WriteError(f"0x{opcode:02X} isn't an opcode of the {dialect.name}.")
+            raise WriteError(f"opcode {opcode:#04x} is unavailable in {dialect.name!r}")
 
         info = dialect.info(opcode)
         if info.layout is not Layout.OPERANDS:
-            raise WriteError(f"{info.name} needs its own kind of command.")
+            raise WriteError(f"command {info.name!r} requires its dedicated command class")
 
         operands = list(command.operands)
         if len(operands) != len(info.operands):
             count = len(info.operands)
-            raise WriteError(
-                f"{info.name} takes {count} operands, not {len(operands)}."
-            )
+            raise WriteError(f"command {info.name!r} operand count must be {count}, got {len(operands)}")
 
         prefix = command.prefix
         if prefix is None:
@@ -345,33 +309,29 @@ class CommandWriter:
             self._write_operand(info, index, operands[index], kind)
 
     def _write_operand(self, info: CommandInfo, index: int, operand: Operand, kind: OperandType) -> None:
-        where = f"Operand {index} of {info.name}"
+        where = f"operand {index} of {info.name!r}"
         if kind is OperandType.REGISTER:
             if not isinstance(operand, Register):
-                raise WriteError(
-                    f"{where} is stored as a register, so it has to be one."
-                )
+                raise WriteError(f"{where} requires a register, got {operand!r}")
 
-            _check_byte(operand.number, "A register number")
+            _check_byte(operand.number, "register number")
             self.writer.u8(operand.number)
         elif isinstance(operand, Register):
-            raise WriteError(f"{where} is a register, which the prefix doesn't cover.")
+            raise WriteError(f"{where} uses a register outside the prefix mask")
         elif index in info.addresses:
-            # A table of interrupt vectors can also be data (bytecode.py)
+            # Interrupt vector addresses may refer to raw data when table discovery is incomplete.
             points = info.points if info.jumps else None
             if isinstance(operand, int) or not _points_at(points, operand):
-                raise WriteError(f"{where} has to point at {_WHAT[points]}.")
+                raise WriteError(f"{where} requires a reference to {_WHAT[points]}")
 
             self.write_offset(operand)
         elif isinstance(operand, int):
             if not 0 <= operand < 1 << 8 * kind.size:
-                raise WriteError(
-                    f"{where} is {operand}, which doesn't fit a {kind.name}."
-                )
+                raise WriteError(f"{where} must fit {kind.name}, got {operand!r}")
 
             self.writer.write(operand.to_bytes(kind.size, BYTE_ORDER))
         else:
-            raise WriteError(f"{where} has to be a number.")
+            raise WriteError(f"{where} requires a number, got {operand!r}")
 
     def _write_printf(self, command: Printf) -> None:
         text = command.text
@@ -382,13 +342,13 @@ class CommandWriter:
 
         end, count, terminated = scanned
         if end != len(text):
-            raise WriteError("The text of printf has a zero byte or is too long.")
+            raise WriteError(f"printf text contains a zero byte or exceeds its buffer: {command.text!r}")
 
         if count != len(command.values):
-            raise WriteError(f"The text of printf prints {count} values, not {len(command.values)}")
+            raise WriteError(f"printf operand count must be {count}, got {len(command.values)}")
 
         for value in command.values:
-            _check_byte(value, "A value of printf")
+            _check_byte(value, "printf operand")
 
         self._write_opcode(Layout.TEXT, command.prefix)
         self.writer.write(text + bytes(1) if terminated else text)
@@ -396,10 +356,7 @@ class CommandWriter:
 
     def _write_extended(self, command: Extended) -> None:
         if not 0 <= command.opcode < self.dialect.extended_count:
-            raise WriteError(
-                f"0x{command.opcode:02X} isn't an extended opcode "
-                f"of the {self.dialect.name}."
-            )
+            raise WriteError(f"extended opcode {command.opcode:#04x} is unavailable in {self.dialect.name!r}")
 
         self._write_opcode(Layout.EXTENDED, command.prefix)
         self.writer.u8(command.opcode)
@@ -407,9 +364,7 @@ class CommandWriter:
     def _write_opcode(self, layout: Layout, prefix: bytes | None) -> None:
         opcode = self._opcodes.get(layout)
         if opcode is None:
-            raise WriteError(
-                f"The {self.dialect.name}'s sequences have no such command."
-            )
+            raise WriteError(f"command layout {layout.name!r} is unavailable in {self.dialect.name!r}")
 
         self._write_prefix(prefix)
         self.writer.u8(opcode)
@@ -419,39 +374,28 @@ class CommandWriter:
             return
 
         if len(prefix) != PREFIX_SIZE or prefix[0] not in self.dialect.prefixes:
-            raise WriteError(
-                f"{prefix.hex(' ')!r} isn't a register prefix with its mask "
-                f"for {self.dialect.name}."
-            )
+            raise WriteError(f"register prefix {prefix.hex(' ')!r} has an unsupported mask for {self.dialect.name!r}")
 
         self.writer.write(prefix)
 
     def _write_variable_length(self, value: int, size: int | None) -> None:
         most = self.dialect.variable_length_bytes
         if not 0 <= value < 1 << VARIABLE_LENGTH_BITS * most:
-            raise WriteError(f"{value} doesn't fit into a variable length number.")
+            raise WriteError(f"variable-length integer does not fit {most} bytes, got {value!r}")
 
         needed = _variable_length_size(value)
         size = needed if size is None else size
         if not needed <= size <= most:
-            raise WriteError(f"{value} can't be stored in {size} bytes.")
+            raise WriteError(f"value {value!r} does not fit {size} bytes")
 
-        # The most significant group comes first, and all but the last are
-        # marked
+        # Variable-length integers store high groups first. The high bit marks a following group.
         shifts = reversed(range(size))
-        groups = [
-            value >> VARIABLE_LENGTH_BITS * shift & VALUE_BITS for shift in shifts
-        ]
+        groups = [value >> VARIABLE_LENGTH_BITS * shift & VALUE_BITS for shift in shifts]
         marked = [group | MORE_BYTES for group in groups[:-1]]
         self.writer.write(bytes([*marked, groups[-1]]))
 
 
-_WHAT = {
-    Points.CODE: "a command",
-    Points.JUMP_TABLE: "a JumpTable",
-    Points.DATA: "an item",
-    None: "an item",
-}
+_WHAT = {Points.CODE: "a command", Points.JUMP_TABLE: "a JumpTable", Points.DATA: "an item", None: "an item"}
 
 
 def _points_at(points: Points | None, item: Item) -> bool:
@@ -466,4 +410,4 @@ def _points_at(points: Points | None, item: Item) -> bool:
 
 def _check_byte(value: int, what: str) -> None:
     if not 0 <= value <= _MAX_BYTE:
-        raise WriteError(f"{what} is {value}, which doesn't fit a byte.")
+        raise WriteError(f"{what} must fit an unsigned byte, got {value!r}")

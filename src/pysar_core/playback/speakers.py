@@ -1,3 +1,9 @@
+"""Play PCM audio through an available system output.
+
+play() uses sounddevice when available. Otherwise it renders a WAV for a platform player. PlayingSound.wait() reports
+completion and raises errors from the playback thread.
+"""
+
 import importlib
 import shutil
 import subprocess
@@ -13,7 +19,6 @@ from pysar_core.codec.audio import Audio, SampleArray
 from pysar_core.errors import UnsupportedError
 from pysar_core.formats.wav import write_wav
 
-# The players that play a WAV file from the command line
 PLAYERS = ("afplay", "pw-play", "paplay", "aplay")
 
 
@@ -21,14 +26,11 @@ class Playable(Protocol):
     sample_rate: int
     channels: int
 
-    def read_now(self, count: int) -> SampleArray:
-        ...
+    def read_now(self, count: int) -> SampleArray: ...
 
-    def read_to_end(self) -> Audio:
-        ...
+    def read_to_end(self) -> Audio: ...
 
-    def stop(self) -> None:
-        ...
+    def stop(self) -> None: ...
 
 
 class PlayingSound(ABC):
@@ -38,19 +40,21 @@ class PlayingSound(ABC):
 
     @property
     def playing(self) -> bool:
-        """Whether the sound still plays"""
+        """Return whether playback has not yet finished."""
         return not self._finished.is_set()
 
     @abstractmethod
     def stop(self) -> None:
-        """Stop the sound before its end"""
+        """Request playback to end before its natural completion."""
 
     def wait(self, timeout: float | None = None) -> bool:
-        """Wait until the sound is over and return whether it finished"""
+        """Wait up to timeout seconds and return whether playback finished.
+
+        Raises the playback error if the output thread failed. None waits without a deadline."""
         try:
             finished = self._finished.wait(timeout)
         except KeyboardInterrupt:
-            # Otherwise the program would wait for the sound before it ends
+            # Stop playback so its non-daemon thread cannot keep an interrupted process alive.
             self.stop()
             raise
 
@@ -78,14 +82,14 @@ def play(playback: Playable) -> PlayingSound:
         if command is not None:
             return _PlayerSound(command, wav)
 
-    raise UnsupportedError("Playing sounds needs sounddevice: pip install pysar-core[play].")
+    raise UnsupportedError("no audio player is available. Install pysar-core[play] for sounddevice output")
 
 
 def _sounddevice() -> ModuleType | None:
     try:
         return importlib.import_module("sounddevice")
     except (ImportError, OSError):
-        # OSError is for a system without the PortAudio library
+        # Importing sounddevice raises OSError when PortAudio is missing.
         return None
 
 
@@ -104,13 +108,11 @@ class _StreamedSound(PlayingSound):
         try:
             self._stream.start()
         except Exception:
-            # A device that another program holds can refuse to start
-            # so close the stream regardless
+            # Starting can fail after the device has been opened.
             self._stream.close()
             raise
 
-        # A stream can't close itself from its callbacks. The thread keeps the
-        # program running while the sound plays.
+        # PortAudio callbacks cannot close their own stream. This thread also keeps playback alive at process exit.
         threading.Thread(target=self._close_when_finished).start()
 
     def stop(self) -> None:
@@ -121,7 +123,7 @@ class _StreamedSound(PlayingSound):
             data = self._playback.read_now(count).tobytes()
         except Exception as error:
             self._error = error
-            raise self._sounddevice.CallbackAbort from None
+            raise self._sounddevice.CallbackAbort from error
 
         output[: len(data)] = data
         if len(data) < len(output):
@@ -143,11 +145,7 @@ class _PlayerSound(PlayingSound):
         self._command = command
         self._stopped = False
         try:
-            self._process = subprocess.Popen(
-                [command, file.name],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            self._process = subprocess.Popen([command, file.name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             self._path.unlink(missing_ok=True)
             raise
@@ -163,7 +161,7 @@ class _PlayerSound(PlayingSound):
         self._path.unlink(missing_ok=True)
         if code != 0 and not self._stopped:
             name = Path(self._command).name
-            self._error = OSError(f"{name} couldn't play the sound")
+            self._error = OSError(f"audio player {name!r} exited with status {code}")
 
         self._finished.set()
 
@@ -177,7 +175,7 @@ class _WindowsSound(PlayingSound):
         if sys.platform == "win32":
             import winsound
 
-            # Stops every sound the process plays through winsound
+            # winsound stops every sound started by this process.
             winsound.PlaySound(None, 0)
 
     def _play(self, wav: bytes) -> None:

@@ -1,8 +1,7 @@
-"""Estimate oscillator timing and approximate it with envelope settings.
+"""Estimate JAudio oscillator timing and approximate envelopes.
 
-Sound adapters use close_envelope() when converting JAudio instruments to
-formats with attack, hold, decay, sustain and release settings. Renderers use
-the table timing and effect calculations to estimate how long notes sound.
+Renderers use table timing to estimate note lifetimes. Bank converters use close_envelope() to approximate oscillator
+tables with Nintendo envelope settings.
 """
 
 import math
@@ -74,11 +73,6 @@ class Oscillators:
     pan: float = 0.5
     direct_release: int = 0
     effects: tuple[Effect, ...] = ()
-
-
-#
-# How long tables take
-#
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,11 +180,6 @@ def _steady_from(table: Table) -> float:
     return steady
 
 
-#
-# The closest envelope of the SDK's kind
-#
-
-
 @dataclass(frozen=True, slots=True)
 class CloseEnvelope:
     attack: int
@@ -262,25 +251,10 @@ def _milliseconds(seconds: float) -> float:
     return seconds * envelope.MILLISECONDS_PER_SECOND
 
 
-#
-# What other formats leave out
-#
-
-TABLE_ENVELOPES = (
-    "JAudio2's envelopes are tables, which become the closest envelopes of an"
-    " attack, hold, decay, sustain and release"
-)
-INEXACT_TABLES = (
-    "These programs' tables loop, stop by themselves or stay below full volume,"
-    " which those envelopes only come near"
-)
-OTHER_OSCILLATORS = (
-    "These programs' oscillators of the pitch, the pan or the vibrato are left out"
-)
-EFFECTS_LEFT_OUT = (
-    "These programs change the volume, pitch or pan of their notes at random or"
-    " by key and velocity as they start, which is left out"
-)
+TABLE_ENVELOPES = "JAudio oscillator tables converted to approximate ADSR envelopes"
+INEXACT_TABLES = "ADSR envelopes cannot preserve table loops or early stops. Sustained levels may also differ"
+OTHER_OSCILLATORS = "non-volume oscillator tables omitted"
+EFFECTS_LEFT_OUT = "random effects and key-sensitive or velocity-sensitive effects omitted"
 
 
 def left_out(oscillators: Oscillators) -> list[str]:
@@ -294,15 +268,9 @@ def left_out(oscillators: Oscillators) -> list[str]:
         found.append(OTHER_OSCILLATORS)
 
     if oscillators.effects:
-        found.append("These programs change the volume, pitch or pan of their notes at random or"
-    " by key and velocity as they start, which is left out")
+        found.append(EFFECTS_LEFT_OUT)
 
     return found
-
-
-#
-# Effects
-#
 
 
 def sense_level(effect: SenseEffect, key: int, velocity: int) -> float:

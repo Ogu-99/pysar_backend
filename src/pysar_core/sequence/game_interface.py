@@ -1,3 +1,9 @@
+"""Find SEQ variables and callbacks used by game code.
+
+game_interface() inspects reachable commands from an entry point. Its result distinguishes variables read by the
+sequence from variables it writes. Editors use this information to expose game-controlled playback settings.
+"""
+
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Self
@@ -17,9 +23,7 @@ from pysar_core.sequence.commands import (
 )
 from pysar_core.sequence.starts import start_of
 
-WRITING: frozenset[int] = frozenset(
-    {ExOpcode.SETVAR, ExOpcode.RANDVAR, ExOpcode.NOTVAR}
-)
+WRITING: frozenset[int] = frozenset({ExOpcode.SETVAR, ExOpcode.RANDVAR, ExOpcode.NOTVAR})
 READING: frozenset[int] = frozenset(COMPARING_EX_OPCODES)
 CHANGING = frozenset(range(ExOpcode.ADDVAR, ExOpcode.MODVAR + 1)) - WRITING
 
@@ -59,23 +63,15 @@ class GameInterface:
 
 
 def game_interface(
-    sequence: Sequence,
-    start: str | Command,
-    positions: Mapping[Command | Data, int] | None = None,
+    sequence: Sequence, start: str | Command, positions: Mapping[Command | Data, int] | None = None
 ) -> GameInterface:
     if positions is None:
         positions = sequence.positions()
 
     first, _ = start_of(sequence, start, None, positions)
     dialect = sequence.dialect
-    flow = levels.follow(
-        sequence.commands,
-        positions,
-        dialect.call_stack_depth,
-        dialect.marks_loops,
-        first,
-    )
-    # Commands that run on the same tracks share their set of them
+    flow = levels.follow(sequence.commands, positions, dialect.call_stack_depth, dialect.marks_loops, first)
+    # Merge each distinct reachability set once.
     tracks: set[int] = set().union(*set(flow.tracks.values()))
     reads: set[int] = set()
     writes: set[int] = set()
@@ -90,12 +86,7 @@ def game_interface(
         if isinstance(command, ExCommand) and command.opcode == ExOpcode.USERPROC:
             calls_game = True
 
-    return GameInterface(
-        frozenset(tracks),
-        frozenset(reads - writes),
-        frozenset(writes - reads),
-        calls_game,
-    )
+    return GameInterface(frozenset(tracks), frozenset(reads - writes), frozenset(writes - reads), calls_game)
 
 
 def _reads_variables(command: Command | Data) -> bool:
@@ -103,9 +94,7 @@ def _reads_variables(command: Command | Data) -> bool:
         return isinstance(command.length, Variable)
 
     if isinstance(command, Simple):
-        return isinstance(command.argument, Variable) or isinstance(
-            command.time, Variable
-        )
+        return isinstance(command.argument, Variable) or isinstance(command.time, Variable)
 
     return False
 

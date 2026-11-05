@@ -1,3 +1,9 @@
+"""Bridge JaiSeq playback to the native interpreter.
+
+NativePlayer owns the common Python playback state around the C core. Generation-specific players supply dialect
+settings and track snapshots. setup() initializes shared native tables once before player creation.
+"""
+
 import copy
 from collections.abc import Collection, Iterator
 from typing import TYPE_CHECKING, Self
@@ -19,14 +25,8 @@ from pysar_core.sequence.voices import VoiceModel
 if TYPE_CHECKING:
     from pysar_core.sequence.jaiseq.player import Bytecode
 
-_LAYOUTS = {
-    Layout.OPERANDS: 0,
-    Layout.VARIABLE_LENGTH: 1,
-    Layout.TEXT: 2,
-    Layout.EXTENDED: 3,
-    Layout.CUSTOM: 4,
-}
-# The values the core reports in its order of TrackParameter (see core.h)
+_LAYOUTS = {Layout.OPERANDS: 0, Layout.VARIABLE_LENGTH: 1, Layout.TEXT: 2, Layout.EXTENDED: 3, Layout.CUSTOM: 4}
+# Keep this order synchronized with the native TrackParameter enum in core.h.
 _REPORTED = (
     TrackParameter.JAI_VOLUME,
     TrackParameter.JAI_PITCH,
@@ -70,12 +70,7 @@ def setup() -> None:
             "PlayerWarning": PlayerWarning,
             "track_parameters": _REPORTED,
             "player_parameters": (PlayerParameter.TEMPO, PlayerParameter.TIMEBASE),
-            "end_reasons": (
-                EndReason.FINISHED,
-                EndReason.STALLED,
-                EndReason.ENDLESS_NOTES,
-                EndReason.HUNG,
-            ),
+            "end_reasons": (EndReason.FINISHED, EndReason.STALLED, EndReason.ENDLESS_NOTES, EndReason.HUNG),
         }
     )
     _set_up = True
@@ -156,9 +151,7 @@ def command_at(code: "Bytecode", position: int) -> Command:
         found = code.decoded[position]
     else:
         try:
-            decoded: Found | None = read_command(
-                memoryview(code.data), position, code.sequence.dialect
-            )
+            decoded: Found | None = read_command(memoryview(code.data), position, code.sequence.dialect)
         except FormatError:
             decoded = None
 
@@ -186,16 +179,16 @@ class NativeLoopFinder(LoopFinder):
 
     @provisional.setter
     def provisional(self, value: bool) -> None:
-        raise AttributeError("The native core owns the provisional loop state.")
+        raise AttributeError("provisional loop state is read-only and owned by the native core")
 
     def adopt(self, loop: Loop) -> None:
         self._player._adopt(loop)
 
     def played(self, tick: int, events: object) -> None:
-        raise TypeError("The native core records played events internally.")
+        raise TypeError("cannot record events manually for a native sequence player")
 
     def check(self, *args: object, **settings: object) -> None:
-        raise TypeError("The native core checks for loops internally.")
+        raise TypeError("cannot run Python loop checks on a native sequence player")
 
 
 class NativePlayer:
@@ -212,10 +205,6 @@ class NativePlayer:
         self._position = _core.position(self._native)
         self._loop_version = 0
         self._loop: Loop | None = None
-
-    #
-    # Where it is
-    #
 
     @property
     def tick(self) -> int:
@@ -267,13 +256,7 @@ class NativePlayer:
 
     def _adopt(self, loop: Loop) -> None:
         self._loop_version = _core.adopt(
-            self._native,
-            loop.start_tick,
-            loop.start_time,
-            loop.end_tick,
-            loop.end_time,
-            loop.exact,
-            loop.random,
+            self._native, loop.start_tick, loop.start_time, loop.end_tick, loop.end_time, loop.exact, loop.random
         )
         self._loop = loop
         self._position = _core.position(self._native)
@@ -292,10 +275,6 @@ class NativePlayer:
     def unheld_until(self) -> float:
         return float(_core.unheld_until(self._native))
 
-    #
-    # Playing
-    #
-
     def events(self) -> Iterator[event_types.Event]:
         while not self.ended:
             yield from self.step()
@@ -310,9 +289,7 @@ class NativePlayer:
 
     def perform_ticks(self, loops: int, max_ticks: int) -> list[event_types.Event]:
         try:
-            events: list[event_types.Event] = _core.perform(
-                self._native, loops, max_ticks
-            )
+            events: list[event_types.Event] = _core.perform(self._native, loops, max_ticks)
         finally:
             self._position = _core.position(self._native)
 
@@ -350,10 +327,6 @@ class NativePlayer:
     def take_traced(self) -> list[tuple[int, tuple[int, ...], int, int, int, int]]:
         return _core.take_traced(self._native)
 
-    #
-    # The tracks, as copies
-    #
-
     def _tracks_now(self) -> tuple[list[JaiTrack], JaiTrack | None]:
         return tracks_of(_core.tracks(self._native))
 
@@ -369,11 +342,7 @@ class NativePlayer:
         warnings, silences = self.warnings, self.silences
         made = object.__new__(type(self))
         kind = type(self)
-        made.__dict__.update(
-            (name, value)
-            for name, value in self.__dict__.items()
-            if not hasattr(kind, name)
-        )
+        made.__dict__.update((name, value) for name, value in self.__dict__.items() if not hasattr(kind, name))
         name = self._random_name
         random = copy.deepcopy(getattr(self, name))
         setattr(made, name, random)

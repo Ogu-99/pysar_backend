@@ -50,7 +50,8 @@ PyObject *render_module_add_table(PyObject *module, PyObject *args)
     }
 
     if (points.len == 0 || points.len % point_size != 0 || points.len / point_size > UINT32_MAX) {
-        PyErr_SetString(PyExc_ValueError, "A table has to be one or more points of three 16-bit numbers");
+        PyErr_Format(PyExc_ValueError, "table byte count %zd must hold 1 through %u points of %zd bytes", points.len,
+                     UINT32_MAX, point_size);
         goto done;
     }
 
@@ -97,7 +98,8 @@ static int parse_table(const Engine *self, int number, const TablePoint **points
     }
 
     if (number < 0 || number >= self->table_count) {
-        PyErr_Format(PyExc_ValueError, "There is no table %d", number);
+        PyErr_Format(PyExc_ValueError, "table index %d is outside %zd tables (-1 means no table)", number,
+                     self->table_count);
         return -1;
     }
 
@@ -111,15 +113,12 @@ static int parse_oscillator(const Engine *self, PyObject *oscillator, TableOscil
     double rate, scale, vertex;
     int attack, release;
     if (!PyTuple_Check(oscillator)) {
-        PyErr_SetString(PyExc_TypeError, "An oscillator has to be a tuple");
+        PyErr_Format(PyExc_TypeError, "oscillator must be a tuple, got %R", oscillator);
         return -1;
     }
 
-    if (!PyArg_ParseTuple(
-            oscillator,
-            "idiidd;An oscillator has to be a tuple of its target, rate, attack and release tables, "
-            "scale and vertex",
-            &data->target, &rate, &attack, &release, &scale, &vertex)) {
+    if (!PyArg_ParseTuple(oscillator, "idiidd;oscillator must contain target/rate/attack/release/scale/vertex",
+                          &data->target, &rate, &attack, &release, &scale, &vertex)) {
         return -1;
     }
 
@@ -155,18 +154,18 @@ PyObject *render_module_set_oscillators(PyObject *module, PyObject *args)
     }
 
     if (!render_plays_jaudio(self->engine)) {
-        PyErr_SetString(PyExc_ValueError, "Only a JAudio engine plays oscillators");
+        PyErr_SetString(PyExc_ValueError, "oscillators require a JAudio engine");
         return render_module_leave(self, NULL);
     }
 
     Py_ssize_t count = PyTuple_Size(oscillators);
     if (count > JAUDIO_OSCILLATORS) {
-        PyErr_Format(PyExc_ValueError, "A note has up to %d oscillators", JAUDIO_OSCILLATORS);
+        PyErr_Format(PyExc_ValueError, "note supports at most %d oscillators, got %zd", JAUDIO_OSCILLATORS, count);
         return render_module_leave(self, NULL);
     }
 
     if (direct_release < 0 || direct_release > DIRECT_RELEASE_MAX) {
-        PyErr_Format(PyExc_ValueError, "A direct release has 16 bits, not %d", direct_release);
+        PyErr_Format(PyExc_ValueError, "direct_release must fit unsigned 16 bits, got %d", direct_release);
         return render_module_leave(self, NULL);
     }
 
@@ -201,7 +200,7 @@ PyObject *render_module_set_track_oscillator(PyObject *module, PyObject *args)
     }
 
     if (render_set_track_oscillator(self->engine, track, slot, &data) < 0) {
-        PyErr_Format(PyExc_ValueError, "There is no oscillator %d of a track %d of JAudio1", slot, track);
+        PyErr_Format(PyExc_ValueError, "oscillator slot %d is unavailable for JAudio1 track %d", slot, track);
         return render_module_leave(self, NULL);
     }
 

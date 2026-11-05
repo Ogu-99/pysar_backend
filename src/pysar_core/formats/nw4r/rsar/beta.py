@@ -1,3 +1,9 @@
+"""Adapt early Wii archive records to the shared RSAR representation.
+
+Known beta versions store plain offsets and combine fields separated in retail layouts. These readers and writers
+translate those differences while keeping file placements available to the archive adapter.
+"""
+
 from dataclasses import field
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 
@@ -58,14 +64,9 @@ from pysar_core.versions import Feature, Version
 if TYPE_CHECKING:
     from pysar_core.formats.nw4r.rsar.archive import Rsar
 
-# The group id of the position of an external file in a beta.
-# Its index is the offset of the path.
+# External files use this group ID. Their position index then stores the path offset.
 EXTERNAL_GROUP = NONE
 
-
-#
-# Structs
-#
 
 class _BetaSeqSoundInfo(Struct, packed=True, size=0x1A):
     DATA_TYPE: ClassVar[int] = SOUND_TYPE_SEQ
@@ -89,7 +90,7 @@ class _BetaStrmSoundInfo(Struct, packed=True, size=0x14):
     player_id: u32 = 0
     volume: u8 = 127
     player_priority: u8 = 64
-    # The last four bytes may be the start position.
+    # The final word may encode a playback start position. Its meaning is not confirmed.
     padding = Reserved(6)
 
 
@@ -108,8 +109,7 @@ class _BetaWaveSoundInfo(Struct, packed=True, size=0x14):
 
 _BetaSoundInfo = _BetaSeqSoundInfo | _BetaStrmSoundInfo | _BetaWaveSoundInfo
 _BETA_SOUNDS: dict[int, type[_BetaSoundInfo]] = {
-    cls.DATA_TYPE: cls
-    for cls in (_BetaSeqSoundInfo, _BetaStrmSoundInfo, _BetaWaveSoundInfo)
+    cls.DATA_TYPE: cls for cls in (_BetaSeqSoundInfo, _BetaStrmSoundInfo, _BetaWaveSoundInfo)
 }
 
 
@@ -162,14 +162,14 @@ class _BetaFilePosition(Kind):
 
         version = context.version
         if version is not None and not EXTERNAL_FILES.available_in(version):
-            raise UnsupportedError(f"External files in RSAR version {version} are not supported", offset=offset)
+            raise UnsupportedError(f"external files in RSAR version {version} are not supported", offset=offset)
 
         return context.reader.cstring_at(context.required_base + position.index)
 
     def encode(self, context: WriteContext, value: Any, offset: int) -> tuple[Any, ...]:
         if isinstance(value, FilePos):
             if value.group_id == EXTERNAL_GROUP:
-                raise WriteError("The external-file group ID is reserved for paths")
+                raise WriteError("the external-file group ID is reserved for paths")
 
             return value.group_id, value.index
 
@@ -192,17 +192,17 @@ class _BetaFileInfo(Struct):
 
 class _BetaGroupItemInfo(Struct, size=0x14):
     file_id: u32 = 0
-    # Relative to the group's offset
+    # Byte offset from the group's file-data base.
     offset: u32 = 0
     size: u32 = 0
-    # Relative to the group's wave_data_offset
+    # Byte offset from the group's wave-data base.
     wave_data_offset: u32 = 0
     wave_data_size: u32 = 0
 
 
 class BetaGroupInfo(Struct):
     string_id: u32 = NO_STRING
-    # Version 1.0 has the entry count of the group here
+    # The same slot stores a group entry count in version 1.0.
     padding = Reserved(4)
     offset: u32 = 0
     size: u32 = 0
@@ -234,11 +234,6 @@ _UNSTORED_SOUND_FIELDS: list[tuple[type[Struct], str, Feature]] = [
 ]
 
 
-#
-# Reading
-#
-
-
 def read_beta_info(reader: BinaryReader, body: int, rsar: "Rsar") -> None:
     info = BetaInfo.read(reader, body, base=body, version=rsar.version)
     table = info.sound_table
@@ -251,7 +246,7 @@ def read_beta_info(reader: BinaryReader, body: int, rsar: "Rsar") -> None:
     rsar.banks = [converted(bank, BankInfo) for bank in info.bank_table]
     rsar.players = [converted(player, PlayerInfo) for player in info.player_table]
 
-    # The sizes of the files come from the groups
+    # Beta file records omit sizes. Recover them from the owning groups.
     rsar.groups = [_from_beta_group(group) for group in info.group_table]
     rsar.files = [_from_beta_file(file, rsar.groups) for file in info.file_table]
 
@@ -279,7 +274,7 @@ def _from_beta_file(file: _BetaFileInfo, groups: list[GroupInfo]) -> FileInfo:
     stored = [position for position in file.positions if isinstance(position, FilePos)]
     if paths:
         if stored or len(paths) > 1:
-            raise FormatError("An external file has positions in groups as well")
+            raise FormatError("an external file has positions in groups as well")
 
         return FileInfo(ext_file_path=paths[0], file_pos_table=[])
 
@@ -294,18 +289,13 @@ def _from_beta_file(file: _BetaFileInfo, groups: list[GroupInfo]) -> FileInfo:
 
 def _item_at(groups: list[GroupInfo], position: FilePos) -> GroupItemInfo:
     if position.group_id >= len(groups):
-        raise FormatError(f"A file is stored in group {position.group_id}, but there are only {len(groups)}")
+        raise FormatError(f"a file is stored in group {position.group_id}, but there are only {len(groups)}")
 
     items = groups[position.group_id].items
     if position.index >= len(items):
-        raise FormatError(f"A file is item {position.index} of a group, which has only {len(items)}")
+        raise FormatError(f"file position {position.index} is outside the group of {len(items)} items")
 
     return items[position.index]
-
-
-#
-# Writing
-#
 
 
 def to_beta_info(rsar: "Rsar", groups: list[GroupInfo]) -> BetaInfo:
@@ -329,7 +319,7 @@ def _to_beta_sound(sound: SoundCommonInfo, version: Version) -> _BetaSoundInfo:
         if isinstance(item, cls) and not feature.available_in(version):
             check_unstored(item, name, feature, version)
 
-    # The beta struct holds settings of both the common info and the details
+    # Beta sound records combine fields split between common info and kind-specific info in later layouts.
     details = sound.sound_info
     stored_as = _BETA_SOUNDS[details.DATA_TYPE]
     return converted(sound, stored_as, **shared_fields(details, stored_as))
@@ -338,7 +328,7 @@ def _to_beta_sound(sound: SoundCommonInfo, version: Version) -> _BetaSoundInfo:
 def _to_beta_3d_param(sound: SoundCommonInfo, version: Version) -> _BetaSound3DParam:
     param = sound.param3d
     if param is None:
-        raise WriteError(f"SoundCommonInfo.param3d is None, but version {version} stores 3D parameters for every sound")
+        raise WriteError(f"soundCommonInfo.param3d is None, but version {version} stores 3D parameters for every sound")
 
     return converted(param, _BetaSound3DParam)
 
@@ -353,7 +343,7 @@ def _to_beta_file(file: FileInfo, version: Version) -> _BetaFileInfo:
         raise unstored_error("FileInfo.ext_file_path", EXTERNAL_FILES, version)
 
     if positions:
-        raise WriteError(f"Version {version} can't store an external file in a group as well")
+        raise WriteError(f"version {version} can't store an external file in a group as well")
 
     return _BetaFileInfo([path])
 

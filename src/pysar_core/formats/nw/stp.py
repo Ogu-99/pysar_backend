@@ -1,3 +1,9 @@
+"""Read and write NintendoWare stream prefetch files.
+
+read() loads the stream metadata and available prefetch blocks. write() serializes those cached blocks.
+The companion STM file supplies the remainder of the audio.
+"""
+
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, align_up
@@ -32,10 +38,7 @@ from pysar_core.versions import Version, VersionRange, by_family
 
 KIND = "STP"
 VERSIONS = by_family(
-    {
-        Family.CTR: VersionRange(Version(0, 1), Version(0, 2, 2)),
-        Family.CAFE: VersionRange(Version(0, 1), Version(0, 1)),
-    }
+    {Family.CTR: VersionRange(Version(0, 1), Version(0, 2, 2)), Family.CAFE: VersionRange(Version(0, 1), Version(0, 1))}
 )
 
 STREAM_VERSIONS = {Platform.THREE_DS: Version(2, 3, 1), Platform.WII_U: Version(0, 3)}
@@ -114,11 +117,6 @@ def _stream_version(platform: Platform) -> Version:
     return of_platform(STREAM_VERSIONS, platform).of(family_of(platform))
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> PrefetchStream:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND)
@@ -138,8 +136,9 @@ def read(data: Buffer) -> PrefetchStream:
         prefetches = _read_prefetches(reader, table)
 
     if prefetches is None:
-        raise UnsupportedError("PDAT blocks whose samples don't follow the table aren't supported",
-                               offset=prefetch_block.offset)
+        raise UnsupportedError(
+            "pdat blocks whose samples don't follow the table aren't supported", offset=prefetch_block.offset
+        )
 
     return PrefetchStream(
         info=info,
@@ -203,11 +202,6 @@ def _read_headered_prefetches(reader: BinaryReader, table: int) -> list[Prefetch
         Prefetch(entry.start_frame, reader.view_at(start + header_size, size))
         for entry, (start, _), size in zip(entries, layout, sizes, strict=True)
     ]
-
-
-#
-# Writing
-#
 
 
 def write(stream: PrefetchStream) -> bytes:

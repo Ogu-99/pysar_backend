@@ -1,3 +1,9 @@
+"""Read SEQ MML with scoped labels and line diagnostics.
+
+from_mml() returns a sequence or raises MmlError containing the collected mistakes. read_listing() also retains the
+source line of each command. Stored label indexes preserve archive label ordering through text edits.
+"""
+
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -79,7 +85,7 @@ class _Parser:
                 found = _NOT_CODE.search(code)
                 if found is not None:
                     mistakes.append((number, _not_code(found.group())))
-                    # Like a broken command, see below
+                    # Bind waiting labels even when their source line cannot be parsed.
                     self._name_waiting_labels(_BROKEN)
                     continue
 
@@ -97,14 +103,13 @@ class _Parser:
                 item, target = read_command(code)
                 if self.waiting:
                     if not isinstance(item, Command):
-                        raise Mistake("A label has to name a command, not raw bytes.")
+                        raise Mistake("label must name a command instead of raw bytes")
 
                     self._name_waiting_labels(item)
             except Mistake as mistake:
                 mistakes.append((number, str(mistake)))
 
-                # The labels before a broken command still name it, so that
-                # the mistake isn't reported again where they're used.
+                # Bind broken commands to a sentinel to avoid a second error at each label reference.
                 if label is None:
                     self._name_waiting_labels(_BROKEN)
 
@@ -118,7 +123,7 @@ class _Parser:
 
     def finish(self) -> Sequence:
         for label in self.waiting:
-            self.mistakes.append((label.line, f"No command follows {label.name}."))
+            self.mistakes.append((label.line, f"no command follows label {label.name!r}"))
 
         for reference in self.references:
             try:
@@ -138,21 +143,21 @@ class _Parser:
         if index is not None:
             digits = index.group(1)
             if len(digits) > MAX_NUMBER_LENGTH:
-                raise Mistake(f"The index of {name} is too large.")
+                raise Mistake(f"label index for {name!r} exceeds the numeric length limit")
 
             number = int(digits)
 
         label = _Label(name, line, number)
         if stored:
             if name in self.stored:
-                raise Mistake(f"The label {name} is declared twice.")
+                raise Mistake(f"label {name!r} is declared twice")
 
             self.stored[name] = label
             self.scope = name
         else:
             scoped = self.local.setdefault(name, {})
             if self.scope in scoped:
-                raise Mistake(f"The label {name} is declared twice.")
+                raise Mistake(f"label {name!r} is declared twice")
 
             scoped[self.scope] = label
 
@@ -173,7 +178,7 @@ class _Parser:
             scoped = self.local[name]
             label = scoped.get(reference.scope)
             if label is None and len(scoped) > 1:
-                raise Mistake(f"There are several labels {name}, write ::{name}.")
+                raise Mistake(f"label {name!r} is ambiguous. Use ::{name} to select the stored label")
 
             if label is None:
                 label = next(iter(scoped.values()))
@@ -181,7 +186,7 @@ class _Parser:
             label = self.stored.get(name)
 
         if label is None or label.command is None:
-            raise Mistake(f"There is no label {name}.")
+            raise Mistake(f"no label named {name!r}")
 
         return label.command
 
@@ -190,20 +195,15 @@ class _Parser:
         indices = [label.index for label in labels if label.index is not None]
         last = max(indices, default=-1)
 
-        # Labels without an index come after the others in the text's order
+        # Unindexed labels follow indexed labels in source order.
         def place(entry: tuple[int, _Label]) -> tuple[int, int]:
             position, label = entry
             index = label.index if label.index is not None else last + 1 + position
             return index, position
 
         ordered = sorted(enumerate(labels), key=place)
-        return {
-            label.name: label.command
-            for _, label in ordered
-            if label.command is not None
-        }
+        return {label.name: label.command for _, label in ordered if label.command is not None}
 
 
 def _not_code(character: str) -> str:
-    shown = f"“{character}”" if character.isprintable() else f"U+{ord(character):04X}"
-    return f"MML has only plain ASCII outside comments, not {shown}."
+    return f"expected ASCII outside comments, got {character!r}"

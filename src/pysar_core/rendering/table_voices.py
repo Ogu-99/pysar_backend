@@ -1,3 +1,9 @@
+"""Configure native voices from JAudio oscillator tables.
+
+TableNotes caches native table identifiers for one engine. Note settings include seeded random effects and
+generation-specific oscillator behavior.
+"""
+
 import struct
 from array import array
 from typing import TYPE_CHECKING
@@ -37,7 +43,6 @@ RANDOM_INCREMENT = 0x3C6EF35F
 RANDOM_MASK = 0xFFFFFFFF
 RANDOM_SHIFT = 9
 RANDOM_ONE = 0x3F800000
-# A random effect draws r = (2 x - RANDOM_SPAN) x range + base
 RANDOM_SPAN = 0.9999999
 
 
@@ -61,7 +66,7 @@ class TableNotes:
     def parameters(self, instrument: Instrument, key: int, velocity: int) -> tuple[float, float, float]:
         shape = instrument.oscillators
         if shape is None:
-            raise ValueError("The instrument has no oscillators.")
+            raise ValueError("instrument requires at least one oscillator, got 0")
 
         values = [shape.volume, instrument.tune, shape.pan, 0.0]
         for effect in shape.effects:
@@ -70,27 +75,15 @@ class TableNotes:
         volume, pitch, pan, _ = values
         return volume, pitch, pan * PAN_SCALE - 1.0
 
-    def start(
-        self,
-        engine: "Engine",
-        voice: int,
-        instrument: Instrument,
-        note: NoteOn,
-        *,
-        own: bool = False,
-    ) -> None:
+    def start(self, engine: "Engine", voice: int, instrument: Instrument, note: NoteOn, *, own: bool = False) -> None:
         shape = instrument.oscillators if own else playing_shape(instrument, note)
         if shape is None:
-            raise ValueError("The instrument has no oscillators.")
+            raise ValueError("instrument requires at least one oscillator, got 0")
 
-        oscillators = tuple(
-            self._oscillator(engine, oscillator) for oscillator in shape.slots
-        )
+        oscillators = tuple(self._oscillator(engine, oscillator) for oscillator in shape.slots)
         _engine.set_oscillators(engine, voice, oscillators, shape.direct_release)
 
-    def set_track_oscillator(
-        self, engine: "Engine", track: int, change: OscillatorChange
-    ) -> None:
+    def set_track_oscillator(self, engine: "Engine", track: int, change: OscillatorChange) -> None:
         oscillator = Oscillator(
             change.target,
             change.rate,
@@ -103,13 +96,9 @@ class TableNotes:
         played = self._oscillator(engine, oscillator)
         _engine.set_track_oscillator(engine, track, change.slot, played)
 
-    def _apply(
-        self, effect: Effect, key: int, velocity: int, values: list[float]
-    ) -> None:
+    def _apply(self, effect: Effect, key: int, velocity: int, values: list[float]) -> None:
         if isinstance(effect, RandomEffect):
-            level = (
-                2.0 * self.random.draw() - RANDOM_SPAN
-            ) * effect.range + effect.base
+            level = (2.0 * self.random.draw() - RANDOM_SPAN) * effect.range + effect.base
         else:
             level = sense_level(effect, key, velocity)
 
@@ -121,22 +110,13 @@ class TableNotes:
         elif target == TARGET_FX_MIX:
             values[3] += level
 
-    def _oscillator(
-        self, engine: "Engine", oscillator: Oscillator
-    ) -> tuple[int, float, int, int, float, float]:
+    def _oscillator(self, engine: "Engine", oscillator: Oscillator) -> tuple[int, float, int, int, float, float]:
         attack = self._table(engine, oscillator.attack, release=False)
         release = attack
         if not oscillator.release_continues:
             release = self._table(engine, oscillator.release, release=True)
 
-        return (
-            oscillator.target,
-            oscillator.rate,
-            attack,
-            release,
-            oscillator.scale,
-            oscillator.vertex,
-        )
+        return (oscillator.target, oscillator.rate, attack, release, oscillator.scale, oscillator.vertex)
 
     def _table(self, engine: "Engine", table: Table | None, *, release: bool) -> int:
         if table is None:
@@ -155,19 +135,14 @@ class TableNotes:
 def playing_shape(instrument: Instrument, note: NoteOn) -> Oscillators:
     shape = instrument.oscillators
     if shape is None:
-        raise ValueError("The instrument has no oscillators.")
+        raise ValueError("instrument requires at least one oscillator, got 0")
 
     slots, direct_release = list(shape.slots), shape.direct_release
     parts = (note.attack, note.hold, note.decay, note.sustain)
     if None not in parts:
-        # The game keeps the times and the level in 16 bits with a sign
+        # Match the game's signed 16-bit wraparound.
         attack, hold, decay, sustain = (_signed(part or 0) for part in parts)
-        table: Table = (
-            (0, attack, FULL_LEVEL),
-            (0, hold, FULL_LEVEL),
-            (0, decay, sustain),
-            (MODE_HOLD, 0, 0),
-        )
+        table: Table = ((0, attack, FULL_LEVEL), (0, hold, FULL_LEVEL), (0, decay, sustain), (MODE_HOLD, 0, 0))
         own = Oscillator(TARGET_VOLUME, 1.0, table, None)
         slots = [own, *slots[1:]] if slots else [own]
         direct_release = 0

@@ -1,3 +1,9 @@
+"""Select a sequence language from an archive family or command graph.
+
+language_of() returns the adapter registered for a family. language_for() inspects a decoded sequence instead.
+Adapters share bytecode and MML operations while retaining each sequence's dialect for playback.
+"""
+
 from collections.abc import Mapping
 from typing import Any, Protocol, TypeVar
 
@@ -37,23 +43,20 @@ class ReadText(Protocol[SequenceT_co]):
 
 
 class Language(Protocol[SequenceT]):
-    # The name of the language, like "SEQ", for messages
     name: str
 
-    def takes(self, sequence: object) -> bool:
-        """Return whether a sequence is of the language and the family."""
-        ...
+    def takes(self, sequence: object) -> bool: ...
 
     def decode(self, data: Buffer, labels: Mapping[str, int]) -> SequenceT:
-        """Decode bytecode given the offsets of its labels by name."""
+        """Decode entry points whose label values are byte offsets."""
         ...
 
     def encode(self, sequence: SequenceT) -> tuple[bytes, dict[str, int]]:
-        """Return the bytecode of a sequence and the offsets of its labels."""
+        """Return encoded bytes and the byte offset of each stored label."""
         ...
 
     def command_offsets(self, sequence: SequenceT) -> list[int]:
-        """Return where each item of a sequence starts in its bytecode."""
+        """Return one byte offset for each item in sequence order."""
         ...
 
     def player(
@@ -65,53 +68,43 @@ class Language(Protocol[SequenceT]):
         voice_limit: int = MAX_VOICES,
         ends_reported: bool = False,
         **settings: Any,
-    ) -> SequencePlayer:
-        ...
+    ) -> SequencePlayer: ...
 
-    def to_mml(self, sequence: SequenceT) -> str:
-        """Return the text of a sequence."""
-        ...
+    def to_mml(self, sequence: SequenceT) -> str: ...
 
     def listing(self, sequence: SequenceT) -> Listing:
-        """Return the text of a sequence with the line of each item."""
+        """Return MML text with an item-to-line mapping."""
         ...
 
     def from_mml(self, text: str) -> SequenceT:
-        """Read a sequence from text raising MmlError with every mistake."""
+        """Parse MML and raise MmlError with all collected line diagnostics."""
         ...
 
     def read_listing(self, text: str) -> ReadText[SequenceT]:
-        """Read a sequence from text, with the line of each of its items."""
+        """Parse MML and retain the source line of every item."""
         ...
 
     def vocabulary(self) -> Vocabulary:
-        """Return the words of the text, for editors."""
+        """Describe supported MML words and argument shapes for editors."""
         ...
 
     def flow_of(
-        self,
-        sequence: SequenceT,
-        start: str | Command,
-        positions: Mapping[Any, int] | None = None,
+        self, sequence: SequenceT, start: str | Command, positions: Mapping[Any, int] | None = None
     ) -> SequenceFlow:
-        """Return which commands run on which tracks and the edges."""
+        """Describe reachable command positions and track branches."""
         ...
 
     def game_interface(
-        self,
-        sequence: SequenceT,
-        start: str | Command,
-        positions: Mapping[Any, int] | None = None,
+        self, sequence: SequenceT, start: str | Command, positions: Mapping[Any, int] | None = None
     ) -> GameInterface:
-        """Return what the game can use of a sequence."""
+        """Describe game-controlled variables or ports used by a sequence."""
         ...
 
 
 class SeqLanguage:
-    """SEQ, the language of the sequences of Nintendo's SDKs, in a dialect.
+    """Adapt one SDK sequence dialect to the common language interface.
 
-    Decoding and reading text make sequences of the dialect. Everything
-    else works on a sequence in its own dialect, which it knows.
+    Decoding and MML parsing use this adapter's dialect. Operations on an existing Sequence use its own dialect.
     """
 
     name = "SEQ"
@@ -141,15 +134,7 @@ class SeqLanguage:
         ends_reported: bool = False,
         **settings: Any,
     ) -> Player:
-        """Return a Player of a sequence, with the settings of Player."""
-        return Player(
-            sequence,
-            start,
-            voices=voices,
-            voice_limit=voice_limit,
-            ends_reported=ends_reported,
-            **settings,
-        )
+        return Player(sequence, start, voices=voices, voice_limit=voice_limit, ends_reported=ends_reported, **settings)
 
     def to_mml(self, sequence: Sequence) -> str:
         return mml.to_mml(sequence)
@@ -167,23 +152,17 @@ class SeqLanguage:
         return mml.vocabulary(self.dialect)
 
     def flow_of(
-        self,
-        sequence: Sequence,
-        start: str | Command,
-        positions: Mapping[Command | Data, int] | None = None,
+        self, sequence: Sequence, start: str | Command, positions: Mapping[Command | Data, int] | None = None
     ) -> SequenceFlow:
         return flow_of(sequence, start, positions)
 
     def game_interface(
-        self,
-        sequence: Sequence,
-        start: str | Command,
-        positions: Mapping[Command | Data, int] | None = None,
+        self, sequence: Sequence, start: str | Command, positions: Mapping[Command | Data, int] | None = None
     ) -> GameInterface:
         return interface_of(sequence, start, positions)
 
 
-# The 3DS and the Wii U share a dialect
+# Share one adapter because 3DS and Wii U SEQ commands use the same dialect.
 _CTR_SEQ = SeqLanguage(CTR)
 
 LANGUAGES: Mapping[Family, Language[Any]] = {
@@ -199,7 +178,7 @@ LANGUAGES: Mapping[Family, Language[Any]] = {
 def language_of(family: Family) -> Language[Any]:
     language = LANGUAGES.get(family)
     if language is None:
-        raise UnsupportedError(f"pysar_core can't play or edit {family.display_name} sequences yet")
+        raise UnsupportedError(f"sequence playback and editing are unsupported for {family.display_name!r}")
 
     return language
 
@@ -207,7 +186,7 @@ def language_of(family: Family) -> Language[Any]:
 def seq_language(family: Family) -> SeqLanguage:
     language = language_of(family)
     if not isinstance(language, SeqLanguage):
-        raise UnsupportedError(f"{family.display_name} sequences use {language.name}, not SEQ.")
+        raise UnsupportedError(f"family {family.display_name!r} uses {language.name!r} instead of SEQ")
 
     return language
 
@@ -226,7 +205,7 @@ def language_for(sequence: object) -> Language[Any]:
     if isinstance(sequence, JaiSequence):
         return language_for_dialect(sequence.dialect)
 
-    raise UnsupportedError(f"No sequence language supports {type(sequence).__name__}.")
+    raise UnsupportedError(f"unsupported sequence type {type(sequence).__name__!r}")
 
 
 _DIALECT_LANGUAGES: dict[str, JaiSeqLanguage] = {}

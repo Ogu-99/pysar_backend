@@ -1,3 +1,9 @@
+"""Select sound adapters for each archive family.
+
+sound_formats() returns the adapter used by model and conversion code. Shared bank and wave types describe playable
+content independently of its file format.
+"""
+
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
@@ -70,7 +76,7 @@ class SoundFormats(Protocol):
 
     @property
     def WAVE_SOUND_ENTRY(self) -> type:
-        """The type of the entries of the family's wave sound data."""
+        """Return the concrete record type used for wave-sound entries."""
         ...
 
     def wave_sound_entries(self, contents: object) -> list[Any] | None: ...
@@ -108,7 +114,7 @@ SOUND_FORMATS: Mapping[Family, SoundFormats] = {
 def sound_formats(family: Family, platform: Platform) -> SoundFormats:
     module = SOUND_FORMATS.get(family)
     if module is None or not platform_support(family, platform).versions:
-        raise UnsupportedError(f"{platform_named(family, platform)} sounds aren't supported yet.")
+        raise UnsupportedError(f"unsupported sound platform {platform_named(family, platform)!r}")
 
     return module
 

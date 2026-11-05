@@ -1,13 +1,13 @@
+"""Read and write Nintendo DARC file containers.
+
+read() reconstructs the folder tree and file alignment. write() lays out those entries while preserving supported
+payload ordering. Names are UTF-16 and folder parents are entry indexes.
+"""
+
 from dataclasses import dataclass, field
 from typing import Annotated, NamedTuple
 
-from pysar_core.binary import (
-    BinaryReader,
-    BinaryWriter,
-    Buffer,
-    align_up,
-    largest_alignment,
-)
+from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, align_up, largest_alignment
 from pysar_core.binary.structs import Number, Struct, size_of, u16, u32
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
 from pysar_core.platform import ByteOrder
@@ -57,11 +57,11 @@ ENTRY_SIZE = size_of(_FileEntry)
 @dataclass(slots=True)
 class DarcEntry:
     name: str
-    # The index of the folder it's in. The root folder is its own parent.
+    # The root entry uses its own index as its parent.
     parent: int = 0
-    # None for a folder
+    # Folder entries have no payload.
     data: bytes | memoryview | None = None
-    # Powers of two up to MAX_FILE_ALIGNMENT can be inferred on read
+    # Reading infers power-of-two alignment up to MAX_FILE_ALIGNMENT.
     alignment: int = MAX_FILE_ALIGNMENT
 
 
@@ -85,14 +85,9 @@ def is_darc(data: Buffer) -> bool:
     return bytes(data[: len(MAGIC)]) == MAGIC
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer) -> Darc:
     if not is_darc(data):
-        raise FormatError("Not a darc file")
+        raise FormatError("not a darc file")
 
     reader = BinaryReader(data)
     reader.byte_order = reader.byte_order_at(BOM_OFFSET)
@@ -104,16 +99,16 @@ def read(data: Buffer) -> Darc:
         raise UnsupportedError("darcs with entries that don't follow the 0x1C-byte header aren't supported")
 
     if header.file_size != reader.size:
-        raise FormatError(f"The darc says it's {header.file_size} bytes, but has {reader.size}")
+        raise FormatError(f"the darc says it's {header.file_size} bytes, but has {reader.size}")
 
     reader.check(header.entries_offset, header.table_size)
     table_end = header.entries_offset + header.table_size
 
     if table_end > header.data_offset:
-        raise FormatError("The darc's entry and name table overlaps its file data")
+        raise FormatError("the darc's entry and name table overlaps its file data")
 
     if header.table_size < ENTRY_SIZE:
-        raise FormatError("The darc has no root folder entry")
+        raise FormatError("the darc has no root folder entry")
 
     entries, starts = _read_entries(reader, header)
 
@@ -134,12 +129,12 @@ def _read_entries(reader: BinaryReader, header: _Header) -> tuple[list[DarcEntry
     root = _FolderEntry.read(reader, table)
 
     if root.name_and_kind >> FOLDER_SHIFT != FOLDER or root.parent_index != 0:
-        raise FormatError("The darc's first entry must be its root folder", offset=table)
+        raise FormatError("the darc's first entry must be its root folder", offset=table)
 
     count = root.end_index
     names_start = table + count * ENTRY_SIZE
     if count == 0 or names_start > table_end:
-        raise FormatError("The darc's entries don't fit their table", offset=table)
+        raise FormatError("the darc's entries don't fit their table", offset=table)
 
     entries = []
     starts = {}
@@ -161,14 +156,14 @@ def _read_entries(reader: BinaryReader, header: _Header) -> tuple[list[DarcEntry
             parent_end = folders[-1][1] if folders else count
 
             if folder.parent_index != parent or not index < folder.end_index <= parent_end:
-                raise FormatError("A folder of the darc is out of order", offset=offset)
+                raise FormatError("a folder of the darc is out of order", offset=offset)
 
             entries.append(DarcEntry(name, parent))
             folders.append((index, folder.end_index))
         elif kind == 0:
             file = _FileEntry.read(reader, offset)
             if file.data_offset < header.data_offset:
-                raise FormatError("A darc file points into its metadata", offset=offset)
+                raise FormatError("a darc file points into its metadata", offset=offset)
 
             payload = reader.view_at(file.data_offset, file.data_size)
             alignment = largest_alignment(file.data_offset, MAX_FILE_ALIGNMENT)
@@ -176,7 +171,7 @@ def _read_entries(reader: BinaryReader, header: _Header) -> tuple[list[DarcEntry
 
             starts[index] = file.data_offset
         else:
-            raise UnsupportedError(f"Darc entry kind 0x{kind:02X} isn't supported", offset=offset)
+            raise UnsupportedError(f"darc entry kind 0x{kind:02X} isn't supported", offset=offset)
 
     return entries, starts
 
@@ -185,22 +180,22 @@ def _check_layout(reader: BinaryReader, darc: Darc) -> None:
     try:
         head, files = _layout(darc)
     except WriteError as error:
-        raise UnsupportedError("The darc's layout cannot be reproduced") from error
+        raise UnsupportedError("the darc's layout cannot be reproduced") from error
 
     if reader.view_at(0, len(head)) != head:
-        raise UnsupportedError("darcs laid out otherwise aren't supported")
+        raise UnsupportedError("darc metadata differs from the supported layout")
 
     end = len(head)
     for file in files:
         if any(reader.view_at(end, file.start - end)):
-            raise UnsupportedError("darcs with data between their files aren't supported", offset=end)
+            raise UnsupportedError("nonzero padding between file payloads in DARC", offset=end)
 
         end = file.start + len(file.data)
 
 
 def _read_name(reader: BinaryReader, start: int, table_end: int) -> str:
     if start % CHARACTER_SIZE:
-        raise FormatError("A darc name isn't aligned to a UTF-16 character", offset=start)
+        raise FormatError("a darc name isn't aligned to a UTF-16 character", offset=start)
 
     end = start
     while end + CHARACTER_SIZE <= table_end:
@@ -208,18 +203,13 @@ def _read_name(reader: BinaryReader, start: int, table_end: int) -> str:
             break
         end += CHARACTER_SIZE
     else:
-        raise FormatError("A darc name isn't terminated within its name table", offset=start)
+        raise FormatError("a darc name isn't terminated within its name table", offset=start)
 
     encoding = NAME_ENCODINGS[reader.byte_order]
     try:
         return reader.bytes_at(start, end - start).decode(encoding)
-    except UnicodeDecodeError:
-        raise FormatError("A name in the darc isn't UTF-16", offset=start) from None
-
-
-#
-# Writing
-#
+    except UnicodeDecodeError as error:
+        raise FormatError("a name in the darc isn't UTF-16", offset=start) from error
 
 
 def write(darc: Darc) -> bytes:
@@ -247,10 +237,10 @@ def _layout(darc: Darc) -> tuple[bytes, list[_PlacedFile]]:
     names_end = HEADER_SIZE + table_size
 
     if darc.data_alignment <= 0:
-        raise WriteError("The darc's data alignment must be positive")
+        raise WriteError(f"darc data alignment must be positive, got {darc.data_alignment}")
 
     if darc.data_alignment & (darc.data_alignment - 1):
-        raise WriteError("The darc writer supports power-of-two data alignment")
+        raise WriteError(f"darc data alignment must be a power of two, got {darc.data_alignment}")
 
     data_start = align_up(names_end, darc.data_alignment)
     files = _placed_files(darc, data_start)
@@ -277,15 +267,15 @@ def _name_table(entries: list[DarcEntry], byte_order: ByteOrder) -> tuple[bytes,
     positions = []
     for entry in entries:
         if len(names) > NAME_POSITION_MASK:
-            raise WriteError("The darc's name offsets don't fit in 24 bits")
+            raise WriteError("the darc's name offsets don't fit in 24 bits")
         if "\0" in entry.name:
-            raise WriteError(f"Darc name {entry.name!r} contains a zero character")
+            raise WriteError(f"darc name {entry.name!r} contains a zero character")
 
         positions.append(len(names))
         try:
             names += entry.name.encode(encoding) + NAME_END
-        except UnicodeEncodeError:
-            raise WriteError(f"Darc name {entry.name!r} cannot be encoded as UTF-16") from None
+        except UnicodeEncodeError as error:
+            raise WriteError(f"darc name {entry.name!r} cannot be encoded as UTF-16") from error
 
     return bytes(names), positions
 
@@ -297,7 +287,7 @@ def _placed_files(darc: Darc, data_start: int) -> list[_PlacedFile]:
     if order is None:
         order = files
     elif sorted(order) != files:
-        raise WriteError("The data order of the darc doesn't name every file once")
+        raise WriteError("the data order of the darc doesn't name every file once")
 
     placed = []
     position = data_start
@@ -305,11 +295,10 @@ def _placed_files(darc: Darc, data_start: int) -> list[_PlacedFile]:
         entry = darc.entries[index]
         assert entry.data is not None
         if entry.alignment <= 0:
-            raise WriteError(f"Darc file {entry.name!r} must have a positive alignment")
+            raise WriteError(f"darc file {entry.name!r} alignment must be positive, got {entry.alignment}")
         if entry.alignment & (entry.alignment - 1) or entry.alignment > MAX_FILE_ALIGNMENT:
             raise WriteError(
-                "The darc writer supports power-of-two file alignment "
-                f"up to {MAX_FILE_ALIGNMENT} bytes"
+                f"darc {entry.name!r} needs power-of-two alignment up to {MAX_FILE_ALIGNMENT}, got {entry.alignment}"
             )
 
         position = align_up(position, entry.alignment)
@@ -321,7 +310,7 @@ def _placed_files(darc: Darc, data_start: int) -> list[_PlacedFile]:
 
 def _folder_ends(entries: list[DarcEntry]) -> list[int]:
     if not entries or entries[0].data is not None or entries[0].parent != 0:
-        raise WriteError("A darc must start with a root folder whose parent is 0")
+        raise WriteError("a darc must start with a root folder whose parent is 0")
 
     ends = [len(entries)] * len(entries)
     folders = [0]
@@ -330,7 +319,7 @@ def _folder_ends(entries: list[DarcEntry]) -> list[int]:
             ends[folders.pop()] = index
 
         if not folders:
-            raise WriteError(f"Darc entry {index} has parent {entry.parent} outside its open folders")
+            raise WriteError(f"darc entry {index} has parent {entry.parent} outside its open folders")
 
         if entry.data is None:
             folders.append(index)

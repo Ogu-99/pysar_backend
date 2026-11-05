@@ -1,3 +1,9 @@
+"""Render sequence events with console-specific timing.
+
+SequenceRenderer drives the sequence player and native voices together. It tracks audible loops and sustained notes.
+Optional capture records played events and keys.
+"""
+
 import copy
 from collections.abc import Generator, Mapping
 from dataclasses import dataclass
@@ -20,13 +26,7 @@ from pysar_core.rendering.engine import (
     loops_now,
 )
 from pysar_core.rendering.held_notes import Holding
-from pysar_core.rendering.instruments import (
-    Banks,
-    Instruments,
-    note_envelope,
-    note_pitch,
-    played_key,
-)
+from pysar_core.rendering.instruments import Banks, Instruments, note_envelope, note_pitch, played_key
 from pysar_core.rendering.systems import WII, SoundSystem
 from pysar_core.rendering.table_voices import TableNotes, settle_of
 from pysar_core.sequence.commands import FULL_VOLUME, PAN_CENTER, PAN_RANGE, Command
@@ -49,7 +49,6 @@ from pysar_core.sequence.playing import SequencePlayer
 from pysar_core.sequence.randomness import RandomSource
 from pysar_core.sequence.tracks import DEFAULT_PRIORITY, MAX_VELOCITY
 from pysar_core.sounds import Instrument
-
 
 KEEP = -1
 KEEP_ENVELOPE = (KEEP,) * 5
@@ -123,12 +122,8 @@ class SequenceRenderer(Renderer):
         }
         ahead = partial(language.player, sequence, start, voices=banks, **settings)
         ahead = partial(player_ahead, ahead, copy.deepcopy(random))
-        self._holding = Holding(
-            ahead, system.frame_seconds, looks_ahead=look_ahead, known=known
-        )
-        self.player: SequencePlayer = language.player(
-            sequence, start, voices=banks, ends_reported=True, **settings
-        )
+        self._holding = Holding(ahead, system.frame_seconds, looks_ahead=look_ahead, known=known)
+        self.player: SequencePlayer = language.player(sequence, start, voices=banks, ends_reported=True, **settings)
         self.heard_tracks = heard_tracks
         self._waves: dict[tuple[int, int], tuple[int, ...]] = {}
         self._instrument_volumes: dict[int, float] = {}
@@ -163,13 +158,7 @@ class SequenceRenderer(Renderer):
     def load(self) -> None:
         self.banks.load()
 
-    def step(
-        self,
-        *,
-        idle_ticks: bool = False,
-        until_tick: int | None = None,
-        until_frame: int | None = None,
-    ) -> bytes:
+    def step(self, *, idle_ticks: bool = False, until_tick: int | None = None, until_frame: int | None = None) -> bytes:
         next_tick = self._next_tick_frame()
         if next_tick is None:
             return b""
@@ -210,11 +199,9 @@ class SequenceRenderer(Renderer):
 
     def play(self, loops: Loops, last_frame: int | None) -> Generator[bytes, None, LoopPass | None]:
         player = self.player
-        # A loop that takes minutes can go round as what's heard of it does
+        # Audible loops can repeat before the entire sequence does.
         self._holding.look_ahead(self.banks)
-        # The time through the loop that the next tick plays in, once known
         pass_start = None
-        # The times through the loop played after those that loops asks for
         extra = 0
         while not player.ended and not self.stopped:
             self._holding.begin()
@@ -230,7 +217,7 @@ class SequenceRenderer(Renderer):
                 self._held_from = held
                 return None
 
-            # The next tick this looks at, which step() doesn't play along
+            # Do not advance beyond an unresolved lookahead boundary.
             heard = self._holding.heard_bound(player)
             until_tick = self._holding.adopt_loop(player)
             if heard is not None:
@@ -244,8 +231,7 @@ class SequenceRenderer(Renderer):
                 end_tick = loop.end_tick + (wanted + extra) * loop.ticks
                 start_tick = end_tick - loop.ticks
                 if player.tick >= end_tick:
-                    # A loop that only holds notes goes on while others that
-                    # sounded before fade out, see _holds_now()
+                    # Release tails must finish before the remaining held notes define a loop.
                     if self._holding.holding_loop(player, self._looping):
                         extra += 1
                         continue
@@ -275,9 +261,7 @@ class SequenceRenderer(Renderer):
             if loop is not None and _starts_a_pass(loop, player.tick):
                 pass_start = self._pass_start()
 
-            piece = self.step(
-                idle_ticks=True, until_tick=until_tick, until_frame=last_frame
-            )
+            piece = self.step(idle_ticks=True, until_tick=until_tick, until_frame=last_frame)
             self._holding.spend()
             yield piece
 
@@ -293,14 +277,7 @@ class SequenceRenderer(Renderer):
         return self._holding.goes_quiet(self.player, *now, self._frame_of)
 
     def _hold_bounds(self) -> tuple[int | None, int | None]:
-        return self._holding.bounds(
-            self.player,
-            self._sounding,
-            self._looping,
-            self._now,
-            self.frame,
-            self._frame_of,
-        )
+        return self._holding.bounds(self.player, self._sounding, self._looping, self._now, self.frame, self._frame_of)
 
     @property
     def _now(self) -> float:
@@ -351,10 +328,6 @@ class SequenceRenderer(Renderer):
 
         return b"".join(chunks)
 
-    #
-    # Ticks
-    #
-
     def _next_tick_frame(self) -> int | None:
         if self.player.ended or self.stopped:
             return None
@@ -362,29 +335,26 @@ class SequenceRenderer(Renderer):
         return self._frame_of(self.player.time)
 
     def _frame_of(self, time: float) -> int:
-        # JAudio2 updates voices before its sequence, so ticks affect the
-        # following audio frame.
+        # JAudio2 updates voices before processing sequence events.
         frame = int(time / self.system.frame_seconds + _FRAME_TOLERANCE)
         return frame + 1 if self.system.updates_voices_first else frame
 
     def _skip_idle_ticks(self, until_tick: int | None, until_frame: int | None) -> None:
         player = self.player
-        # The engine moves sweeps on at every tick
+        # Sweeps advance on every tick even when there are no sequence events.
         if self.stopped or _engine.ticks_sweep(self._engine):
             return
 
         most = None if until_tick is None else until_tick - player.tick
         ticks = player.idle_ticks(most)
         if until_frame is not None:
-            # The ticks come later and later, so the count ends at the first
-            # one that's too late
             frames = map(self._frame_of, islice(player.next_tick_times(), ticks))
             ticks = sum(1 for _ in takewhile(lambda frame: frame < until_frame, frames))
 
         player.skip(ticks)
 
     def _play_tick(self) -> None:
-        # The sweeps that count ticks move on before the tick's notes start
+        # Tick-counted sweeps advance before new notes start.
         _engine.tick(self._engine)
         with file_values():
             events = self.player.step()
@@ -399,7 +369,7 @@ class SequenceRenderer(Renderer):
 
                 self._apply(event)
 
-        # The notes it holds at its end sound on by themselves from here
+        # Held notes can outlive the last sequence event.
         if self.player.ended:
             self._held_from = self.frame
 
@@ -423,16 +393,11 @@ class SequenceRenderer(Renderer):
                 _engine.end_track(self._engine, self._engine_track(event.track))
 
     def _render_until(self, frame: int) -> bytes:
-        # Without ticks to come, the audio ends with the last note
+        # Without future ticks the last note must end playback.
         return self._render(frame - self.frame, until_silent=self._over)
 
-    #
-    # Notes
-    #
-
     def _note_on(self, note: NoteOn) -> None:
-        # The library squares the velocity, as the engine squares the volume
-        # of a track
+        # Square velocity to match the track-volume curve.
         velocity = (note.velocity / MAX_VELOCITY) ** 2
         if not self._heard(note.track):
             velocity = SILENT
@@ -444,19 +409,17 @@ class SequenceRenderer(Renderer):
             self._continue_note(note, velocity, envelope, sweep)
             return
 
-        # The player only starts notes the instruments play
+        # A playable note must have an instrument before it reaches the voice engine.
         bank = self.banks.bank(note.bank)
         played = (note.program, played_key(note), note.velocity)
         instrument = None if bank is None else bank.find(*played)
         if bank is None or instrument is None:
-            raise RuntimeError(f"No instrument plays the note of voice {note.voice}.")
+            raise RuntimeError(f"voice {note.voice!r} has no playable instrument")
 
         tables = self.system.jaudio_voices and instrument.oscillators is not None
         if tables:
             parts = FULL_ENVELOPE
-            instrument_volume, tune, pan = self._table_notes.parameters(
-                instrument, played_key(note), note.velocity
-            )
+            instrument_volume, tune, pan = self._table_notes.parameters(instrument, played_key(note), note.velocity)
         else:
             parts = note_envelope(note, instrument)
             instrument_volume = instrument.volume / FULL_VOLUME
@@ -497,15 +460,11 @@ class SequenceRenderer(Renderer):
             self._looping_notes[note.voice] = instrument, note.key
 
     def _continue_note(
-        self,
-        note: NoteOn,
-        velocity: float,
-        envelope: tuple[int | None, ...],
-        sweep: tuple[float, int, bool],
+        self, note: NoteOn, velocity: float, envelope: tuple[int | None, ...], sweep: tuple[float, int, bool]
     ) -> None:
-        # The Wii drops the instrument's volume on a tie.
+        # Wii ties discard the instrument volume.
         parts = tuple(KEEP if part is None else part for part in envelope)
-        # JAudio2's notes keep their oscillators
+        # JAudio ties retain the oscillator tables of the original note.
         if self.system.jaudio_voices:
             parts = KEEP_ENVELOPE
 
@@ -519,7 +478,7 @@ class SequenceRenderer(Renderer):
             volume *= self._instrument_volumes.get(voice, 1.0)
 
         _engine.continue_note(self._engine, voice, key, volume, parts, sweep)
-        # A looping note goes through its loop at the pitch of its new key
+        # A tied key change can alter the held-note loop period.
         looping = self._looping_notes.get(voice)
         if looping is not None and looping[1] != key:
             instrument = looping[0]
@@ -528,17 +487,15 @@ class SequenceRenderer(Renderer):
 
     def _note_off(self, note: NoteOff) -> None:
         self._let_go(note.voice)
-        # A released note no longer counts for the loops a rendering waits for
+        # Released notes no longer determine the loop limit.
         self._looping.pop(note.voice, None)
         self._looping_notes.pop(note.voice, None)
         if not note.immediate:
-            # The 3DS gives notes that a key group cuts off a release of their
-            # own, the others keep theirs
+            # The 3DS key group can override release behavior.
             release = KEEP if note.release is None else note.release
             _engine.release(self._engine, note.voice, release)
             return
 
-        # An immediate note off stops the note without its release
         _engine.stop(self._engine, note.voice)
         self._sounding.discard(note.voice)
         self._ended(note.voice)
@@ -562,12 +519,11 @@ class SequenceRenderer(Renderer):
         self._let_go(voice)
         self._instrument_volumes.pop(voice, None)
         self._looping_notes.pop(voice, None)
-        # The note stopped in the frames just rendered, by their end
+        # Record the end at the frame that actually stopped the voice.
         self.player.end_voice(voice, self.frame * self.system.frame_seconds)
 
     def _engine_track(self, track: int) -> int:
-        # JaiSeq numbers tracks by tree position. Assign engine slots as they
-        # first play, sharing the last slot if the tree exhausts them.
+        # Tree track IDs map to native slots. Exhausted slots share the last available slot.
         if not self.system.jaudio_voices:
             return track
 
@@ -578,9 +534,7 @@ class SequenceRenderer(Renderer):
 
         return number
 
-    def _wave_channels(
-        self, bank_number: int, bank: Instruments, index: int
-    ) -> tuple[int, ...]:
+    def _wave_channels(self, bank_number: int, bank: Instruments, index: int) -> tuple[int, ...]:
         channels = self._waves.get((bank_number, index))
         if channels is None:
             channels = add_wave(self._engine, bank.wave(index))
@@ -605,7 +559,7 @@ def _next_pass_end(loop: Loop, tick: int) -> int:
 
 
 def _sweep(sweep: Sweep | None) -> tuple[float, int, bool]:
-    # JAudio sweeps count subframes, which the engine advances per frame.
+    # Subframe sweeps still advance once per rendered frame.
     if sweep is None:
         return NO_SWEEP
 

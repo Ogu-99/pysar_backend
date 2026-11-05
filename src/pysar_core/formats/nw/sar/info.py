@@ -1,3 +1,9 @@
+"""Define NintendoWare sound-archive item records.
+
+INFO tables connect sounds to their banks and files. Optional settings vary by archive version.
+The archive module reads and writes these records through the binary layout system.
+"""
+
 import struct
 from dataclasses import field, replace
 from typing import Annotated, Any, ClassVar
@@ -32,14 +38,7 @@ from pysar_core.formats.nw.common import (
     SizedReference,
     of_platform,
 )
-from pysar_core.formats.nw.fields import (
-    REFERENCE_SIZE,
-    OptionalRef,
-    Options,
-    Ref,
-    RefTable,
-    Table,
-)
+from pysar_core.formats.nw.fields import REFERENCE_SIZE, OptionalRef, Options, Ref, RefTable, Table
 from pysar_core.formats.nw.sar.versions import (
     FILE_GROUPS,
     FULL_STREAM_SOUND_INFO,
@@ -78,20 +77,10 @@ WAVE_ARCHIVE_OPTION_WAVE_COUNT = 1
 PLAYER_OPTION_HEAP_SIZE = 1
 
 
-#
-# Tables of ids
-#
-
-
 class IdTable(Struct):
     TYPE: ClassVar[int] = ElementType.TABLE_EMBEDDING
 
     ids: Table[u32] = field(default_factory=list)
-
-
-#
-# Sounds
-#
 
 
 class Sound3DInfo(Struct):
@@ -274,11 +263,6 @@ class SoundInfo(Struct):
     sound_3d: Annotated[Sound3DInfo | None, _SoundExtras()] = None
 
 
-#
-# Sound sets, banks, wave archives, groups, players and files
-#
-
-
 class WaveSoundGroupInfo(Struct):
     TYPE: ClassVar[int] = ElementType.SAR_WAVE_SOUND_GROUP_INFO
 
@@ -292,7 +276,7 @@ class SoundGroupInfo(Struct):
     start_id: u32 = INVALID_ID
     end_id: u32 = INVALID_ID
     files: Ref[IdTable] = field(default_factory=IdTable)
-    # None for a set of sequence sounds.
+    # Sequence sound sets have no wave-archive table.
     wave_sounds: OptionalRef[WaveSoundGroupInfo] = None
     options: Options = field(default_factory=dict)
 
@@ -363,11 +347,6 @@ class SoundArchivePlayerInfo(Struct):
     options: Options = field(default_factory=dict)
 
 
-#
-# The tables
-#
-
-
 class SoundTable(Struct):
     TYPE: ClassVar[int] = ElementType.SAR_SOUND_TABLE
 
@@ -421,11 +400,6 @@ class InfoBlock(Struct):
     player_info: Ref[SoundArchivePlayerInfo] = field(default_factory=SoundArchivePlayerInfo)
 
 
-#
-# Room for prefetch streams
-#
-
-
 def has_prefetch_room(reader: BinaryReader, body: int, version: Version) -> bool:
     if PREFETCH_FILE_IDS.available_in(version):
         return False
@@ -445,22 +419,14 @@ def has_prefetch_room(reader: BinaryReader, body: int, version: Version) -> bool
             continue
 
         info = detail.target(sound)
-        targets = [
-            Reference.read(reader, info + field_offset).resolve(info)
-            for field_offset in reference_fields
-        ]
+        targets = [Reference.read(reader, info + field_offset).resolve(info) for field_offset in reference_fields]
         following = [target for target in targets if target is not None]
         if not following:
-            raise FormatError("A stream sound refers to nothing", offset=info)
+            raise FormatError("a stream sound refers to nothing", offset=info)
 
         return min(following) - info > size_of(StreamSoundInfo, version)
 
     return False
-
-
-#
-# Optional values that point
-#
 
 
 def with_pointed_options(info: InfoBlock, version: Version) -> InfoBlock:
@@ -490,7 +456,7 @@ def _pointed(options: dict[int, int], bit: int, value: object, fields_size: int)
         pointed.pop(bit, None)
         return pointed
 
-    # The values follow the mask, and what the value points at follows them
+    # Offsets are based on the payload following the optional-value mask and values.
     count = len(pointed.keys() | {bit})
     pointed[bit] = fields_size + OPTION_SIZE + OPTION_SIZE * count
     return pointed

@@ -107,8 +107,7 @@ static int read_repeat(int kind, const uint8_t *data, size_t available, size_t *
             return -1;
         }
 
-        *length =
-            ((size_t)(data[0] & NIBBLE_MASK) << NIBBLE_BITS | (size_t)(data[1] >> NIBBLE_BITS)) + MEDIUM_MIN;
+        *length = ((size_t)(data[0] & NIBBLE_MASK) << NIBBLE_BITS | (size_t)(data[1] >> NIBBLE_BITS)) + MEDIUM_MIN;
         *distance = ((size_t)(data[1] & NIBBLE_MASK) << BYTE_BITS | data[2]) + 1;
         return MEDIUM_REPEAT_SIZE;
     }
@@ -225,8 +224,7 @@ static size_t longest_match(const Matcher *matcher, size_t position, size_t *dis
     const uint8_t *here = matcher->data + position;
     size_t best = 0;
     size_t candidate = matcher->head[hash_at(matcher, position)];
-    for (int steps = 0; candidate != NO_POSITION && position - candidate <= WINDOW && steps < CHAIN_LIMIT;
-         steps++) {
+    for (int steps = 0; candidate != NO_POSITION && position - candidate <= WINDOW && steps < CHAIN_LIMIT; steps++) {
         const uint8_t *there = matcher->data + candidate;
         size_t length = 0;
         while (length < most && there[length] == here[length]) {

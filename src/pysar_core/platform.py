@@ -1,3 +1,9 @@
+"""Identify console platforms and their sound format families.
+
+Platform records hardware defaults and supported families. Family groups compatible binary formats across consoles.
+ByteOrder converts between file markers and Python byte-order names. Compatibility checks do not parse file contents.
+"""
+
 import enum
 from typing import Literal, Self
 
@@ -12,7 +18,7 @@ class ByteOrder(enum.Enum):
 
     @property
     def int_order(self) -> Literal["big", "little"]:
-        """The byte order's name for int.from_bytes() and int.to_bytes()"""
+        """Name accepted by int.from_bytes() and int.to_bytes()."""
         return "big" if self is ByteOrder.BIG else "little"
 
     @classmethod
@@ -23,7 +29,7 @@ class ByteOrder(enum.Enum):
         if raw == b"\xff\xfe":
             return cls.LITTLE
 
-        raise ValueError(f"Not a byte order mark: {raw.hex()}")
+        raise ValueError(f"expected a byte order mark, got {raw!r}")
 
 
 class Family(enum.Enum):
@@ -32,18 +38,15 @@ class Family(enum.Enum):
     CTR = "C"
     CAFE = "F"
 
-    JAUDIO1 = "JAudio1"  # JHell
-    JAUDIO2 = "JAudio2"  # JHell 2, curses on you Nin0
+    JAUDIO1 = "JAudio1"
+    JAUDIO2 = "JAudio2"
 
-    # Is this even the real name? I came across this while looking at
-    # different game dumps, having Alto in their bgyml config file names,
-    # so I just assumed that's the name of the "platform" family
+    # Game sound configuration filenames use the name Alto.
     ALTO = "Alto"
 
     @property
     def letter(self) -> str | None:
-        """Returns the letter that starts the signatures of the family's
-        formats"""
+        """Signature prefix used by NintendoWare formats. None for families without a shared prefix."""
         if self in (Family.JAUDIO1, Family.JAUDIO2, Family.ALTO):
             return None
 
@@ -59,11 +62,10 @@ class Family(enum.Enum):
 
     @property
     def extension_prefix(self) -> str:
-        """Returns the start of the family's file extensions,
-        i.e. "bf" in ".bfsar" """
+        """Shared extension prefix without the leading dot. Raises ValueError for families without one."""
         letter = self.letter
         if letter is None:
-            raise ValueError(f"{self.value} files have no extensions in common")
+            raise ValueError(f"family {self.value!r} has no shared extension prefix")
 
         return letter.lower() if self is Family.NITRO else "b" + letter.lower()
 
@@ -73,12 +75,12 @@ class Family(enum.Enum):
             if family.letter == letter:
                 return family
 
-        raise ValueError(f"No family's signatures start with {letter!r}")
+        raise ValueError(f"no format family uses signature prefix {letter!r}")
 
 
 class Platform(enum.Enum):
     DS = "DS"
-    GAMECUBE = "GameCube"  # Screw you Nin0
+    GAMECUBE = "GameCube"
     WII = "Wii"
     THREE_DS = "3DS"
     WII_U = "Wii U"
@@ -100,21 +102,21 @@ class Platform(enum.Enum):
 
     @classmethod
     def from_family(cls, family: Family, byte_order: ByteOrder) -> Self:
+        """Infer hardware from a format family and byte order.
+
+        Raises ValueError when the pair is ambiguous or unsupported.
+        """
         if family is Family.CAFE:
             return cls.WII_U if byte_order is ByteOrder.BIG else cls.SWITCH
 
-        platforms = {
-            Family.NITRO: cls.DS,
-            Family.NW4R: cls.WII,
-            Family.CTR: cls.THREE_DS,
-        }
+        platforms = {Family.NITRO: cls.DS, Family.NW4R: cls.WII, Family.CTR: cls.THREE_DS}
         platform = platforms.get(family)
         if platform is None:
-            raise ValueError(f"{family.value} files don't tell their platform")
+            raise ValueError(f"cannot infer a platform from family {family.value!r}")
 
         if byte_order is not platform.byte_order:
             order = byte_order.name.lower()
-            raise ValueError(f"{platform.value} files are never {order}-endian")
+            raise ValueError(f"platform {platform.value!r} does not use {order}-endian files")
 
         return platform
 
@@ -131,12 +133,9 @@ _TRAITS: dict[Platform, tuple[Family | None, tuple[Family, ...], ByteOrder]] = {
 
 
 def is_file_compatible(
-    file_family: Family,
-    file_platform: Platform,
-    *,
-    target_family: Family,
-    target_platform: Platform,
+    file_family: Family, file_platform: Platform, *, target_family: Family, target_platform: Platform
 ) -> bool:
+    """Check whether the target can use the same family's files without conversion."""
     if file_family is not target_family:
         return False
 
@@ -147,18 +146,10 @@ def is_file_compatible(
 
 
 def is_stream_compatible(
-    file_family: Family,
-    file_platform: Platform,
-    *,
-    target_family: Family,
-    target_platform: Platform,
+    file_family: Family, file_platform: Platform, *, target_family: Family, target_platform: Platform
 ) -> bool:
-    if is_file_compatible(
-        file_family,
-        file_platform,
-        target_family=target_family,
-        target_platform=target_platform,
-    ):
+    """Include shared stream encodings that cross JAudio generations."""
+    if is_file_compatible(file_family, file_platform, target_family=target_family, target_platform=target_platform):
         return True
 
     jaudio_families = (Family.JAUDIO1, Family.JAUDIO2)

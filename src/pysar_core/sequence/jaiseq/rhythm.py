@@ -1,3 +1,9 @@
+"""Recognize JaiSeq tracks controlled by game rhythm events.
+
+looks_rhythmic() inspects reachable child-track code for the port protocol used by rhythm music. This is a structural
+heuristic for choosing playback behavior. It does not execute game callbacks.
+"""
+
 from collections.abc import Mapping
 
 from pysar_core.sequence.commands import Command
@@ -12,16 +18,10 @@ CHORD_PATH = (0, 0)
 BEAT_KEYS = frozenset({0x18, 0x19, 0x1A, 0x1B, 0x1E})
 BEAT_KINDS = 2
 
-_PARAMETERS = frozenset(
-    {Opcode.PARAM_E, Opcode.PARAM_I, Opcode.PARAM_EI, Opcode.PARAM_II}
-)
+_PARAMETERS = frozenset({Opcode.PARAM_E, Opcode.PARAM_I, Opcode.PARAM_EI, Opcode.PARAM_II})
 
 
-def looks_rhythmic(
-    sequence: Sequence,
-    start: str | Command,
-    positions: Mapping[Item, int] | None = None,
-) -> bool:
+def looks_rhythmic(sequence: Sequence, start: str | Command, positions: Mapping[Item, int] | None = None) -> bool:
     if positions is None:
         positions = sequence.positions()
 
@@ -29,9 +29,7 @@ def looks_rhythmic(
     if code is None:
         return False
 
-    if any(
-        isinstance(item, Instruction) and item.opcode in _PARAMETERS for item in code
-    ):
+    if any(isinstance(item, Instruction) and item.opcode in _PARAMETERS for item in code):
         return False
 
     keys = {item.key for item in code if isinstance(item, Note)}
@@ -39,10 +37,7 @@ def looks_rhythmic(
 
 
 def _track_code(
-    sequence: Sequence,
-    start: str | Command,
-    path: tuple[int, ...],
-    positions: Mapping[Item, int],
+    sequence: Sequence, start: str | Command, path: tuple[int, ...], positions: Mapping[Item, int]
 ) -> list[Command] | None:
     command = sequence.labels.get(start) if isinstance(start, str) else start
     if command is None:
@@ -89,9 +84,7 @@ def _branches(sequence: Sequence, command: Command, opened: dict[int, Command]) 
     if not isinstance(command, Instruction):
         return []
 
-    targets = [
-        target for target in references_of(command) if isinstance(target, Command)
-    ]
+    targets = [target for target in references_of(command) if isinstance(target, Command)]
     if command.opcode == Opcode.OPEN_TRACK:
         child = command.operands[0]
         if isinstance(child, int) and targets:
@@ -102,10 +95,7 @@ def _branches(sequence: Sequence, command: Command, opened: dict[int, Command]) 
     points = sequence.dialect.info(command.opcode).points
     if points is Points.JUMP_TABLE:
         return [
-            target
-            for table in references_of(command)
-            for target in references_of(table)
-            if isinstance(target, Command)
+            target for table in references_of(command) for target in references_of(table) if isinstance(target, Command)
         ]
 
     return targets if points is Points.CODE else []

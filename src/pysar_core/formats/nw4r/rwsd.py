@@ -1,19 +1,14 @@
+"""Read and write Wii wave-sound data across beta and retail layouts.
+
+read() loads playback entries and any embedded wave metadata. write() selects records by version.
+Version 1.3 moves sample data to a separate wave archive.
+"""
+
 from dataclasses import dataclass, field, fields
 from typing import Annotated, ClassVar
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer
-from pysar_core.binary.structs import (
-    Padding,
-    Reserved,
-    Struct,
-    f32,
-    s32,
-    size_of,
-    u8,
-    u16,
-    u32,
-    unstored_error,
-)
+from pysar_core.binary.structs import Padding, Reserved, Struct, f32, s32, size_of, u8, u16, u32, unstored_error
 from pysar_core.errors import FormatError, UnsupportedError
 from pysar_core.formats.nw4r import beta
 from pysar_core.formats.nw4r.fields import NullRef, Offset, Ref, Table, TypedOffset
@@ -40,25 +35,19 @@ VERSIONS = VersionRange(Version(0, 1), Version(1, 3))
 
 ENTRY_DETAILS = Feature("details of entries besides their wave", since=Version(1, 0))
 
-# Files of version 1.1 and newer have usable pitch and pan values for entries
-# and notes.
-# Apparently older version values (so from 1.0) get entirely ignored
-# and set to the default value instead.
+# Version 1.0 playback ignores stored pitch and pan settings. Later versions use them.
 NOTE_PARAMS = Feature("the pitches and pans of entries", since=Version(1, 1))
 
-# Starting with version 1.1, the WAVE block begins with the number of waves.
+# The WAVE entry count is stored only from version 1.1 onward.
 WAVE_COUNT = Feature("a count of the waves", since=Version(1, 1))
 
-# WaveInfos and their channels end with a reserved word in version 1.2 files
-# but not in 1.0 files.
-# I didn't find any 1.1 files, so I assume they have to come with
-# the count of the WAVE block.
+# Version 1.2 adds a reserved word after each wave and channel record.
+# Version 1.1 is assumed to use the same layout because no sample is available.
 WAVE_INFO_RESERVED = Feature("reserved words in WaveInfos", since=Version(1, 1))
 
 SENDS = Feature("the sends of entries", since=Version(1, 2))
 
-# From version 1.3 on, the waves are kept in a separate wave archive and the
-# file no longer has a WAVE block.
+# Version 1.3 removes WAVE and stores samples in a companion wave archive.
 WAVE_ARCHIVES = Feature("waves in a wave archive", since=Version(1, 3))
 
 HEADER_SIZE = 0x20
@@ -66,13 +55,7 @@ BLOCK_ALIGNMENT = 0x20
 
 BLOCK_MAGICS = ("DATA", "WAVE")
 
-# The data type of every typed offset to an entry in the beta layout.
 BETA_WSD = 0x01
-
-
-#
-# Structs
-#
 
 
 class WsdInfo(Struct, size=0x20):
@@ -128,18 +111,11 @@ class _DataBlock(Struct):
     wsds: Table[Ref[Wsd]] = field(default_factory=list)
 
 
-_WaveInfo = Annotated[
-    WaveInfo, EmbeddedWaveInfo(beta.WAVE_CHANNELS, WAVE_INFO_RESERVED)
-]
+_WaveInfo = Annotated[WaveInfo, EmbeddedWaveInfo(beta.WAVE_CHANNELS, WAVE_INFO_RESERVED)]
 
 
 class _WaveBlock(Struct):
     waves: Table[Offset[_WaveInfo]] = field(default_factory=list)
-
-
-#
-# Structs of the beta layout
-#
 
 
 class _BetaWsd(Struct, size=0x04):
@@ -154,11 +130,6 @@ class _BetaDataBlock(Struct):
     wsds: Table[TypedOffset[_BetaWsd]] = field(default_factory=list)
 
 
-#
-# Wave sound data
-#
-
-
 @dataclass(slots=True)
 class Rwsd:
     wsds: list[Wsd] = field(default_factory=list)
@@ -168,11 +139,6 @@ class Rwsd:
 
 def single_note_wsd(wave_index: int) -> Wsd:
     return Wsd(tracks=[TrackInfo([NoteEvent()])], notes=[NoteInfo(wave_index)])
-
-
-#
-# Reading
-#
 
 
 def read(data: Buffer) -> Rwsd:
@@ -185,18 +151,12 @@ def read(data: Buffer) -> Rwsd:
 
     if WAVE_ARCHIVES.available_in(version):
         if header.header_size < HEADER_SIZE:
-            raise FormatError(
-                "The RWSD header needs room for DATA and WAVE section entries",
-                offset=HEADER_SIZE_OFFSET,
-            )
+            raise FormatError("the RWSD header needs room for DATA and WAVE section entries", offset=HEADER_SIZE_OFFSET)
 
         wave_entry_offset = FILE_HEADER_SIZE + size_of(BlockLocation)
         wave_location = BlockLocation.read(reader, wave_entry_offset)
         if wave_location.offset or wave_location.size:
-            raise FormatError(
-                "An absent WAVE section must have a zero offset and size",
-                offset=wave_entry_offset,
-            )
+            raise FormatError("an absent WAVE section must have a zero offset and size", offset=wave_entry_offset)
 
     data_block = blocks[0]
     body = data_block.body
@@ -210,9 +170,7 @@ def read(data: Buffer) -> Rwsd:
     return Rwsd(wsds, waves, version)
 
 
-def _read_beta(
-    reader: BinaryReader, blocks: list[BlockLocation], version: Version
-) -> Rwsd:
+def _read_beta(reader: BinaryReader, blocks: list[BlockLocation], version: Version) -> Rwsd:
     data_block, wave_block = blocks
     data_reader = BinaryReader(reader.view_at(0, data_block.offset + data_block.size))
     body = _BetaDataBlock.read(data_reader, data_block.body, base=0)
@@ -221,9 +179,7 @@ def _read_beta(
     return Rwsd(wsds, waves, version)
 
 
-def _read_wave_block(
-    reader: BinaryReader, block: BlockLocation, version: Version
-) -> list[WaveInfo]:
+def _read_wave_block(reader: BinaryReader, block: BlockLocation, version: Version) -> list[WaveInfo]:
     if not WAVE_COUNT.available_in(version):
         return beta.read_wave_block(reader, block, version)
 
@@ -232,17 +188,12 @@ def _read_wave_block(
     return body.waves
 
 
-#
-# Writing
-#
-
-
 def write(rwsd: Rwsd) -> bytes:
     version = rwsd.version
     has_wave_block = not WAVE_ARCHIVES.available_in(version)
     if has_wave_block != (rwsd.waves is not None):
         state = "need" if has_wave_block else "cannot have"
-        raise UnsupportedError(f"RWSD version {version} files {state} a WAVE block")
+        raise UnsupportedError(f"rwsd version {version} files {state} a WAVE block")
 
     if not HAS_SECTION_TABLE.available_in(version):
         assert rwsd.waves is not None
@@ -250,16 +201,13 @@ def write(rwsd: Rwsd) -> bytes:
 
     writer = BinaryWriter()
     block_count = len(_block_magics(version))
-    file_size = write_file_header(
-        writer, MAGIC, version, VERSIONS, HEADER_SIZE, block_count
-    )
+    file_size = write_file_header(writer, MAGIC, version, VERSIONS, HEADER_SIZE, block_count)
     block_directory = reserve_block_directory(writer, len(BLOCK_MAGICS))
     writer.align(HEADER_SIZE)
 
     with write_block(writer, "DATA", BLOCK_ALIGNMENT) as data_block:
         _DataBlock(rwsd.wsds).write(writer, base=data_block.body)
 
-    # = when no wave block
     wave_block = BlockLocation(0, 0)
     if rwsd.waves is not None:
         wave_block = _write_wave_block(writer, rwsd.waves, version)
@@ -270,9 +218,7 @@ def write(rwsd: Rwsd) -> bytes:
     return writer.getvalue()
 
 
-def _write_wave_block(
-    writer: BinaryWriter, waves: list[WaveInfo], version: Version
-) -> BlockLocation:
+def _write_wave_block(writer: BinaryWriter, waves: list[WaveInfo], version: Version) -> BlockLocation:
     if not WAVE_COUNT.available_in(version):
         return beta.write_wave_block(writer, waves, version)
 
@@ -286,9 +232,7 @@ def _write_beta(rwsd: Rwsd, waves: list[WaveInfo]) -> bytes:
     version = rwsd.version
     writer = BinaryWriter()
     block_count = len(beta.BLOCK_MAGICS)
-    file_size = write_header_without_directory(
-        writer, MAGIC, version, VERSIONS, block_count
-    )
+    file_size = write_header_without_directory(writer, MAGIC, version, VERSIONS, block_count)
 
     wsds = [_to_beta_wsd(wsd, version) for wsd in rwsd.wsds]
     with write_block(writer, "DATA", SEQUENTIAL_BLOCK_ALIGNMENT):

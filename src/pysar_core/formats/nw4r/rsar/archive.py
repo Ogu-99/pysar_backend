@@ -1,3 +1,9 @@
+"""Read and write the blocks of Wii sound archives.
+
+read() combines RSAR headers with INFO and SYMB records. write() places those blocks alongside embedded files.
+Beta-specific records are handled by the sibling beta module.
+"""
+
 from dataclasses import dataclass, field, replace
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, Parts, Slot
@@ -15,13 +21,7 @@ from pysar_core.formats.nw4r.file_layout import (
     write_file_header,
 )
 from pysar_core.formats.nw4r.references import DataRef
-from pysar_core.formats.nw4r.rsar.beta import (
-    BetaGroupInfo,
-    BetaGroupTable,
-    BetaInfo,
-    read_beta_info,
-    to_beta_info,
-)
+from pysar_core.formats.nw4r.rsar.beta import BetaGroupInfo, BetaGroupTable, BetaInfo, read_beta_info, to_beta_info
 from pysar_core.formats.nw4r.rsar.info import (
     NO_STRING,
     BankInfo,
@@ -79,7 +79,7 @@ class Rsar:
 
         if not 0 <= string_id < len(self.strings):
             count = len(self.strings)
-            raise FormatError(f"Reference to string {string_id}, but there are only {count}")
+            raise FormatError(f"reference to string {string_id}, but there are only {count}")
 
         return self.strings[string_id]
 
@@ -91,26 +91,19 @@ def supports(version: Version) -> bool:
 def _check_supported(version: Version) -> None:
     if not supports(version):
         betas = ", ".join(str(beta) for beta in BETAS)
-        raise UnsupportedError(f"RSAR version {version} is not supported, only {betas} and {RELEASES}")
-
-
-#
-# Reading
-#
+        raise UnsupportedError(f"rsar version {version} is not supported, only {betas} and {RELEASES}")
 
 
 def read(data: Buffer) -> Rsar:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, MAGIC, VERSIONS)
     _check_supported(header.version)
-    symb_block, info_block, file_block = read_block_directory(
-        reader, header, BLOCK_COUNT
-    )
+    symb_block, info_block, file_block = read_block_directory(reader, header, BLOCK_COUNT)
 
     rsar = Rsar(version=header.version)
 
     if not symb_block.offset:
-        raise FormatError("RSAR requires a SYMB section")
+        raise FormatError("rsar requires a SYMB section")
 
     check_block(reader, symb_block, "SYMB")
     check_block(reader, info_block, "INFO")
@@ -126,7 +119,6 @@ def read(data: Buffer) -> Rsar:
     else:
         read_beta_info(info_reader, info_block.body, rsar)
 
-    # Make the offsets of the groups relative to the FILE block
     for group in rsar.groups:
         group.offset -= file_block.offset
         group.wave_data_offset -= file_block.offset
@@ -151,11 +143,6 @@ def _read_info(reader: BinaryReader, body: int, rsar: Rsar) -> None:
             file.ext_file_path = str(file.ext_file_path)
 
 
-#
-# Writing
-#
-
-
 def write(rsar: Rsar) -> bytes:
     return bytes(write_parts(rsar))
 
@@ -163,9 +150,7 @@ def write(rsar: Rsar) -> bytes:
 def write_parts(rsar: Rsar) -> Parts:
     _check_supported(rsar.version)
     writer = BinaryWriter()
-    file_size = write_file_header(
-        writer, MAGIC, rsar.version, VERSIONS, HEADER_SIZE, BLOCK_COUNT
-    )
+    file_size = write_file_header(writer, MAGIC, rsar.version, VERSIONS, HEADER_SIZE, BLOCK_COUNT)
 
     block_directory = reserve_block_directory(writer, BLOCK_COUNT)
     writer.align(HEADER_SIZE)

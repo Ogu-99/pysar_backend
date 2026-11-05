@@ -1,3 +1,9 @@
+"""Locate executable sections in DOL files and GameCube disc images.
+
+read() exposes DOL sections by their loaded addresses. read_disc_dol() extracts the executable from a raw or CISO disc.
+Section reads translate memory addresses back to file offsets.
+"""
+
 import struct
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -41,7 +47,7 @@ class Dol:
 
     def read(self, address: int, size: int) -> bytes | None:
         if size < 0:
-            raise ValueError("The number of DOL bytes to read cannot be negative.")
+            raise ValueError("the number of DOL bytes to read cannot be negative")
 
         for section in self.sections:
             start = address - section.address
@@ -66,7 +72,7 @@ class Dol:
 def read(data: Buffer) -> Dol:
     data = bytes(data)
     if len(data) < HEADER_SIZE:
-        raise FormatError("The DOL is shorter than its header")
+        raise FormatError("the DOL is shorter than its header")
 
     values = struct.unpack_from(HEADER_FORMAT, data)
     offsets = values[:SECTIONS]
@@ -79,7 +85,7 @@ def read(data: Buffer) -> Dol:
             continue
 
         if offset + size > len(data):
-            raise FormatError("A section of the DOL lies past its end")
+            raise FormatError("a section of the DOL lies past its end")
 
         sections.append(Section(offset, address, size, index < TEXT_SECTIONS))
 
@@ -88,17 +94,12 @@ def read(data: Buffer) -> Dol:
 
 def dol_size(header: Buffer) -> int:
     if len(header) < HEADER_SIZE:
-        raise FormatError("The DOL header is incomplete.")
+        raise FormatError("the DOL header is incomplete")
 
     values: tuple[int, ...] = struct.unpack_from(HEADER_FORMAT, bytes(header))
     offsets, sizes = values[:SECTIONS], values[2 * SECTIONS :]
     ends = [offset + size for offset, size in zip(offsets, sizes, strict=True) if size]
     return max([HEADER_SIZE, *ends])
-
-
-#
-# Disc images
-#
 
 
 class _Disc:
@@ -110,11 +111,11 @@ class _Disc:
         self.blocks: list[int | None] = []
         if start[: len(CISO_MAGIC)] == CISO_MAGIC:
             if len(start) != CISO_HEADER_SIZE:
-                raise FormatError("The CISO header is incomplete.")
+                raise FormatError("the CISO header is incomplete")
 
             self.block_size = int.from_bytes(start[4:8], "little")
             if not self.block_size:
-                raise FormatError("The CISO has no block size")
+                raise FormatError("the CISO has no block size")
 
             stored = 0
             for flag in start[CISO_MAP_AT:]:
@@ -137,7 +138,7 @@ class _Disc:
                 self.file.seek(CISO_HEADER_SIZE + index * self.block_size + within)
                 data = self.file.read(length)
                 if len(data) != length:
-                    raise FormatError(f"CISO block {block} is incomplete.")
+                    raise FormatError(f"ciso block {block} is incomplete")
                 parts.append(data)
 
             offset += length
@@ -160,7 +161,7 @@ def read_disc_dol(path: Path) -> tuple[str, bytes] | None:
             size = dol_size(disc.read(offset, HEADER_SIZE))
             data = disc.read(offset, size)
             if len(data) != size:
-                raise FormatError("The disc's DOL is incomplete.")
+                raise FormatError("the disc's DOL is incomplete")
             return game_id, data
     except (OSError, FormatError, struct.error):
         return None

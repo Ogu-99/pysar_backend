@@ -1,7 +1,7 @@
-"""Write JAudio2 banks with their wave systems and samples.
+"""Build JAudio2 instrument banks and sample bundles.
 
-write_bank() builds IBNK data from playable instruments. JAudio1 writing uses this output as an intermediate before
-converting its instrument records. split_waves() unpacks the shared WSYS and AW bundle used by both model adapters.
+write_bank() creates IBNK records with WSYS metadata and AW samples. JAudio1 uses these records as an intermediate.
+split_waves() separates the shared WSYS and AW bundle.
 """
 
 import math
@@ -84,11 +84,6 @@ def _level(steps: int) -> int:
     return max(0, min(FULL_LEVEL, round(LEVEL_ONE * 10 ** (steps / DECIBEL_STEPS))))
 
 
-#
-# Programs
-#
-
-
 @dataclass(slots=True)
 class PlayedWave:
     wave_id: int
@@ -133,10 +128,10 @@ class IbnkBuilder:
         first = regions[0]
         shape = first.oscillators or Oscillators((adsr_oscillator(first),))
         if any(_shape(each) != _shape(first) for each in regions[1:]):
-            self.warn("Regions of an instrument shape their notes like its first one.")
+            self.warn("instrument regions use the first region's envelope and effects")
 
         if any(each.pan != PAN_CENTER for each in regions):
-            self.warn("Instruments of JAudio2 play in the middle, only drums pan.")
+            self.warn("instrument panning omitted: JAudio2 supports panning only for drums")
 
         made = ibnk.Instrument(
             oscillators=[self.oscillator(each) for each in shape.slots],
@@ -302,15 +297,10 @@ def _spans(regions: Sequence[tuple[range, R]]) -> list[tuple[range, R | None]]:
     return spans
 
 
-#
-# New banks
-#
-
-
 def write_bank(bank: Bank, *, sample_format: int | None = None, closely: bool = False) -> BankFiles:
     check_bank_programs(bank)
     if sample_format not in (None, PCM16_CODE, DSP_ADPCM, afc_stream.FORMAT_ADPCM):
-        raise UnsupportedError(f"JAudio banks cannot encode sample format {sample_format}.")
+        raise UnsupportedError(f"cannot encode JAudio sample format {sample_format!r}")
 
     wave_format = wsys.FORMAT_PCM16 if sample_format == PCM16_CODE else DEFAULT_FORMAT
     waves: dict[int, PlayedWave] = {}
@@ -329,7 +319,7 @@ def write_bank(bank: Bank, *, sample_format: int | None = None, closely: bool = 
     builder = IbnkBuilder(ibnk.Ibnk(), wave_of)
     programs = bank.programs[:PROGRAMS]
     if len(bank.programs) > PROGRAMS:
-        builder.warn(f"JAudio2's banks play programs up to {PROGRAMS - 1}.")
+        builder.warn(f"programs above {PROGRAMS - 1} omitted: JAudio2 supports {PROGRAMS} program slots")
 
     for number, program in enumerate(programs):
         builder.bank.programs.append(builder.program(program, bank.kind(number)))
@@ -351,7 +341,7 @@ def _encoded_wave(audio: Audio, base_key: int, wave_format: int, closely: bool) 
     audio.check()
     count = audio.sample_count
     if not count:
-        raise WriteError("A wave of the bank has no samples.")
+        raise WriteError("bank wave has 0 samples, expected at least 1")
 
     samples = audio.channels[0] if audio.channel_count == 1 else pcm.mix_down(audio.channels)
     loop = audio.loop
@@ -383,10 +373,10 @@ def _placed(record: wsys.Wave, offset: int, length: int) -> wsys.Wave:
 
 def split_waves(waves: bytes) -> tuple[bytes, bytes]:
     if not wsys.is_wsys(waves):
-        raise WriteError("The waves of a JAudio2 bank start with its wave system.")
+        raise WriteError(f"wave bundle starts with {bytes(waves[:4])!r}, expected b'WSYS'")
 
     size = int.from_bytes(waves[4:8], "big")
     if not wsys.HEADER_SIZE <= size <= len(waves):
-        raise WriteError(f"The bank's wave system declares {size} bytes, outside its {len(waves)} bytes of wave data.")
+        raise WriteError(f"declared WSYS size {size!r} is outside the {len(waves)}-byte wave bundle")
 
     return waves[:size], waves[size:]

@@ -35,10 +35,10 @@ static PyObject *voice_of(JaiCore *core, int64_t number)
     }
 
     return Py_BuildValue("(LLNdddddLNdNdL)", (long long)voice->number, (long long)voice->key,
-                         PyBool_FromLong(voice->has_duration), voice->duration, voice->release,
-                         voice->peak_release, voice->decay_start, voice->decay_end,
-                         (long long)voice->priority, PyBool_FromLong(voice->released), voice->started,
-                         PyBool_FromLong(voice->has_end), voice->ends_at, (long long)voice->order);
+                         PyBool_FromLong(voice->has_duration), voice->duration, voice->release, voice->peak_release,
+                         voice->decay_start, voice->decay_end, (long long)voice->priority,
+                         PyBool_FromLong(voice->released), voice->started, PyBool_FromLong(voice->has_end),
+                         voice->ends_at, (long long)voice->order);
 }
 
 static int set_item(PyObject *dict, const char *name, PyObject *value)
@@ -67,8 +67,7 @@ static PyObject *oscillator_of(JaiPlayerObject *player, const JaiOscillator *osc
     }
 
     return Py_BuildValue("(LdNNddN)", (long long)oscillator->target, oscillator->rate, attack, release,
-                         oscillator->width, oscillator->vertex,
-                         PyBool_FromLong(oscillator->release_continues));
+                         oscillator->width, oscillator->vertex, PyBool_FromLong(oscillator->release_continues));
 }
 
 static int add_generation_1(JaiPlayerObject *player, PyObject *dict, JaiTrack *track)
@@ -92,11 +91,10 @@ static int add_generation_1(JaiPlayerObject *player, PyObject *dict, JaiTrack *t
     const char *names[] = {"flags",     "tempo",          "time_relation", "pause_status", "final_transpose",
                            "last_note", "note_flags",     "note_ticks",    "enabled",      "raised",
                            "active",    "saved_position", "saved_wait",    "child_mutes",  "connection"};
-    const int64_t values[] = {track->flags,        track->tempo,           track->time_relation,
-                              track->pause_status, track->final_transpose, track->last_note,
-                              track->note_flags,   track->note_ticks,      track->enabled,
-                              track->raised,       track->active,          track->saved_position,
-                              track->saved_wait,   track->child_mutes,     track->connection};
+    const int64_t values[] = {track->flags,           track->tempo,       track->time_relation, track->pause_status,
+                              track->final_transpose, track->last_note,   track->note_flags,    track->note_ticks,
+                              track->enabled,         track->raised,      track->active,        track->saved_position,
+                              track->saved_wait,      track->child_mutes, track->connection};
     for (size_t index = 0; !failed && index < sizeof(values) / sizeof(values[0]); index++) {
         failed = set_item(dict, names[index], PyLong_FromLongLong((long long)values[index])) < 0;
     }
@@ -180,12 +178,10 @@ static PyObject *track_of(JaiPlayerObject *player, int32_t slot)
     int failed =
         path == NULL || slots == NULL || movers == NULL || timed == NULL || envelope_list == NULL ||
         set_item(dict, "slot", PyLong_FromLong(slot)) < 0 ||
-        set_item(dict, "parent", PyLong_FromLongLong(parent)) < 0 ||
-        PyDict_SetItemString(dict, "path", path) < 0 ||
+        set_item(dict, "parent", PyLong_FromLongLong(parent)) < 0 || PyDict_SetItemString(dict, "path", path) < 0 ||
         set_item(dict, "children", ints(children, JAI_CHILDREN)) < 0 ||
         PyDict_SetItemString(dict, "slots", slots) < 0 || PyDict_SetItemString(dict, "movers", movers) < 0 ||
-        PyDict_SetItemString(dict, "timed", timed) < 0 ||
-        PyDict_SetItemString(dict, "envelopes", envelope_list) < 0 ||
+        PyDict_SetItemString(dict, "timed", timed) < 0 || PyDict_SetItemString(dict, "envelopes", envelope_list) < 0 ||
         set_item(dict, "is_open", PyBool_FromLong(track->is_open)) < 0 ||
         set_item(dict, "position", PyLong_FromLongLong((long long)track->position)) < 0 ||
         set_item(dict, "returns", ints(track->returns, JAI_STACK_DEPTH)) < 0 ||
@@ -223,10 +219,9 @@ static PyObject *track_of(JaiPlayerObject *player, int32_t slot)
         set_item(dict, "vibrato_delay", PyLong_FromLongLong((long long)track->vibrato_delay)) < 0 ||
         set_item(dict, "tremolo_delay", PyLong_FromLongLong((long long)track->tremolo_delay)) < 0 ||
         set_item(dict, "adsr",
-                 track->has_adsr
-                     ? Py_BuildValue("(LLLL)", (long long)track->adsr[0], (long long)track->adsr[1],
-                                     (long long)track->adsr[2], (long long)track->adsr[3])
-                     : Py_NewRef(Py_None)) < 0 ||
+                 track->has_adsr ? Py_BuildValue("(LLLL)", (long long)track->adsr[0], (long long)track->adsr[1],
+                                                 (long long)track->adsr[2], (long long)track->adsr[3])
+                                 : Py_NewRef(Py_None)) < 0 ||
         set_item(dict, "envelope_scales", floats(track->envelope_scales, 2)) < 0 ||
         set_item(dict, "mix", ints(track->mix, JAI_MIX_LINES)) < 0 ||
         set_item(dict, "fir", ints(track->fir, JAI_FILTER_TAPS)) < 0 ||
@@ -283,8 +278,7 @@ PyObject *jai_tracks(JaiPlayerObject *player)
     }
 
     for (size_t place = 0; !failed && place <= count; place++) {
-        int32_t slot =
-            place < count ? JAI_TRACK(core, JAI_AT(core->open_tracks, int32_t, place))->parent : core->root;
+        int32_t slot = place < count ? JAI_TRACK(core, JAI_AT(core->open_tracks, int32_t, place))->parent : core->root;
         while (!failed && slot != JAI_NONE) {
             failed = add_track(player, list, seen, slot) < 0;
             slot = JAI_TRACK(core, slot)->parent;
@@ -321,10 +315,10 @@ PyObject *jai_take_traced(JaiPlayerObject *player)
         const JaiTraced *traced = &JAI_AT(core->traced, JaiTraced, index);
         PyObject *number = jai_track_number(core, traced->track);
         PyObject *path = number == NULL ? NULL : path_tuple(core, traced->track);
-        PyObject *item = path == NULL ? NULL
-                                      : Py_BuildValue("(NNLLnn)", number, path, (long long)traced->position,
-                                                      (long long)traced->after, (Py_ssize_t)traced->first,
-                                                      (Py_ssize_t)traced->last);
+        PyObject *item =
+            path == NULL ? NULL
+                         : Py_BuildValue("(NNLLnn)", number, path, (long long)traced->position,
+                                         (long long)traced->after, (Py_ssize_t)traced->first, (Py_ssize_t)traced->last);
         if (item == NULL) {
             if (path == NULL) {
                 Py_XDECREF(number);

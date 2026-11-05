@@ -1,3 +1,9 @@
+"""Encode and decode sampled audio.
+
+The public helpers expose DSP-ADPCM conversion and resampling. Platform submodules connect these codecs to Nintendo
+audio containers.
+"""
+
 from pysar_core.codec.dsp_adpcm import (
     DecoderState,
     Encoded,

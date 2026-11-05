@@ -175,8 +175,7 @@ void jaudio2_oscillator_release(Jaudio2Oscillator *envelope)
         envelope->from = envelope->level;
         envelope->to = 0.0f;
         envelope->index = 0;
-        envelope->curve =
-            (envelope->direct_release >> DIRECT_RELEASE_CURVE_SHIFT) & DIRECT_RELEASE_CURVE_MASK;
+        envelope->curve = (envelope->direct_release >> DIRECT_RELEASE_CURVE_SHIFT) & DIRECT_RELEASE_CURVE_MASK;
         envelope->state = JAUDIO2_OSC_DIRECT_RELEASE;
         jaudio2_oscillator_update(envelope);
         return;

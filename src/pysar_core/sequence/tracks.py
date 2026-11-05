@@ -1,3 +1,9 @@
+"""Store SEQ track controls and note scheduling state.
+
+Track holds the interpreter's mutable state. Ramps update controls over ticks and snapshots support loop detection.
+The scheduling functions distinguish finite waits from notes that need an external release.
+"""
+
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -57,9 +63,7 @@ class Ramp:
         if self.counter >= self.ticks:
             return self.target
 
-        return self.origin + divide(
-            (self.target - self.origin) * self.counter, self.ticks
-        )
+        return self.origin + divide((self.target - self.origin) * self.counter, self.ticks)
 
     @property
     def moving(self) -> bool:
@@ -125,20 +129,13 @@ class Track:
     surround_pan: Ramp = field(default_factory=lambda: Ramp(0, 0))
     pitch_bend: Ramp = field(default_factory=lambda: Ramp(0, 0))
     random_bend: bool = False
-    parameters: dict[TrackParameter, int] = field(
-        default_factory=lambda: dict(_DEFAULT_PARAMETERS)
-    )
+    parameters: dict[TrackParameter, int] = field(default_factory=lambda: dict(_DEFAULT_PARAMETERS))
     lfos: list[dict[TrackParameter, int]] = field(default_factory=list)
-    variables: list[int] = field(
-        default_factory=lambda: [VARIABLE_DEFAULT] * len(TRACK_VARIABLES)
-    )
+    variables: list[int] = field(default_factory=lambda: [VARIABLE_DEFAULT] * len(TRACK_VARIABLES))
     voices: list[Voice] = field(default_factory=list)
-    reported_ramps: list[int | None] = field(
-        default_factory=lambda: [None] * len(RAMP_PARAMETERS)
-    )
+    reported_ramps: list[int | None] = field(default_factory=lambda: [None] * len(RAMP_PARAMETERS))
     reported: dict[tuple[TrackParameter, int], int] = field(default_factory=dict)
-    # Whether a command may have changed any of the parameters and whether
-    # only the ramps moved since the last report
+    # Distinguish command changes from ramp-only updates when reporting track parameters.
     changed: bool = True
     ramps_moved: bool = False
 
@@ -148,12 +145,13 @@ class Track:
 
     @property
     def going_on(self) -> bool:
-        """Whether the track is open and can go on by itself"""
+        """Report whether this track can advance without external input."""
         return self.is_open and not stuck(self)
 
     def current_parameters(self) -> dict[tuple[TrackParameter, int], int]:
-        """Return the values of the parameters by parameter and LFO.
-        The parameters that don't belong to an LFO have LFO 0.
+        """Return parameter values keyed by parameter and LFO index.
+
+        Parameters outside an LFO use index zero.
         """
         values = {(parameter, 0): value for parameter, value in self.parameters.items()}
         for parameter, ramp in zip(RAMP_PARAMETERS, self.ramps, strict=True):
@@ -166,11 +164,7 @@ class Track:
         return values
 
     def flow(self, now: float) -> tuple[object, ...]:
-        pending = tuple(
-            voice.length
-            for voice in self.voices
-            if voice.length > 0 and not voice.released
-        )
+        pending = tuple(voice.length for voice in self.voices if voice.length > 0 and not voice.released)
         ends: tuple[float | None, ...] = ()
         if self.waits_for_notes:
             ends = tuple(_remaining(voice, now) for voice in self.voices)
@@ -197,12 +191,10 @@ class Track:
         return self.is_open, self.position, self._stack_state()
 
     def _stack_state(self) -> tuple[tuple[int, bool, int], ...]:
-        return tuple(
-            (frame.position, frame.is_loop, frame.count) for frame in self.stack
-        )
+        return tuple((frame.position, frame.is_loop, frame.count) for frame in self.stack)
 
     def content(self) -> tuple[object, ...]:
-        """Return the rest of the track's state"""
+        """Return non-flow state for loop detection."""
         return (
             self.program,
             self.bank,
@@ -223,7 +215,7 @@ class Track:
 
 
 def _remaining(voice: Voice, now: float) -> float | None:
-    # Ignore floating-point noise when comparing loop states.
+    # Ignore rounding noise in control ramps when comparing loop snapshots.
     if voice.ends_at is None:
         return None
 
@@ -239,22 +231,19 @@ def held(track: Track, voice: Voice) -> bool:
 
 
 def stuck(track: Track) -> bool:
-    """Return whether a track can't go on by itself"""
+    """Report whether the track needs an external release or restart."""
     if not track.waits_for_notes:
         return track.wait < 0
 
-    # A track without notes stops waiting on the next tick
-    return bool(track.voices) and all(
-        _never_ends(track, voice) for voice in track.voices
-    )
+    # With no active notes a gate wait resumes on the next tick.
+    return bool(track.voices) and all(_never_ends(track, voice) for voice in track.voices)
 
 
 def idle_ticks(track: Track) -> int | None:
     if track.wait == 0 or track.waits_for_notes:
         return 0
 
-    # A wait runs out on the tick that counts it down to 0 and so does the
-    # length of a note, which is then released
+    # Waits and note lengths expire on the tick that decrements their counter to zero.
     idle = track.wait - 1 if track.wait > 0 else None
     for voice in track.voices:
         if voice.released or held(track, voice) or voice.length < 0:

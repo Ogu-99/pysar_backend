@@ -1,7 +1,15 @@
+"""Classify failures from parsing and editing sound resources.
+
+PysarCoreError is the common base for errors applications can report to users. FormatError and UnsupportedError can
+carry byte offsets. MmlError stores source-line diagnostics and InUseError identifies the objects preventing removal.
+"""
+
 from collections.abc import Sequence
 
 
 class PysarCoreError(Exception):
+    """Base for reportable library failures. Binary readers attach the nested field path in struct_path."""
+
     struct_path: tuple[str | int, ...] = ()
 
 
@@ -15,33 +23,32 @@ class _LocatedError(PysarCoreError):
 
 
 class FormatError(_LocatedError):
-    """Raised for malformed data"""
+    """The input violates its declared binary format."""
 
 
 class UnsupportedError(_LocatedError):
-    """Raised for valid data with a version or feature not supported yet"""
+    """The input uses a format feature this library cannot preserve."""
 
 
 class WriteError(PysarCoreError):
-    """Raised for data that can't be written i.e. a too large value"""
+    """The supplied data cannot be represented in the output format."""
 
 
 class MmlError(PysarCoreError):
-    """Raised for a malformed MML source. "mistakes" contains its line numbers and error messages."""
+    """MML source contains mistakes. mistakes holds one-based line numbers paired with diagnostic messages."""
 
     def __init__(self, mistakes: list[tuple[int, str]]) -> None:
         self.mistakes = list(mistakes)
-        lines = [f"Line {line}: {message}" for line, message in self.mistakes]
+        lines = [f"line {line}: {message}" for line, message in self.mistakes]
         super().__init__("\n".join(lines))
 
 
 class EditError(PysarCoreError):
-    """Raised for an edit that would leave the archive inconsistent."""
+    """The requested edit would leave inconsistent archive data."""
 
 
 class InUseError(EditError):
-    """Raised for removing an item that other items still use.
-       Use "users" to obtain the list of the elements using that item."""
+    """Removal is blocked by references. item identifies the target and users lists its referring objects."""
 
     def __init__(self, message: str, *, item: object, users: Sequence[object]) -> None:
         super().__init__(message)
@@ -50,16 +57,16 @@ class InUseError(EditError):
 
 
 class ProtectedError(EditError):
-    """Raised for an edit that safe mode refuses"""
+    """Safe mode prohibits the requested edit."""
 
 
 class NotFoundError(PysarCoreError):
-    """Raised when an element was not found"""
+    """A requested resource or archive item is absent."""
 
 
 class ArgumentError(PysarCoreError):
-    """Raised for invalid arguments"""
+    """A supplied application argument is outside the operation's accepted values."""
 
 
 class RenderError(PysarCoreError):
-    """Raised for sounds that can't play"""
+    """The selected sound cannot be rendered from the available resources."""

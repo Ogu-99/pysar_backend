@@ -8,14 +8,10 @@
 #include "codec/afc.h"
 #include "modules/buffer.h"
 
-//
-// Arguments
-//
-
 static int check_bits(int bits)
 {
     if (afc_frame_size(bits) == 0) {
-        PyErr_Format(PyExc_ValueError, "AFC residuals have 4 or 2 bits, not %d", bits);
+        PyErr_Format(PyExc_ValueError, "residual bits for AFC must be 2 or 4, got %d", bits);
         return -1;
     }
 
@@ -25,7 +21,7 @@ static int check_bits(int bits)
 static int parse_history(long long hist1, long long hist2, AfcHistory *history)
 {
     if (hist1 < INT16_MIN || hist1 > INT16_MAX || hist2 < INT16_MIN || hist2 > INT16_MAX) {
-        PyErr_SetString(PyExc_ValueError, "History samples have to fit into 16 bits");
+        PyErr_Format(PyExc_ValueError, "hist1=%lld and hist2=%lld must fit signed 16-bit samples", hist1, hist2);
         return -1;
     }
 
@@ -37,18 +33,19 @@ static int parse_history(long long hist1, long long hist2, AfcHistory *history)
 static int check_positions(const Py_buffer *data, Py_ssize_t sample_count, Py_ssize_t start_sample, int bits)
 {
     if (sample_count < 0 || start_sample < 0) {
-        PyErr_SetString(PyExc_ValueError, "Sample positions can't be negative");
+        PyErr_Format(PyExc_ValueError, "sample_count=%zd and start_sample=%zd must be nonnegative", sample_count,
+                     start_sample);
         return -1;
     }
 
     if (sample_count > PY_SSIZE_T_MAX / (Py_ssize_t)sizeof(int16_t)) {
-        PyErr_SetString(PyExc_OverflowError, "The decoded samples wouldn't fit into memory");
+        PyErr_Format(PyExc_OverflowError, "sample_count %zd exceeds the PCM allocation limit", sample_count);
         return -1;
     }
 
     size_t needed = afc_needed_size((size_t)start_sample, (size_t)sample_count, bits);
     if (sample_count > 0 && (size_t)data->len < needed) {
-        PyErr_Format(PyExc_ValueError, "%zd samples from sample %zd need %zu bytes, got %zd", sample_count,
+        PyErr_Format(PyExc_ValueError, "decoding %zd samples from sample %zd needs %zu bytes, got %zd", sample_count,
                      start_sample, needed, data->len);
         return -1;
     }
@@ -59,7 +56,7 @@ static int check_positions(const Py_buffer *data, Py_ssize_t sample_count, Py_ss
 static int16_t *copy_samples(const Py_buffer *pcm, size_t *sample_count)
 {
     if (pcm->len % (Py_ssize_t)sizeof(int16_t) != 0) {
-        PyErr_SetString(PyExc_ValueError, "PCM data has to be a whole number of 16-bit samples");
+        PyErr_Format(PyExc_ValueError, "byte count for PCM must be divisible by 2, got %zd", pcm->len);
         return NULL;
     }
 
@@ -76,10 +73,6 @@ static int16_t *copy_samples(const Py_buffer *pcm, size_t *sample_count)
 
     return samples;
 }
-
-//
-// Functions
-//
 
 static PyObject *decode(PyObject *module, PyObject *args, PyObject *kwargs)
 {
@@ -122,8 +115,7 @@ static PyObject *decode(PyObject *module, PyObject *args, PyObject *kwargs)
     afc_decode(bytes, (size_t)data.len, bits, (size_t)sample_count, (size_t)start_sample, &history, samples);
     Py_END_ALLOW_THREADS
 
-    PyObject *pcm =
-        PyBytes_FromStringAndSize((const char *)samples, sample_count * (Py_ssize_t)sizeof(int16_t));
+    PyObject *pcm = PyBytes_FromStringAndSize((const char *)samples, sample_count * (Py_ssize_t)sizeof(int16_t));
     if (pcm != NULL) {
         result = Py_BuildValue("(NLL)", pcm, (long long)history.hist1, (long long)history.hist2);
     }
@@ -146,8 +138,8 @@ static PyObject *encode(PyObject *module, PyObject *args, PyObject *kwargs)
     long long hist2 = 0;
     int closely = 0;
     Py_ssize_t plain_frame = -1;
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*|iLLpn:encode", keywords, &pcm, &bits, &hist1, &hist2,
-                                     &closely, &plain_frame)) {
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*|iLLpn:encode", keywords, &pcm, &bits, &hist1, &hist2, &closely,
+                                     &plain_frame)) {
         return NULL;
     }
 
@@ -189,10 +181,6 @@ done:
     return result;
 }
 
-//
-// Module
-//
-
 static PyMethodDef methods[] = {
     {"decode", (PyCFunction)(void (*)(void))decode, METH_VARARGS | METH_KEYWORDS, NULL},
     {"encode", (PyCFunction)(void (*)(void))encode, METH_VARARGS | METH_KEYWORDS, NULL},
@@ -202,6 +190,8 @@ static PyMethodDef methods[] = {
 static struct PyModuleDef module_definition = {
     .m_base = PyModuleDef_HEAD_INIT,
     .m_name = "pysar_core.codec._afc",
+    .m_doc = "Convert JAudio AFC samples.\n\n"
+             "The Python afc module supplies container adapters. Native calls copy inputs before releasing the GIL.",
     .m_size = 0,
     .m_methods = methods,
 };

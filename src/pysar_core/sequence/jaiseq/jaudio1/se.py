@@ -1,3 +1,9 @@
+"""Discover sound-effect entry points in JAudio1 sequence engines.
+
+read_se_engine() follows the engine tracks and jump tables using the archive's category counts. SeEngine turns a sound
+ID into a sequence entry and a PortRequest. It preserves the game-side protocol needed to trigger that sound.
+"""
+
 from collections import Counter
 from collections.abc import Mapping
 from collections.abc import Sequence as Items
@@ -8,13 +14,7 @@ from typing import Any
 from pysar_core.binary import Buffer
 from pysar_core.errors import FormatError
 from pysar_core.sequence.commands import Command
-from pysar_core.sequence.jaiseq.bytecode import (
-    Sequence,
-    decode_placed,
-    decode_to_tables,
-    ends_flow,
-    references_of,
-)
+from pysar_core.sequence.jaiseq.bytecode import Sequence, decode_placed, decode_to_tables, ends_flow, references_of
 from pysar_core.sequence.jaiseq.commands import Instruction, Item, JumpTable, Register
 from pysar_core.sequence.jaiseq.dialect import JaiDialect
 from pysar_core.sequence.jaiseq.jaudio1.dialect import JAUDIO1
@@ -66,7 +66,7 @@ class SeEngine:
         counts = self.counts()
         path = self.tracks[category] if 0 <= category < len(self.tracks) else None
         if path is None or not 0 <= index < counts[category]:
-            raise ValueError(f"The SE engine has no sound effect {category}/{index}.")
+            raise ValueError(f"sound-effect engine has no sound at category {category!r} and index {index!r}")
 
         used = self.ports[category] if category < len(self.ports) else JAI_PORTS
         ports = {used.delay: delay, used.fx_line: fx_line, used.index: index}
@@ -79,11 +79,7 @@ class SeEngine:
 
 
 def read_se_engine(
-    data: Buffer,
-    counts: Items[int],
-    start: int = 0,
-    channels: Items[int] | None = None,
-    dialect: JaiDialect = JAUDIO1,
+    data: Buffer, counts: Items[int], start: int = 0, channels: Items[int] | None = None, dialect: JaiDialect = JAUDIO1
 ) -> SeEngine:
     labels = {START: start}
 
@@ -117,9 +113,7 @@ class _Code:
 
 
 def _first_tracks(
-    found: list[tuple[tuple[int, ...], _Code]],
-    counts: Items[int],
-    channels: Items[int] | None,
+    found: list[tuple[tuple[int, ...], _Code]], counts: Items[int], channels: Items[int] | None
 ) -> dict[int, tuple[tuple[int, ...], JumpTable]]:
     tables = {path: code.table for path, code in found if code.table is not None}
     wanted = [category for category, count in enumerate(counts) if count]
@@ -142,7 +136,7 @@ def _first_tracks(
             ordered.append((path, table))
 
     if len(ordered) < len(wanted):
-        raise FormatError(f"The SE engine has {len(ordered)} categories, not {len(wanted)}")
+        raise FormatError(f"sound-effect engine has {len(ordered)} categories, expected {len(wanted)}")
 
     return dict(zip(wanted, ordered, strict=False))
 

@@ -5,7 +5,7 @@
 #include "jaudio/jaudio2_oscillator.h"
 #include <stdint.h>
 
-#define JAUDIO2_AUTO_MIXER       0xFFFF
+#define JAUDIO2_AUTO_MIXER 0xFFFF
 
 typedef struct {
     float phase;
@@ -42,17 +42,16 @@ typedef struct {
 void jaudio2_voice_start(Jaudio2Voice *voice, const JaudioNote *note, const JaudioTrack *track);
 
 void jaudio2_voice_set_oscillators(Jaudio2Voice *voice, const TableOscillatorData *oscillators, int count,
-                                  uint16_t direct_release, uint16_t stop_release);
+                                   uint16_t direct_release, uint16_t stop_release);
 
 void jaudio2_voice_release(Jaudio2Voice *voice, const JaudioTrack *track, uint16_t direct_release);
 
 const JaudioTrack *jaudio2_voice_track(const Jaudio2Voice *voice, const JaudioTrack *track);
 
 int jaudio2_voice_update(Jaudio2Voice *voice, const JaudioTrack *track, const Jaudio2System *system, float pitch,
-                        float semitones, float envelope, JaudioFrame *frame);
+                         float semitones, float envelope, JaudioFrame *frame);
 
-void jaudio2_voice_mix(Jaudio2Voice *voice, const Jaudio2System *system, const float *samples, int count,
-                      float *out);
+void jaudio2_voice_mix(Jaudio2Voice *voice, const Jaudio2System *system, const float *samples, int count, float *out);
 
 float jaudio2_pow2(float x);
 

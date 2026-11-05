@@ -32,9 +32,8 @@ static double gate_subframes(JaiTrack *track, int64_t ticks)
     return jai_f32(time / step);
 }
 
-static void note_event(JaiCore *core, int32_t slot, JaiNote *note, int64_t number, int64_t key,
-                       int64_t velocity, int has_length, int64_t length, int has_sweep, int64_t up,
-                       int64_t subframes)
+static void note_event(JaiCore *core, int32_t slot, JaiNote *note, int64_t number, int64_t key, int64_t velocity,
+                       int has_length, int64_t length, int has_sweep, int64_t up, int64_t subframes)
 {
     JaiTrack *track = track_of(core, slot);
     memset(note, 0, sizeof(*note));
@@ -96,8 +95,7 @@ static int start_note(JaiCore *core, int32_t slot, int index, int64_t key, int64
     event.tick = core->tick;
     event.time = core->time;
     event.track = track_of(core, slot)->path;
-    note_event(core, slot, &event.u.note, number, key, velocity, has_length, length, has_sweep, up,
-               subframes);
+    note_event(core, slot, &event.u.note, number, key, velocity, has_length, length, has_sweep, up, subframes);
     JaiVoice voice;
     int plays;
     if (jai_python_voice_info(core, &event, &voice, &plays) < 0) {
@@ -184,8 +182,7 @@ int jai2_note_on(JaiCore *core, int32_t slot, int64_t index, int64_t key, int64_
         return jai_warn(core, slot, "A track has no note %lld", (long long)index);
     }
 
-    if (index == JAI_GATE_SLOT &&
-        jai_warn(core, slot, "A note-on on voice 0 takes the place of the gate note") < 0) {
+    if (index == JAI_GATE_SLOT && jai_warn(core, slot, "A note-on on voice 0 takes the place of the gate note") < 0) {
         return JAI_FAILED;
     }
 
@@ -216,8 +213,7 @@ static int go_on(JaiCore *core, int32_t slot, int64_t number, int64_t key, int64
         return JAI_FAILED;
     }
 
-    note_event(core, slot, &event->u.note, number, key, velocity, has_length, length, has_sweep, up,
-               subframes);
+    note_event(core, slot, &event->u.note, number, key, velocity, has_length, length, has_sweep, up, subframes);
     event->u.note.continues = 1;
     JaiVoice *voice = jai_voice(core, number);
     if (voice != NULL) {
@@ -244,14 +240,14 @@ int jai2_gate_on(JaiCore *core, int32_t slot, int64_t key, int64_t velocity, int
             return JAI_FAILED;
         }
 
-        if (!jai_is_muted(core, slot) && start_note(core, slot, JAI_GATE_SLOT, start & U8, velocity, timer,
-                                                    timer != 0, ticks, sweeps, up, subframes) < 0) {
+        if (!jai_is_muted(core, slot) && start_note(core, slot, JAI_GATE_SLOT, start & U8, velocity, timer, timer != 0,
+                                                    ticks, sweeps, up, subframes) < 0) {
             return JAI_FAILED;
         }
     } else {
         int64_t number = track->slots[JAI_GATE_SLOT];
-        if (number && go_on(core, slot, number, start & U8, velocity, timer, timer != 0, ticks, sweeps, up,
-                            subframes) < 0) {
+        if (number &&
+            go_on(core, slot, number, start & U8, velocity, timer, timer != 0, ticks, sweeps, up, subframes) < 0) {
             return JAI_FAILED;
         }
     }

@@ -1,7 +1,7 @@
-"""Adapt JAudio1 resources to playable sounds and editable banks.
+"""Connect JAudio1 resources to the shared sound API.
 
-The sound registry selects this adapter for Family.JAUDIO1. Sequences use the JAudio1 dialect and streams use AFC files.
-The AW wave readers are shared with jaudio2 because both generations use the same sample container.
+The family registry uses this adapter for JAudio1 sequences and AFC streams. AW sample readers are shared with jaudio2
+because both generations use that container.
 """
 
 from collections.abc import Sequence
@@ -33,22 +33,18 @@ from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, Stream
 from pysar_core.sounds.wave_sounds import WaveSoundData
 from pysar_core.sounds.waves import DSP_ADPCM, Waves
 
-NO_BANK_WRITING = "Individual JAudio1 programs cannot be edited yet. Import a SoundFont into the bank instead."
-NO_NEW_WAVE_ARCHIVES = "Creating JAudio1 wave archives requires their wave systems and is not supported yet."
-NOT_SEQUENCES = "Only BMS files hold JAudio1's sequences."
-NO_WAVE_SOUNDS = "JAudio1 has no wave sounds."
-# The label of a BMS file's start.
+NO_BANK_WRITING = "individual JAudio1 programs cannot be edited. Import a SoundFont into the bank"
+NO_NEW_WAVE_ARCHIVES = "creating JAudio1 wave archives requires their wave systems and is not supported"
+NOT_SEQUENCES = "expected BMS data for a JAudio1 sequence"
+NO_WAVE_SOUNDS = "wave sounds are not supported by JAudio1"
 START_LABEL = "start"
-
-
-#
-# Banks
-#
 
 
 def waves_of(contents: Any, stored: Any) -> Waves:
     if not isinstance(contents, ibnk0.Ibnk0) or not isinstance(stored, WaveSystemsData):
-        raise TypeError("JAudio1 banks require an IBNK and their wave-system data.")
+        raise TypeError(
+            f"expected JAudio1 IBNK and wave-system data, got {type(contents).__name__} and {type(stored).__name__}"
+        )
 
     return NumberedWaves(stored)
 
@@ -59,7 +55,7 @@ def bank_instruments(contents: object) -> list[Any] | None:
 
 def bank_of(bank: Any, waves: Waves) -> Bank:
     if not isinstance(waves, NumberedWaves):
-        raise TypeError("JAudio1 banks require the waves of their wave systems.")
+        raise TypeError(f"expected NumberedWaves for a JAudio1 bank, got {type(waves).__name__}")
 
     return jaudio1_banks.bank_of(bank, waves)
 
@@ -79,11 +75,6 @@ def zone_areas(contents: Any, number: int) -> list[Area]:
     return []
 
 
-#
-# Waves
-#
-
-
 def wave_archive_files(contents: object) -> list[bytes | memoryview] | None:
     return None
 
@@ -96,11 +87,6 @@ def write_bank(bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, cl
     return jaudio1_writing.write_bank(bank, target, sample_format=sample_format, closely=closely)
 
 
-#
-# Sequences
-#
-
-
 def sequence_of(sequence: Any) -> jaiseq.Sequence:
     if not isinstance(sequence, bms.Bms):
         raise UnsupportedError(NOT_SEQUENCES)
@@ -110,15 +96,12 @@ def sequence_of(sequence: Any) -> jaiseq.Sequence:
 
 def write_sequence(sequence: AnySequence, target: Target) -> bytes:
     if not isinstance(sequence, jaiseq.Sequence) or sequence.dialect.generation != 1:
-        raise UnsupportedError("JAudio1 files require a JAudio1 JaiSeq sequence.")
+        raise UnsupportedError(
+            f"sequences for JAudio1 require the JAudio1 sequence dialect, got {sequence.dialect.name!r}"
+        )
 
     data, _ = jaiseq.encode(sequence)
     return data
-
-
-#
-# Wave sounds, which JAudio1 doesn't have
-#
 
 
 class _NoWaveSoundEntry:
@@ -140,11 +123,6 @@ def wave_sound_data_of(data: Any, waves: Waves) -> WaveSoundData:
     raise UnsupportedError(NO_WAVE_SOUNDS)
 
 
-#
-# Streams
-#
-
-
 def stream_layout(data: Buffer) -> StreamLayout:
     stream = afc.read(data)
     return StreamLayout(Family.JAUDIO1, Platform.GAMECUBE, afc.CHANNELS, stream_tracks(stream))
@@ -160,7 +138,7 @@ def stream_tracks(stream: afc.AfcStream) -> list[StreamTrack]:
 
 def keep_channels(stream: afc.AfcStream, channels: Sequence[int]) -> afc.AfcStream:
     if tuple(channels) != tuple(range(afc.CHANNELS)):
-        raise UnsupportedError("AFC streams must keep both channels in their original order.")
+        raise UnsupportedError(f"channel order for AFC must be (0, 1). Got {tuple(channels)!r}")
 
     return stream
 

@@ -1,3 +1,9 @@
+"""Read and write JAudio2 sound category tables.
+
+read() preserves section and group structure together with typed sound records. write() rebuilds that structure.
+The table links sequence and stream IDs to playback settings.
+"""
+
 import bisect
 from collections import Counter
 from dataclasses import dataclass, field
@@ -33,11 +39,6 @@ ITEM_FIELDS_SIZE = 0x0C
 ITEM_ALIGNMENT = 4
 
 ITEM_SIZES = {0x10: 0x14, 0x20: 0x0C, 0x30: 0x10}
-
-
-#
-# Structs
-#
 
 
 class SeSound(Struct, size=0x06):
@@ -123,23 +124,18 @@ def is_bst(data: Buffer) -> bool:
     return bytes(data[: len(MAGIC)]) == MAGIC
 
 
-#
-# Reading
-#
-
-
 def read(data: Buffer, *, check: bool = True) -> Bst:
     if not is_bst(data):
-        raise FormatError("Not a BST: it doesn't start with 'BST '")
+        raise FormatError("not a BST: it doesn't start with 'BST '")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     header = reader.unpack_at(0, HEADER_FORMAT)
     _, reserved, version, reserved_2, root, reserved_3 = header
     if version != VERSION:
-        raise UnsupportedError(f"BSTs of version {version} aren't supported")
+        raise UnsupportedError(f"bsts of version {version} aren't supported")
 
     if any(reserved + reserved_2 + reserved_3):
-        raise UnsupportedError("BSTs with reserved bytes that aren't zero aren't supported")
+        raise UnsupportedError("bsts with reserved bytes that aren't zero aren't supported")
 
     sections = [_read_offsets(reader, offset) for offset in _read_offsets(reader, root)]
     groups = [_read_group(reader, offset) for offsets in sections for offset in offsets]
@@ -155,7 +151,7 @@ def read(data: Buffer, *, check: bool = True) -> Bst:
         bst.sections.append(section)
 
     if check and write(bst) != bytes(data):
-        raise UnsupportedError("BSTs laid out otherwise aren't supported")
+        raise UnsupportedError("bsts laid out otherwise aren't supported")
 
     return bst
 
@@ -205,17 +201,12 @@ class _Extents:
         return min(common, self.size - offset)
 
 
-def _group(
-    reader: BinaryReader,
-    word: int,
-    items: list[tuple[int, int]],
-    sizes: _Extents,
-) -> BstGroup:
+def _group(reader: BinaryReader, word: int, items: list[tuple[int, int]], sizes: _Extents) -> BstGroup:
     group = BstGroup()
     if word:
         extent = sizes.extent(word)
         if extent is None or not 0 < word < reader.size:
-            raise UnsupportedError("BST groups whose word points at nothing aren't supported")
+            raise UnsupportedError("bst groups whose word points at nothing aren't supported")
 
         group.data = reader.bytes_at(word, extent)
 
@@ -238,18 +229,18 @@ def _read_sound(reader: BinaryReader, kind: int, offset: int, sizes: _Extents) -
         return StreamSound(stream.priority, stream.volume, stream.channel_ctrl, path)
 
     if kind & STANDARD_BIT:
-        raise UnsupportedError(f"BST sounds of the type 0x{kind:02X} aren't supported")
+        raise UnsupportedError(f"bst sounds of the type 0x{kind:02X} aren't supported")
 
     size = sizes.record_size(kind, offset)
     if size < ITEM_FIELDS_SIZE:
-        raise UnsupportedError(f"BST sounds of the type 0x{kind:02X} shorter than 12 bytes aren't supported", offset=offset)
+        raise UnsupportedError(
+            f"bst sounds of the type 0x{kind:02X} shorter than 12 bytes aren't supported", offset=offset
+        )
 
     fields = reader.unpack_at(offset, ITEM_FORMAT)
     priority, priority_2, resource_id, sw_bit, volume, p_track, seq_id = fields
     rest = reader.bytes_at(offset + ITEM_FIELDS_SIZE, size - ITEM_FIELDS_SIZE)
-    return TableItem(
-        kind, priority, priority_2, resource_id, sw_bit, volume, p_track, seq_id, rest
-    )
+    return TableItem(kind, priority, priority_2, resource_id, sw_bit, volume, p_track, seq_id, rest)
 
 
 def _read_offsets(reader: BinaryReader, position: int) -> list[int]:
@@ -260,11 +251,6 @@ def _read_offsets(reader: BinaryReader, position: int) -> list[int]:
 
 def check_layout(data: Buffer) -> None:
     read(data)
-
-
-#
-# Writing
-#
 
 
 def write(bst: Bst) -> bytes:
@@ -286,9 +272,7 @@ def write(bst: Bst) -> bytes:
         writer.u32(len(group.sounds))
         word = writer.reserve("I")
         writer.fill(word, 0)
-        groups.append(
-            (group, word, [(sound, writer.reserve("I")) for sound in group.sounds])
-        )
+        groups.append((group, word, [(sound, writer.reserve("I")) for sound in group.sounds]))
 
     path_slots = []
     for group, word, sound_slots in groups:
@@ -317,7 +301,7 @@ def _write_sound(writer: BinaryWriter, sound: Sound, slot: Slot) -> list[tuple[s
 
     start = writer.pos
     if start > OFFSET_MASK:
-        raise WriteError("BSTs hold at most 16 MiB of sounds")
+        raise WriteError("bsts hold at most 16 MiB of sounds")
 
     writer.fill(slot, type_of(sound) << TYPE_SHIFT | start)
     if isinstance(sound, TableItem):
@@ -335,7 +319,7 @@ def _write_sound(writer: BinaryWriter, sound: Sound, slot: Slot) -> list[tuple[s
 
 def _write_item(writer: BinaryWriter, item: TableItem) -> None:
     if not 0 <= item.type <= 0xFF or item.type & STANDARD_BIT:
-        raise WriteError(f"BST sounds of the type 0x{item.type:X} have no TableItem")
+        raise WriteError(f"bst sounds of the type 0x{item.type:X} have no TableItem")
 
     fields = (
         item.priority,

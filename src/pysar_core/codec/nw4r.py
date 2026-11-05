@@ -1,3 +1,9 @@
+"""Encode and decode Wii wave and stream audio.
+
+Wave helpers support standalone RWAV files and embedded samples. Stream helpers cover beta RSTM layouts and later files
+with separate seek histories.
+"""
+
 import copy
 from array import array
 from collections.abc import Iterator, Sequence
@@ -19,30 +25,13 @@ from pysar_core.codec.channels import (
 )
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
 from pysar_core.formats.nw4r.adpcm import AdpcmLoopParam, AdpcmParam, AdpcmParamSet
-from pysar_core.formats.nw4r.rstm import (
-    ADPC_BLOCK,
-    VERSIONS,
-    BlockHistory,
-    Rstm,
-    StrmDataInfo,
-    TrackInfo,
-    TrackInfoEx,
-)
-from pysar_core.formats.nw4r.rwav import (
-    FORMAT_ADPCM,
-    FORMAT_PCM8,
-    FORMAT_PCM16,
-    Rwav,
-    WaveChannelInfo,
-    WaveInfo,
-)
+from pysar_core.formats.nw4r.rstm import ADPC_BLOCK, VERSIONS, BlockHistory, Rstm, StrmDataInfo, TrackInfo, TrackInfoEx
+from pysar_core.formats.nw4r.rwav import FORMAT_ADPCM, FORMAT_PCM8, FORMAT_PCM16, Rwav, WaveChannelInfo, WaveInfo
 from pysar_core.platform import ByteOrder
 from pysar_core.versions import Version
 
 STREAM_BLOCK_SIZE = 0x2000
-STREAM_BLOCK_SAMPLES = (
-    STREAM_BLOCK_SIZE // dsp_adpcm.FRAME_SIZE * dsp_adpcm.SAMPLES_PER_FRAME
-)
+STREAM_BLOCK_SAMPLES = STREAM_BLOCK_SIZE // dsp_adpcm.FRAME_SIZE * dsp_adpcm.SAMPLES_PER_FRAME
 LAST_BLOCK_ALIGNMENT = 0x20
 
 BETA_BLOCK_SIZE = 0x800
@@ -52,11 +41,6 @@ BETA_MAX_CHANNELS = BETA_BLOCK_HEADER_SIZE // size_of(BlockHistory)
 PCM_SAMPLE_SIZES = {FORMAT_PCM16: PCM16_SAMPLE_SIZE, FORMAT_PCM8: PCM8_SAMPLE_SIZE}
 
 RAW_WAVE_ALIGNMENT = 0x20
-
-
-#
-# Waves
-#
 
 
 def sample_at_address(sample_format: int, address: int) -> int:
@@ -120,9 +104,7 @@ def encode_wave(audio: Audio, *, sample_format: int = FORMAT_ADPCM, closely: boo
     data = bytearray()
     channels = []
     if sample_format == FORMAT_ADPCM:
-        encoded = dsp_adpcm.encode_channels(
-            audio.channels, loop_start=loop_start, closely=closely
-        )
+        encoded = dsp_adpcm.encode_channels(audio.channels, loop_start=loop_start, closely=closely)
         for channel in encoded:
             params = _adpcm_param_set(channel)
             channels.append(WaveChannelInfo(len(data), adpcm_param_set=params))
@@ -132,7 +114,7 @@ def encode_wave(audio: Audio, *, sample_format: int = FORMAT_ADPCM, closely: boo
             channels.append(WaveChannelInfo(len(data)))
             data += _encode_pcm(sample_format, samples)
     else:
-        raise UnsupportedError(f"Unknown sample format {sample_format}")
+        raise UnsupportedError(f"unsupported Wii sample format {sample_format!r}")
 
     first_sample = loop_start if loop_start is not None else 0
     last_sample = audio.sample_count - 1
@@ -147,17 +129,12 @@ def encode_wave(audio: Audio, *, sample_format: int = FORMAT_ADPCM, closely: boo
     return Rwav(info, bytes(data))
 
 
-#
-# Waves that files describe themselves
-#
-
-
 def embedded_wave(info: WaveInfo, samples: Buffer) -> Rwav:
     with memoryview(samples).cast("B") as stored:
         start = info.data_location
         end = start + wave_size(info)
         if end > len(stored):
-            raise FormatError(f"Wave exceeds reported length of 0x{len(stored):X} bytes")
+            raise FormatError(f"wave byte range {start}:{end} exceeds {len(stored)} stored bytes")
 
         return Rwav(copy.deepcopy(info), bytes(stored[start:end]))
 
@@ -182,7 +159,7 @@ def pack_waves(waves: Sequence[Rwav]) -> tuple[list[WaveInfo], bytes]:
             offset = channel.channel_data_offset
             stored = data[offset : offset + size]
             if len(stored) < size:
-                raise WriteError("A channel of a wave holds fewer samples than it plays")
+                raise WriteError(f"wave channel at byte {offset} has {len(stored)} bytes, expected {size}")
 
             channels.append(replace(channel, channel_data_offset=end - start))
             parts.append(stored)
@@ -198,11 +175,6 @@ def pack_waves(waves: Sequence[Rwav]) -> tuple[list[WaveInfo], bytes]:
 
 def _channel_size(info: WaveInfo) -> int:
     return _byte_count(info.format, wave_sample_count(info))
-
-
-#
-# Streams
-#
 
 
 def stream_sample_count(stream: Rstm) -> int:
@@ -230,7 +202,7 @@ def decode_stream(stream: Rstm) -> Audio:
 
 def stream_blocks(stream: Rstm, first_block: int = 0) -> Iterator[list[SampleArray]]:
     if not 0 <= first_block <= stream.info.num_blocks:
-        raise ValueError(f"The stream has no block {first_block}")
+        raise ValueError(f"first_block must be between 0 and {stream.info.num_blocks}, got {first_block!r}")
 
     if ADPC_BLOCK.available_in(stream.version):
         return _decode_blocks(stream, first_block)
@@ -248,8 +220,7 @@ def _decode_blocks(stream: Rstm, first_block: int) -> Iterator[list[SampleArray]
         histories = _read_histories(stream, first_block)
 
     decoders = [
-        _decoder(info.format, params, history)
-        for params, history in zip(stream.channels, histories, strict=True)
+        _decoder(info.format, params, history) for params, history in zip(stream.channels, histories, strict=True)
     ]
 
     sample_data = memoryview(stream.sample_data)
@@ -271,7 +242,7 @@ def _decode_blocks(stream: Rstm, first_block: int) -> Iterator[list[SampleArray]
 def _read_histories(stream: Rstm, block: int) -> list[History]:
     entry_size = stream.info.adpcm_data_size
     if entry_size != size_of(BlockHistory):
-        raise UnsupportedError(f"ADPC entries of {entry_size} bytes aren't supported")
+        raise UnsupportedError(f"entry size for ADPC is {entry_size!r} bytes, expected {size_of(BlockHistory)}")
 
     histories = []
     first = block * stream.channel_count
@@ -286,12 +257,8 @@ def _read_histories(stream: Rstm, block: int) -> list[History]:
 def encode_stream(audio: Audio, version: Version = VERSIONS.newest, *, closely: bool = False) -> Rstm:
     check_writable(audio, "stream")
     loop_start = audio.loop[0] if audio.loop is not None else None
-    encoded = dsp_adpcm.encode_channels(
-        audio.channels, loop_start=loop_start, closely=closely
-    )
-    channels: list[AdpcmParamSet | None] = [
-        _adpcm_param_set(channel) for channel in encoded
-    ]
+    encoded = dsp_adpcm.encode_channels(audio.channels, loop_start=loop_start, closely=closely)
+    channels: list[AdpcmParamSet | None] = [_adpcm_param_set(channel) for channel in encoded]
 
     if not ADPC_BLOCK.available_in(version):
         return _beta_stream(audio, encoded, channels, version)
@@ -310,14 +277,12 @@ def encode_stream(audio: Audio, version: Version = VERSIONS.newest, *, closely: 
 
 
 def _beta_stream(
-    audio: Audio,
-    encoded: list[dsp_adpcm.Encoded],
-    channels: list[AdpcmParamSet | None],
-    version: Version,
+    audio: Audio, encoded: list[dsp_adpcm.Encoded], channels: list[AdpcmParamSet | None], version: Version
 ) -> Rstm:
     if len(encoded) > BETA_MAX_CHANNELS:
-        message = f"RSTM version {version} streams have {BETA_MAX_CHANNELS} channels"
-        raise UnsupportedError(f"{message} at most, not {len(encoded)}")
+        raise UnsupportedError(
+            f"streams with RSTM version {version} support at most {BETA_MAX_CHANNELS} channels, got {len(encoded)}"
+        )
 
     info = _stream_info(audio, BETA_BLOCK_SIZE)
     info.block_header_offset = BETA_BLOCK_HEADER_SIZE
@@ -353,16 +318,12 @@ def stereo_tracks(channel_count: int) -> list[TrackInfo | TrackInfoEx]:
 
 
 def _block_histories(channels: list[dsp_adpcm.Encoded], block_count: int) -> bytes:
-    decoded = [
-        dsp_adpcm.decode(channel.data, channel.coefficients, channel.sample_count)
-        for channel in channels
-    ]
+    decoded = [dsp_adpcm.decode(channel.data, channel.coefficients, channel.sample_count) for channel in channels]
 
     writer = BinaryWriter(ByteOrder.BIG)
     for block in range(block_count):
         start = block * STREAM_BLOCK_SAMPLES
         for samples in decoded:
-            # Nothing comes before the first block
             if start:
                 BlockHistory(samples[start - 1], samples[start - 2]).write(writer)
             else:
@@ -372,6 +333,7 @@ def _block_histories(channels: list[dsp_adpcm.Encoded], block_count: int) -> byt
 
 
 def _beta_block_headers(audio: Audio, block_count: int) -> list[bytes]:
+    # Nintendo's beta tool uses byte offsets into the source PCM for these histories. Preserve its output layout.
     headers = []
     for block in range(block_count):
         writer = BinaryWriter(ByteOrder.BIG)
@@ -387,11 +349,7 @@ def _beta_block_headers(audio: Audio, block_count: int) -> list[bytes]:
     return headers
 
 
-def _interleave(
-    channels: list[dsp_adpcm.Encoded],
-    info: StrmDataInfo,
-    headers: list[bytes] | None = None,
-) -> bytes:
+def _interleave(channels: list[dsp_adpcm.Encoded], info: StrmDataInfo, headers: list[bytes] | None = None) -> bytes:
     parts = []
     for block in range(info.num_blocks):
         if headers is not None:
@@ -401,23 +359,15 @@ def _interleave(
         is_last = block == info.num_blocks - 1
         size = info.last_block_size if is_last else info.block_size
         padded_size = info.last_block_padded_size if is_last else info.block_size
-        parts.extend(
-            channel.data[start : start + size].ljust(padded_size, b"\0")
-            for channel in channels
-        )
+        parts.extend(channel.data[start : start + size].ljust(padded_size, b"\0") for channel in channels)
 
     return b"".join(parts)
-
-
-#
-# Helpers
-#
 
 
 def _decoder(sample_format: int, params: AdpcmParamSet | None, history: History | None = None) -> ChannelDecoder:
     if sample_format == FORMAT_ADPCM:
         if params is None:
-            raise FormatError("A DSP-ADPCM channel has no ADPCM parameters")
+            raise FormatError("channel in DSP-ADPCM audio is missing its predictor parameters")
 
         param = params.adpcm_param
         start = (param.yn1, param.yn2) if history is None else history
@@ -425,7 +375,7 @@ def _decoder(sample_format: int, params: AdpcmParamSet | None, history: History 
 
     sample_size = PCM_SAMPLE_SIZES.get(sample_format)
     if sample_size is None:
-        raise UnsupportedError(f"Unknown sample format {sample_format}")
+        raise UnsupportedError(f"unsupported Wii sample format {sample_format!r}")
 
     return PcmDecoder(sample_size, ByteOrder.BIG)
 
@@ -447,7 +397,7 @@ def _sample_count(sample_format: int, size: int) -> int:
 def _pcm_sample_size(sample_format: int) -> int:
     sample_size = PCM_SAMPLE_SIZES.get(sample_format)
     if sample_size is None:
-        raise UnsupportedError(f"Unknown sample format {sample_format}")
+        raise UnsupportedError(f"unsupported Wii sample format {sample_format!r}")
 
     return sample_size
 
@@ -463,13 +413,6 @@ def _adpcm_param_set(encoded: dsp_adpcm.Encoded) -> AdpcmParamSet:
     start = encoded.initial_state
     loop = encoded.loop_state if encoded.loop_state is not None else start
     return AdpcmParamSet(
-        adpcm_param=AdpcmParam(
-            coef=encoded.coefficients,
-            pred_scale=start.predictor_scale,
-        ),
-        adpcm_loop_param=AdpcmLoopParam(
-            loop_pred_scale=loop.predictor_scale,
-            loop_yn1=loop.hist1,
-            loop_yn2=loop.hist2,
-        ),
+        adpcm_param=AdpcmParam(coef=encoded.coefficients, pred_scale=start.predictor_scale),
+        adpcm_loop_param=AdpcmLoopParam(loop_pred_scale=loop.predictor_scale, loop_yn1=loop.hist1, loop_yn2=loop.hist2),
     )

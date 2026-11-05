@@ -1,5 +1,5 @@
-"""Read binary formats used by JAudio1 and JAudio2.
+"""Describe binary resources shared by JAudio generations.
 
-Modules are named for their on-disk formats. Some formats belong to one generation. AW samples and WSYS metadata are
-shared. IBNK version numbers describe file layouts and do not uniquely identify the JAudio generation.
+Each submodule follows an on-disk format. AW data and WSYS metadata serve both generations.
+IBNK layout versions do not identify the JAudio generation on their own.
 """

@@ -83,9 +83,8 @@ void render_track_reset(Track *track);
 
 void render_jaudio1_system(RenderEngine *engine);
 void render_jaudio1_start(RenderEngine *engine, Voice *voice, const RenderNote *note);
-void render_jaudio1_set_oscillators(RenderEngine *engine, Voice *voice,
-                                    const TableOscillatorData *oscillators, int count,
-                                    uint16_t direct_release);
+void render_jaudio1_set_oscillators(RenderEngine *engine, Voice *voice, const TableOscillatorData *oscillators,
+                                    int count, uint16_t direct_release);
 void render_jaudio1_continue(Voice *voice, const RenderNote *note);
 void render_jaudio1_release(Voice *voice, int release);
 int render_jaudio1_update(RenderEngine *engine, Voice *voice);
