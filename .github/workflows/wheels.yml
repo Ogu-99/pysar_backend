@@ -1,0 +1,272 @@
+name: Wheels
+
+on:
+  workflow_dispatch:
+    inputs:
+      destination:
+        description: Where to send the built distributions
+        type: choice
+        required: true
+        default: build
+        options:
+          - build
+          - testpypi
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wheels-${{ github.ref }}-${{ inputs.destination || 'pypi' }}
+  cancel-in-progress: false
+
+jobs:
+  source:
+    name: Validate release and build source distribution
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Install packaging tools
+        run: python -m pip install build twine
+
+      - name: Check release version
+        id: version
+        shell: python
+        run: |
+          import json
+          import os
+          import runpy
+          from pathlib import Path
+
+          from packaging.version import Version
+
+          version = runpy.run_path("src/pysar_core/_version.py")["__version__"]
+          parsed = Version(version)
+          if str(parsed) != version or parsed.local is not None:
+              raise ValueError(f"expected a normalized public version, got {version!r}")
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          if os.environ["GITHUB_EVENT_NAME"] == "release":
+              release = event["release"]
+              if release["tag_name"] != f"v{version}":
+                  raise ValueError(f"release tag {release['tag_name']!r} does not match version {version!r}")
+              if parsed.is_devrelease:
+                  raise ValueError(f"development version {version!r} cannot be published as a GitHub release")
+              if release["prerelease"] != parsed.is_prerelease:
+                  raise ValueError(f"GitHub pre-release setting does not match version {version!r}")
+
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"version={version}\n")
+
+      - name: Prepare installed-package validation
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/validate-wheel.py" <<'PY'
+          import importlib
+          import json
+          import pkgutil
+          import shutil
+          import subprocess
+          from importlib.metadata import version
+
+          import pysar_core
+          from pysar_core.formats import lz, yaz0
+
+          assert pysar_core.__version__ == version("pysar-core")
+          for module in pkgutil.walk_packages(pysar_core.__path__, pysar_core.__name__ + "."):
+              if not module.name.endswith(".__main__"):
+                  importlib.import_module(module.name)
+
+          for name in (
+              "codec._afc",
+              "codec._kernels",
+              "codec._opus",
+              "formats._lz",
+              "formats._yaz0",
+              "sequence._clock",
+              "sequence.jaiseq._core",
+              "rendering._engine",
+          ):
+              importlib.import_module("pysar_core." + name)
+
+          payload = bytes(range(256)) * 4
+          for codec in (lz, yaz0):
+              assert codec.decompress(codec.compress(payload)) == payload
+
+          executable = shutil.which("pysar-core-host")
+          assert executable is not None
+          request = {"jsonrpc": "2.0", "id": 1, "method": "workspace.archives", "params": {}}
+          result = subprocess.run(
+              [executable],
+              input=json.dumps(request) + "\n",
+              text=True,
+              encoding="utf-8",
+              capture_output=True,
+              check=True,
+              timeout=30,
+          )
+          assert json.loads(result.stdout) == {"jsonrpc": "2.0", "id": 1, "result": []}
+          assert not result.stderr
+          print("Installed package, native codecs and JSON-RPC entry point passed")
+          PY
+
+      - name: Build source distribution
+        run: python -m build --sdist --outdir dist
+
+      - name: Validate source metadata
+        run: python -m twine check --strict dist/*
+
+      - name: Build and install from source distribution
+        shell: bash
+        run: |
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/source-wheel" dist/*.tar.gz
+          python -m pip install --only-binary=:all: "$RUNNER_TEMP"/source-wheel/*.whl
+          cd "$RUNNER_TEMP"
+          python -I validate-wheel.py
+          python -m pip check
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: wheel-validation
+          path: ${{ runner.temp }}/validate-wheel.py
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  wheels:
+    name: ${{ matrix.name }} wheels
+    needs: source
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86_64, os: ubuntu-24.04, archs: x86_64 }
+          - { name: Linux ARM64, os: ubuntu-24.04-arm, archs: aarch64 }
+          - { name: macOS Intel, os: macos-15-intel, archs: x86_64 }
+          - { name: macOS Apple Silicon, os: macos-15, archs: arm64 }
+          - { name: Windows x64, os: windows-2025, archs: AMD64 }
+          - { name: Windows ARM64, os: windows-11-arm, archs: ARM64 }
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: wheel-validation
+          path: .wheel-validation
+
+      - uses: pypa/cibuildwheel@v4.3.5
+        with:
+          output-dir: wheelhouse
+        env:
+          CIBW_BUILD: cp3{11,12,13,14,15}-*
+          CIBW_ARCHS: ${{ matrix.archs }}
+          CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=11.0
+          CIBW_TEST_COMMAND: python -I "{project}/.wheel-validation/validate-wheel.py"
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-wheels-${{ matrix.os }}-${{ matrix.archs }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  distributions:
+    name: Validate all release distributions
+    needs: [source, wheels]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Validate metadata and distribution versions
+        env:
+          RELEASE_VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          python -m pip install twine
+          python -m twine check --strict dist/*
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from packaging.utils import parse_sdist_filename, parse_wheel_filename
+          from packaging.version import Version
+
+          expected = Version(os.environ["RELEASE_VERSION"])
+          wheels = list(Path("dist").glob("*.whl"))
+          sources = list(Path("dist").glob("*.tar.gz"))
+          if not wheels or len(sources) != 1:
+              raise ValueError(f"expected wheels and one source distribution, got {len(wheels)} and {len(sources)}")
+          for path in [*wheels, *sources]:
+              parse = parse_wheel_filename if path.suffix == ".whl" else parse_sdist_filename
+              name, version, *_ = parse(path.name)
+              if name != "pysar-core" or version != expected:
+                  raise ValueError(f"distribution {path.name!r} does not match pysar-core {str(expected)!r}")
+          PY
+
+  testpypi:
+    name: Publish to TestPyPI
+    if: github.event_name == 'workflow_dispatch' && inputs.destination == 'testpypi'
+    needs: distributions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/pysar-core/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'release'
+    needs: distributions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pysar-core/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

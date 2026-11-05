@@ -5,15 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pysar-core"
 dynamic = ["version"]
-description = "Read, edit and write NintendoWare and other sound archives and files every major Nintendo console!"
+description = "Read, edit, render and write Nintendo sound archives and audio files"
 readme = "README.md"
 license = "MPL-2.0 AND BSD-3-Clause"
 license-files = ["LICENSE", "native/third_party/opus/COPYING"]
 requires-python = ">=3.11"
 authors = [{ name = "Ogu99" }, { name = "Nin0" }]
-keywords = ["audio", "nintendo", "nintendoware", "sdat", "brsar", "bcsar", "bfsar", "sound-archive", "jauio"]
+keywords = ["audio", "nintendo", "nintendoware", "sdat", "brsar", "bcsar", "bfsar", "sound-archive", "jaudio"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
@@ -27,6 +27,10 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = ["zstandard>=0.25,<1"]
+
+[project.urls]
+Repository = "https://github.com/Developers-Collective/pysar_backend"
+Issues = "https://github.com/Developers-Collective/pysar_backend/issues"
 
 [project.scripts]
 pysar-core-host = "pysar_core.host:main"
