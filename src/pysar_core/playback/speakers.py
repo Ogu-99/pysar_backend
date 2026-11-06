@@ -82,7 +82,12 @@ def play(playback: Playable) -> PlayingSound:
         if command is not None:
             return _PlayerSound(command, wav)
 
-    raise UnsupportedError("no audio player is available. Install pysar-core[play] for sounddevice output")
+    if sys.platform == "linux":
+        raise UnsupportedError(
+            "no audio player is available. Install PortAudio with your package manager "
+            "(Debian/Ubuntu: sudo apt install libportaudio2)"
+        )
+    raise UnsupportedError("no audio player is available, check the sounddevice and PortAudio installation")
 
 
 def _sounddevice() -> ModuleType | None:

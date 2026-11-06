@@ -4,6 +4,7 @@ Context resolves numeric references to public handles. It also owns playback con
 Closing an archive removes its numeric references. Archive wrappers share the workspace's previews and search folder.
 """
 
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
@@ -153,7 +154,12 @@ class Context:
             position: Preview start time in seconds. Playback objects retain their current position.
         """
         if not speakers.can_stream():
-            raise UnsupportedError("preview playback requires sounddevice. Install pysar-core[play]")
+            if sys.platform == "linux":
+                raise UnsupportedError(
+                    "preview playback requires sounddevice and PortAudio. Install PortAudio with your package manager "
+                    "(Debian/Ubuntu: sudo apt install libportaudio2)"
+                )
+            raise UnsupportedError("preview playback requires sounddevice and a working PortAudio installation")
 
         handle = self.keep(sound, owner, position)
         self.playing[handle] = speakers.play(sound)
