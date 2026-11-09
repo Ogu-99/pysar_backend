@@ -357,6 +357,9 @@ def _ground(code: int, name: str) -> tuple[str, tuple[tuple[int, int], ...]]:
 def _galaxy_ports(grounds: Sequence[str]) -> tuple[PortPresets, ...]:
     return (
         PortPresets("Remix note", frozenset({11, 12, 14, 15}), remix=(11, 12, 14, 15)),
+        # The remix sequencer's other sounds, like SE_RS_REMIX_NOTE_GET, read only the key and instrument.
+        # Only the remix sequencer plays this group, and it writes these ports from the remix table.
+        PortPresets("Remix note", frozenset({11, 12}), groups=frozenset({"REMIX_SEQ"}), remix=(11, 12, 14, 15)),
         PortPresets(
             "Ground",
             frozenset({11, 12}),

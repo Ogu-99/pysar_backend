@@ -7,9 +7,22 @@ wave references before serialization.
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from itertools import combinations, pairwise
+from typing import TypeVar
 
 from pysar_core.errors import EditError, WriteError
-from pysar_core.sounds.banks import ALL_VALUES, Bank, Instrument, KeyRegion, Program, VelocityRegion, Zone, overlap
+from pysar_core.sounds.banks import (
+    ALL_VALUES,
+    Area,
+    Bank,
+    Instrument,
+    KeyRegion,
+    Program,
+    VelocityRegion,
+    Zone,
+    overlap,
+)
+
+Stored = TypeVar("Stored")
 
 
 def single_zone(instrument: Instrument) -> Program:
@@ -72,6 +85,15 @@ def check_bank_programs(bank: Bank) -> None:
                 wave = region.instrument.wave
                 if not 0 <= wave < len(bank.waves):
                     raise WriteError(f"program {number!r} names missing wave {wave!r}")
+
+
+def stored_at(stored: Iterable[tuple[Area, Stored]], keys: range, velocities: range) -> Stored | None:
+    """Return the stored region that plays the lowest key and velocity of a zone."""
+    for (stored_keys, stored_velocities), region in stored:
+        if keys.start in stored_keys and velocities.start in stored_velocities:
+            return region
+
+    return None
 
 
 def plays_all(program: Program | None, keys: range, velocities: range) -> bool:

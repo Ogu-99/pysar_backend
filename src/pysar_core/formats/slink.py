@@ -6,6 +6,7 @@ records for playback. Unsupported resource versions are rejected before table tr
 
 import math
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Annotated, TypeAlias
@@ -119,12 +120,33 @@ class Call:
 
 
 @dataclass(frozen=True, slots=True)
+class Trigger:
+    """What starts a call: a game action, a watched property or nothing ("always").
+
+    source is the action name for "action" triggers and the property name for "property" triggers. slot names the
+    action slot. A property trigger's condition is the one its call carries.
+    """
+
+    kind: str
+    call: int
+    source: str | None = None
+    slot: str | None = None
+    global_property: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class User:
+    """A sound user, usually one game actor, with its calls and the triggers that start them.
+
+    name is empty for a user read by hash whose name is unknown.
+    """
+
     name: str
     name_hash: int
     calls: tuple[Call, ...]
     parameters: dict[str, Parameter]
     local_properties: tuple[str, ...]
+    triggers: tuple[Trigger, ...] = ()
 
     def find(self, key: str) -> Call | None:
         found = [call for call in self.calls if call.key == key and call.parent == -1]
@@ -142,6 +164,19 @@ class Slink:
 
     def user(self, name: str) -> User | None:
         return self._reader.user(name)
+
+    def user_by_hash(self, name_hash: int, name: str = "") -> User | None:
+        """Read a user by the CRC32 of its name. The database stores only hashes, so name may be unknown."""
+        return self._reader.user_at(name_hash, name)
+
+    def clear_cache(self, pause: Callable[[], None] | None = None, *, slice_size: int = 2000) -> None:
+        """Drop the parameter records read so far, slice_size at a time with pause() between slices."""
+        cache = self._reader.asset_parameters
+        while cache:
+            for _ in range(min(slice_size, len(cache))):
+                cache.popitem()
+            if pause is not None:
+                pause()
 
 
 def read(data: Buffer) -> Slink:
@@ -434,7 +469,9 @@ class _Reader:
         )
 
     def user(self, name: str) -> User | None:
-        key = zlib.crc32(name.encode("utf-8"))
+        return self.user_at(zlib.crc32(name.encode("utf-8")), name)
+
+    def user_at(self, key: int, name: str) -> User | None:
         if key not in self.user_offsets:
             return None
 
@@ -444,6 +481,7 @@ class _Reader:
         self.check_range(start, 56, end)
         local_count = self.reader.unpack_at(start + 4, "H")[0]
         count = self.reader.u32_at(start + 8)
+        trigger_counts = self.reader.unpack_at(start + 20, "6I")
         cursor = start + 56
 
         self.check_range(cursor, local_count * 8 + len(self.user_definitions) * 4, end)
@@ -468,7 +506,63 @@ class _Reader:
         )
 
         _check_call_parents(calls)
-        return User(name, key, calls, parameters, local_properties)
+        triggers = self.read_triggers(trigger_start, end, trigger_counts, count)
+        return User(name, key, calls, parameters, local_properties, triggers)
+
+    def read_triggers(self, start: int, end: int, counts: tuple[int, ...], calls: int) -> tuple[Trigger, ...]:
+        # Records follow each other: action slots (16 bytes), actions (16), action triggers (40), properties (24),
+        # property triggers (32) and always triggers (24). Triggers name their call by its byte offset in the
+        # call table.
+        slots, actions, action_triggers, properties, property_triggers, always = counts
+        sizes = (16 * slots, 16 * actions, 40 * action_triggers, 24 * properties, 32 * property_triggers, 24 * always)
+        self.check_range(start, sum(sizes), end)
+        starts = [start]
+        for size in sizes[:-1]:
+            starts.append(starts[-1] + size)
+
+        def call_at(offset: int) -> int:
+            position = self.u64_at(offset)
+            if position % 48 or position // 48 >= calls:
+                raise FormatError(f"xlnk trigger at 0x{offset:X} names call offset 0x{position:X} of {calls} calls")
+            return position // 48
+
+        found = []
+        action_slots: dict[int, str] = {}
+        for index in range(slots):
+            offset = starts[0] + index * 16
+            first, last = self.reader.unpack_at(offset + 8, "hh")
+            for action in range(first, last + 1):
+                action_slots[action] = self.read_string(self.u64_at(offset))
+
+        sources: dict[int, tuple[str, str | None]] = {}
+        for index in range(actions):
+            offset = starts[1] + index * 16
+            name = self.read_string(self.u64_at(offset))
+            # The half-word after the first trigger holds flags
+            first, _, last = self.reader.unpack_at(offset + 8, "HHi")
+            for trigger in range(first, last + 1):
+                sources[trigger] = (name, action_slots.get(index))
+        for index in range(action_triggers):
+            source: str | None = None
+            slot: str | None = None
+            if index in sources:
+                source, slot = sources[index]
+            found.append(Trigger("action", call_at(starts[2] + index * 40 + 8), source, slot))
+
+        watched: dict[int, tuple[str, bool]] = {}
+        for index in range(properties):
+            offset = starts[3] + index * 24
+            name = self.read_string(self.u64_at(offset))
+            is_global, first, last = self.reader.unpack_at(offset + 8, "Iii")
+            for trigger in range(first, last + 1):
+                watched[trigger] = (name, bool(is_global))
+        for index in range(property_triggers):
+            watched_name, is_global = watched.get(index, ("", False))
+            call = call_at(starts[4] + index * 32 + 8)
+            found.append(Trigger("property", call, watched_name or None, None, is_global))
+
+        found.extend(Trigger("always", call_at(starts[5] + index * 24 + 8)) for index in range(always))
+        return tuple(found)
 
     def read_call(self, offset: int, index: int, count: int, containers: int, end: int) -> Call:
         (key_offset, asset_index, flags, duration, parent, guid, _, parameter_offset, condition_offset) = (

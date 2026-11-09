@@ -207,7 +207,16 @@ class Archive:
 
         JAudio saves write changed companion files beside the destination. Unchanged companions remain available through
         the original search folders. Saving a contained archive requires an explicit standalone destination.
+
+        An Alto collection saves its changed files into a mod folder (game_audio.alto.mods.save_mod()). path is the
+        mod's root. None uses the mod of the last save.
         """
+        if self.family is Family.ALTO:
+            from pysar_core.game_audio.alto.mods import save_mod
+
+            save_mod(self.model, path)
+            return
+
         destination = path if path is not None else self.model.path
         if destination is None and self.opened_from is not None:
             raise EditError(

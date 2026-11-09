@@ -181,18 +181,22 @@ class KeyRegion:
 
 
 def key_regions(instrument: Instrument) -> list[KeyRegion]:
+    """Return the keys each part of an instrument plays.
+
+    Bounds past the highest key are cut there. Some games end key splits at 128, like Bowser's Inside Story.
+    """
     if isinstance(instrument, SNDInstData):
         return [KeyRegion(0, HIGHEST_KEY, instrument)]
 
     if isinstance(instrument, SNDDrumSet):
         keys = enumerate(instrument.inst_offset, start=instrument.min)
-        return [KeyRegion(key, key, data) for key, data in keys]
+        return [KeyRegion(key, key, data) for key, data in keys if key <= HIGHEST_KEY]
 
     regions = []
     low = 0
     for high, data in zip(instrument.key, instrument.inst_offset, strict=False):
-        if low <= high:
-            regions.append(KeyRegion(low, high, data))
+        if low <= min(high, HIGHEST_KEY):
+            regions.append(KeyRegion(low, min(high, HIGHEST_KEY), data))
 
         low = max(low, high + 1)
 

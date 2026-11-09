@@ -22,10 +22,16 @@ _PROPERTY_DEFAULTS: dict[str, Scalar] = {"Int": 0, "Float": 0.0, "String": "", "
 
 @dataclass(frozen=True, slots=True)
 class Property:
+    """A BGM property. kind may be a type the runtime doesn't interpret, like BeatUnits.
+
+    name is None until a game file that names it is found (property_names() in structure.py).
+    """
+
     id: str
     name_hash: int
     kind: str
     initial: Scalar
+    name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +113,7 @@ def _property_value(value: byml.Value, definition: Property) -> Scalar:
         or (kind == "Bool" and isinstance(value, bool))
         or (kind == "Int" and type(value) is int)
         or (kind == "Float" and is_finite_number(value))
+        or (kind not in _PROPERTY_DEFAULTS and _same_kind(value, definition.initial))
     )
 
     if not valid or (isinstance(value, float) and not math.isfinite(value)):
@@ -114,6 +121,15 @@ def _property_value(value: byml.Value, definition: Property) -> Scalar:
         raise ValueError(f"property {definition.id!r} requires a {expected} value, got {value!r}")
 
     return cast(Scalar, value)
+
+
+def _same_kind(value: byml.Value, initial: Scalar) -> bool:
+    """Whether a value of an unknown property type matches its initializer: a number, text or a boolean."""
+    if isinstance(initial, bool) or isinstance(value, bool):
+        return isinstance(initial, bool) and isinstance(value, bool)
+    if isinstance(initial, str):
+        return isinstance(value, str)
+    return is_finite_number(value)
 
 
 def is_finite_number(value: object) -> TypeGuard[int | float]:
@@ -148,14 +164,17 @@ def _properties(value: byml.Value, prefix: str) -> tuple[Property, ...]:
     for index, raw in enumerate(_array(value, "Properties")):
         item = _mapping(raw, "Property")
         kind = _text(item.get("Type"), "Property type")
-        if kind not in _PROPERTY_DEFAULTS:
-            raise UnsupportedError(f"audio property type {kind!r} is not supported")
-
         name_hash = item.get("NameHash")
         if type(name_hash) is not int:
             raise FormatError(f"property {prefix + str(index)!r} requires an integer name hash, got {name_hash!r}")
 
-        definition = Property(f"{prefix}{index}", name_hash, kind, _PROPERTY_DEFAULTS[kind])
+        if kind in _PROPERTY_DEFAULTS:
+            default = _PROPERTY_DEFAULTS[kind]
+        else:
+            # Unknown types keep their initializer. A missing or non-scalar one counts as 0.
+            raw_initial = item.get("InitializeValue")
+            default = raw_initial if isinstance(raw_initial, (str, bool)) or is_finite_number(raw_initial) else 0
+        definition = Property(f"{prefix}{index}", name_hash, kind, default)
 
         try:
             initial = _property_value(item.get("InitializeValue", definition.initial), definition)

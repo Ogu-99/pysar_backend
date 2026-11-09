@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Annotated, BinaryIO
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, align_up
-from pysar_core.binary.structs import Number, Struct, s16, s32, size_of, u16, u32
+from pysar_core.binary.structs import Number, Struct, offset_of, s16, s32, size_of, u16, u32
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
 from pysar_core.formats import nxopus
 from pysar_core.platform import ByteOrder
@@ -22,6 +22,10 @@ FORMAT_PCM16 = 0
 FORMAT_ADPCM = 1
 FORMAT_OPUS = 2
 SAMPLE_ALIGNMENT = 0x40
+OPUS_PREFETCH_ALIGNMENT = 0x200
+# Retail prefetch copies keep 8 KiB of DSP-ADPCM or PCM16 per channel, or about a second of decoded Opus.
+PREFETCH_SIZE = 0x2000
+OPUS_PREFETCH_SAMPLES = 49152
 
 
 class _Header(Struct):
@@ -57,6 +61,9 @@ class ChannelInfo(Struct):
 
 HEADER_SIZE = size_of(_Header)
 CHANNEL_SIZE = size_of(ChannelInfo)
+ORIGINAL_OFFSET = offset_of(ChannelInfo, "original_offset")
+_HEADER_LAYOUTS = {order: struct.Struct(order.value + "4sHHIHH") for order in ByteOrder}
+_CHANNEL_LAYOUTS = {order: struct.Struct(order.value + "HHIII16hIIIiIHhhH") for order in ByteOrder}
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +133,8 @@ def _read_header(reader: BinaryReader) -> _Header:
         raise FormatError("not a BWAV recording")
 
     reader.byte_order = reader.byte_order_at(4)
-    header = _Header.read(reader, 0)
+    reader.check(0, HEADER_SIZE)
+    header = _Header(*_HEADER_LAYOUTS[reader.byte_order].unpack_from(reader.data, 0))
 
     if header.version != VERSION:
         raise UnsupportedError(f"bwav version {header.version} isn't supported")
@@ -141,16 +149,23 @@ def _read_header(reader: BinaryReader) -> _Header:
 
 def _read_metadata(reader: BinaryReader, header: _Header) -> Metadata:
     reader.check(HEADER_SIZE, header.channel_count * CHANNEL_SIZE)
-    channels = tuple(
-        ChannelInfo.read(reader, HEADER_SIZE + index * CHANNEL_SIZE) for index in range(header.channel_count)
-    )
+    # Collections read tens of thousands of descriptors on open. A plain struct is much faster than ChannelInfo.read().
+    layout = _CHANNEL_LAYOUTS[reader.byte_order]
+    channels = []
+    for index in range(header.channel_count):
+        v = layout.unpack_from(reader.data, HEADER_SIZE + index * CHANNEL_SIZE)
+        channels.append(
+            ChannelInfo(
+                v[0], v[1], v[2], v[3], v[4], v[5:21], v[21], v[22], v[23], v[24], v[25], v[26], v[27], v[28], v[29]
+            )
+        )
 
     _check_channels(channels)
     for index, channel in enumerate(channels):
         if channel.offset < HEADER_SIZE + len(channels) * CHANNEL_SIZE:
             raise FormatError("bwav samples overlap its channel descriptors", offset=HEADER_SIZE + index * CHANNEL_SIZE)
 
-    return Metadata(reader.byte_order, header.version, header.checksum, bool(header.prefetch), channels)
+    return Metadata(reader.byte_order, header.version, header.checksum, bool(header.prefetch), tuple(channels))
 
 
 def _check_channels(channels: Sequence[Channel | ChannelInfo]) -> None:
@@ -340,7 +355,8 @@ def write(wave: Bwav) -> bytes:
             data[offset : offset + len(channel.samples)] = channel.samples
         offsets.append(offset)
 
-    if wave.prefetch or _samples_unchanged(wave, original_metadata):
+    # A partial recording keeps the checksum of the full recording it starts.
+    if wave.prefetch or _is_partial(wave.channels) or _samples_unchanged(wave, original_metadata):
         checksum = wave.checksum
     else:
         checksum = 0
@@ -359,6 +375,91 @@ def write(wave: Bwav) -> bytes:
     data[: writer.pos] = writer.getvalue()
 
     return bytes(data)
+
+
+def prefetch_of(full: Bwav, like: Bwav) -> Bwav:
+    """Build the prefetch copy that a BARS resource stores for a streamed recording.
+
+    The copy holds the first samples of each channel and the full recording's offsets and checksum. like is the copy
+    being replaced. It sets how many samples are kept and the prefetch flag. A new codec keeps as many bytes of
+    DSP-ADPCM or PCM16 samples. Opus copies hold decoded PCM16, with the stream's pre-skip first.
+
+    Raises:
+        WriteError: If the channel counts differ or full is itself partial.
+    """
+    if len(full.channels) != len(like.channels):
+        raise WriteError(f"prefetch copy has {len(like.channels)} channels but the recording has {len(full.channels)}")
+    if full.prefetch or _is_partial(full.channels):
+        raise WriteError("cannot build a prefetch copy from a partial recording")
+
+    kept = _kept(like.channels[0], full.channels[0].codec)
+    channels = []
+    for channel in full.channels:
+        count = min(kept, channel.sample_count)
+        skip = None
+        if channel.codec == FORMAT_OPUS and count:
+            stream = nxopus.read(channel.samples)
+            skip = 2 * stream.pre_skip
+            samples: bytes | memoryview = _opus_prefix(stream, skip + sample_size(FORMAT_PCM16, count), full.byte_order)
+        else:
+            samples = channel.samples[: sample_size(channel.codec, count)]
+
+        channels.append(
+            Channel(
+                channel.codec,
+                channel.pan,
+                channel.sample_rate,
+                channel.original_sample_count,
+                count,
+                channel.coefficients,
+                samples,
+                channel.loop,
+                channel.predictor,
+                channel.history1,
+                channel.history2,
+                channel.offset,
+                0,
+                channel.loop_count,
+                channel.reserved,
+                skip,
+            )
+        )
+
+    return Bwav(channels, full.byte_order, full.version, like.prefetch, full.checksum)
+
+
+def _kept(like: Channel, codec: int) -> int:
+    if codec == like.codec or not like.sample_count:
+        return like.sample_count
+    if codec == FORMAT_OPUS:
+        return OPUS_PREFETCH_SAMPLES
+    size = PREFETCH_SIZE if like.codec == FORMAT_OPUS else sample_size(like.codec, like.sample_count)
+    return size // 2 if codec == FORMAT_PCM16 else size // 8 * 14
+
+
+def write_prefetch(wave: Bwav) -> bytes:
+    """Write a prefetch copy that keeps each channel's original_offset into the full recording."""
+    data = bytearray(write(wave))
+    for index, channel in enumerate(wave.channels):
+        at = HEADER_SIZE + index * CHANNEL_SIZE + ORIGINAL_OFFSET
+        struct.pack_into(wave.byte_order.value + "I", data, at, channel.original_offset)
+    return bytes(data)
+
+
+def _opus_prefix(stream: nxopus.NxOpus, size: int, byte_order: ByteOrder) -> bytes:
+    from pysar_core.codec import opus
+
+    # Retail copies decode the pre-skip samples too and fill the channel up to a 0x200-byte boundary.
+    count = align_up(size, OPUS_PREFETCH_ALIGNMENT) // 2
+    try:
+        decoded = opus.decode(stream.packets, nxopus.RATE, sample_count=count).channels[0]
+    except ValueError:
+        decoded = opus.decode(stream.packets, nxopus.RATE).channels[0][:count]
+    return struct.pack(f"{byte_order.value}{len(decoded)}h", *decoded) + bytes(2 * (count - len(decoded)))
+
+
+def _is_partial(channels: Sequence[Channel | ChannelInfo]) -> bool:
+    return any(channel.sample_count < channel.original_sample_count for channel in channels)
 
 
 def _samples_unchanged(wave: Bwav, original: Metadata | None) -> bool:

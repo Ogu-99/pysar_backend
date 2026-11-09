@@ -9,6 +9,9 @@ size_t resample_count(size_t count, double from_rate, double to_rate);
 int resample(const int16_t *samples, size_t count, double from_rate, double to_rate, size_t loop_start, size_t loop_end,
              int16_t *out);
 
+int resample_floats(const float *frames, size_t count, size_t channel_count, double from_rate, double to_rate,
+                    size_t loop_start, size_t loop_end, float *out);
+
 typedef struct ResampleStream ResampleStream;
 
 ResampleStream *resample_stream_new(double from_rate, double to_rate, size_t channel_count);

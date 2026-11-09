@@ -8,20 +8,32 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from pysar_core.errors import EditError, WriteError
+from pysar_core.formats.jaudio import ibnk, ibnk0
 from pysar_core.formats.nw import bnk
 from pysar_core.formats.nw.common import ItemType, make_item_id
 from pysar_core.formats.nw.notes import WaveId
-from pysar_core.model import jaudio_waves, provenance, sources, wave_archive_lists, wave_contents, wave_systems
+from pysar_core.model import (
+    jaudio_programs,
+    jaudio_waves,
+    provenance,
+    sources,
+    wave_archive_lists,
+    wave_contents,
+    wave_systems,
+)
 from pysar_core.model.capabilities import capabilities_of
 from pysar_core.model.edit_checks import check_references_to, index_of
 from pysar_core.model.families import archive_format
 from pysar_core.model.files import SoundFile, WaveArchive
 from pysar_core.model.items import Bank, describe
+from pysar_core.model.jaudio_waves import EncodedWave
 from pysar_core.model.wave_archive_numbers import bank_slots, relayout_wave_ids, wave_archives_named_by
 from pysar_core.model.wave_contents import formats_of
 from pysar_core.sequence.interpreter import MAX_PROGRAM
 from pysar_core.sounds import banks, sound_formats
 from pysar_core.sounds.banks import DEFAULT_ORIGINAL_KEY, Area, Instrument, Program, ProgramKind, overlap, zones_of
+from pysar_core.sounds.jaudio1_banks import NumberedWaves
+from pysar_core.sounds.jaudio2_banks import PROGRAMS as JAUDIO_PROGRAMS
 from pysar_core.sounds.nitro import BankWaves
 from pysar_core.sounds.programs import check_program, covers, single_zone, with_instruments
 from pysar_core.sounds.waves import DecodedWaves
@@ -54,12 +66,15 @@ def add_bank(archive: "SoundArchive", name: str | None, index: int | None = None
     return bank
 
 
-def set_program(archive: "SoundArchive", bank: Bank, number: int, program: Program | None) -> None:
+def set_program(
+    archive: "SoundArchive", bank: Bank, number: int, program: Program | None, kind: ProgramKind | None = None
+) -> None:
     """Replace a program while preserving its original instrument kind when possible.
 
     Args:
         number: Program number from 0 through MAX_PROGRAM.
         program: Regions using the bank's wave numbering. None clears the program.
+        kind: The kind to store the program as where the bank doesn't tell one for the number yet.
 
     Raises:
         EditError: If the program uses unavailable waves or cannot be stored by the bank format.
@@ -73,13 +88,19 @@ def set_program(archive: "SoundArchive", bank: Bank, number: int, program: Progr
     file = files[0]
     numbering = _numbering(archive, bank, file)
     _check_waves(archive, file, numbering, program)
+    # Formats can store a program in more than one way, like Wii banks' index and range tables
+    if _played(archive, bank, number) == program:
+        return
 
     areas = _zone_areas(file, file.contents, number)
     game_areas = [area for zone, area in enumerate(areas) if not archive.provenance.added_zone(bank, number, zone)]
-    kind = formats_of(file).program_kind(file.contents, number)
+    kind = formats_of(file).program_kind(file.contents, number) or kind
     with archive.history.edit(f"Change program {number} of {describe(bank)}"):
         named = wave_archives_named_by(file)
-        regions = _stored_programs(archive, files, numbering, program, kind)
+        regions = _stored_programs(archive, files, numbering, number, program, kind)
+        if all(region is _region(each, number) for each, region in zip(files, regions, strict=True)):
+            return
+
         for each, region in zip(files, regions, strict=True):
             _store(archive, each, number, region)
 
@@ -88,14 +109,31 @@ def set_program(archive: "SoundArchive", bank: Bank, number: int, program: Progr
         _mark(archive, bank, number, areas, game_areas, new_areas)
 
 
+def program_numbers(bank: Bank, kind: ProgramKind | None = None) -> range:
+    """Return the program numbers a bank can hold a program of a kind at.
+
+    Version 0 JAudio banks keep instruments and drum sets at numbers of their own. Version 1 ones play 0-239.
+    """
+    file = bank.file
+    contents = None if file is None or file.is_external or file.is_empty else file.peek_contents()
+    if isinstance(contents, ibnk0.Ibnk0):
+        return ibnk0.DRUM_SET_PROGRAMS if kind is ProgramKind.DRUM_SET else ibnk0.INSTRUMENT_PROGRAMS
+
+    if isinstance(contents, ibnk.Ibnk):
+        return range(min(JAUDIO_PROGRAMS, len(PROGRAMS)))
+
+    return PROGRAMS
+
+
 def move_program(archive: "SoundArchive", bank: Bank, number: int, to: int) -> None:
     """Move an instrument into an empty program slot and move its provenance marks."""
     _check_number(to)
     files = _bank_files(archive, bank)
-    if _region(files[0], number) is None:
+    if _played(archive, bank, number) is None:
         raise EditError(f"program {number!r} of {describe(bank)} plays nothing")
 
-    if any(_region(each, to) is not None for each in files):
+    # Banks may keep records that play nothing, like the DS's null instruments
+    if _played(archive, bank, to) is not None:
         raise EditError(f"program {to!r} of {describe(bank)} already plays an instrument")
 
     with archive.history.edit(f"Move program {number} of {describe(bank)}"):
@@ -175,7 +213,18 @@ def _system_wave(archive: "SoundArchive", bank: Bank, wave_archive: WaveArchive,
     if not any(each is wave_archive for each in bank.wave_archives):
         raise EditError(f"cannot assign a wave outside the wave system of {describe(bank)}")
 
-    return jaudio_waves.wave_id(archive, wave_archive, index)
+    wave_id = jaudio_waves.wave_id(archive, wave_archive, index)
+    waves = sources.instruments_of(archive, bank).bank.waves
+    if not isinstance(waves, NumberedWaves):
+        return wave_id
+
+    # JAudio1 banks number the waves of all their wave systems one after another
+    system = jaudio_waves.wave_place(archive, wave_archive).system
+    number = waves.number(system.wsys_id, wave_id)
+    if number is None:
+        raise EditError(f"{describe(bank)} plays no wave system with wave {wave_id!r}")
+
+    return number
 
 
 def _bank_waves(archive: "SoundArchive", bank: Bank) -> BankWaves:
@@ -222,6 +271,21 @@ def add_wave_program(
         played = instrument_wave(archive, bank, wave_archive, index)
         instrument = Instrument(played, original_key=original_key)
         set_program(archive, bank, number, single_zone(instrument))
+
+
+def add_bank_wave(archive: "SoundArchive", bank: Bank, wave_archive: WaveArchive, wave: bytes | EncodedWave) -> int:
+    """Add an encoded wave to a wave archive the bank plays and return the bank's number for it.
+
+    Args:
+        wave: A wave file, or for JAudio banks a jaudio_waves.encode_wave() result.
+    """
+    with archive.history.edit(f"Add a wave to {describe(bank)}"):
+        if isinstance(wave, EncodedWave):
+            index = jaudio_waves.add_encoded_wave(archive, wave_archive, wave)
+        else:
+            index = wave_contents.add_wave(archive, wave_archive, wave)
+
+        return instrument_wave(archive, bank, wave_archive, index)
 
 
 GameNotes = dict[int, list[Area]]
@@ -309,7 +373,12 @@ def _numbering(archive: "SoundArchive", bank: Bank, file: SoundFile) -> Any:
 
 
 def _stored_programs(
-    archive: "SoundArchive", files: list[SoundFile], numbering: Any, program: Program | None, kind: ProgramKind | None
+    archive: "SoundArchive",
+    files: list[SoundFile],
+    numbering: Any,
+    number: int,
+    program: Program | None,
+    kind: ProgramKind | None,
 ) -> list[Any]:
     file = files[0]
     regions = []
@@ -319,8 +388,10 @@ def _stored_programs(
             played = _with_waves_of(archive, file, each, program)
 
         stored_region = formats_of(each).stored_region
+        replaced = _region(each, number)
         try:
-            regions.append(stored_region(played, numbering, each.contents, kind))
+            jaudio_programs.add_envelope_tables(archive.history, each.contents, played, numbering, kind, replaced)
+            regions.append(stored_region(played, numbering, each.contents, kind, replaced))
         except WriteError as error:
             raise EditError(f"cannot store program in {describe(each)}") from error
 
@@ -328,18 +399,22 @@ def _stored_programs(
 
 
 def _with_waves_of(archive: "SoundArchive", file: SoundFile, copy: SoundFile, program: Program) -> Program:
-    if file.wave_archive is None or copy.wave_archive is None:
+    theirs = copy.wave_archive
+    if file.wave_archive is None or theirs is None:
         raise EditError("cannot map bank waves because a group copy has no wave archive")
 
     ours = wave_contents.waves(archive, file.wave_archive)
     numbers: dict[bytes, int] = {}
-    for number, wave in enumerate(wave_contents.waves(archive, copy.wave_archive)):
+    for number, wave in enumerate(wave_contents.waves(archive, theirs)):
         numbers.setdefault(wave, number)
 
     def same_wave(instrument: Instrument) -> Instrument:
-        number = numbers.get(ours[instrument.wave])
+        wave = ours[instrument.wave]
+        number = numbers.get(wave)
         if number is None:
-            raise EditError(f"bank group copy lacks wave {instrument.wave!r}")
+            # A group's wave archive holds only the waves its banks play, like in New Super Mario Bros. Wii
+            number = wave_contents.add_wave(archive, theirs, wave)
+            numbers[wave] = number
 
         return replace(instrument, wave=number)
 
@@ -355,8 +430,10 @@ def _store(archive: "SoundArchive", file: SoundFile, number: int, region: Any) -
     while len(instruments) <= number:
         archive.history.append(instruments, None)
 
+    replaced = instruments[number]
     archive.history.replace(instruments, number, region)
     relayout_wave_ids(archive.history, contents)
+    jaudio_programs.settle(archive.history, contents, number, replaced)
 
 
 def _zone_areas(file: SoundFile, contents: Any, number: int) -> list[Area]:
@@ -382,6 +459,11 @@ def _mark(
 def _overlaps(first: Area, second: Area) -> bool:
     keys = overlap(first[0], second[0])
     return bool(keys) and bool(overlap(first[1], second[1]))
+
+
+def _played(archive: "SoundArchive", bank: Bank, number: int) -> Program | None:
+    programs = sources.instruments_of(archive, bank).bank.programs
+    return programs[number] if 0 <= number < len(programs) else None
 
 
 def _region(file: SoundFile, number: int) -> Any:

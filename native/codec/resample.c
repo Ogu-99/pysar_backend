@@ -115,6 +115,116 @@ int resample(const int16_t *samples, size_t count, double from_rate, double to_r
     return 0;
 }
 
+// The frame at an index of the input, going round the loop, or -1 for silence.
+static int64_t frame_at(int64_t index, size_t count, size_t loop_start, size_t loop_end)
+{
+    if (index < 0) {
+        return -1;
+    }
+
+    size_t at = (size_t)index;
+    if (loop_end > loop_start && at >= loop_end) {
+        at = loop_start + (at - loop_start) % (loop_end - loop_start);
+    }
+
+    return at < count ? (int64_t)at : -1;
+}
+
+static void add_frames(const float *frames, size_t channel_count, const double *weights, size_t taps, double *sums)
+{
+    size_t channel = 0;
+    for (; channel + 1 < channel_count; channel += 2) {
+        double first = 0;
+        double second = 0;
+        for (size_t tap = 0; tap < taps; tap++) {
+            const float *frame = frames + tap * channel_count + channel;
+            first += weights[tap] * frame[0];
+            second += weights[tap] * frame[1];
+        }
+
+        sums[channel] = first;
+        sums[channel + 1] = second;
+    }
+
+    if (channel < channel_count) {
+        double sum = 0;
+        for (size_t tap = 0; tap < taps; tap++) {
+            sum += weights[tap] * frames[tap * channel_count + channel];
+        }
+
+        sums[channel] = sum;
+    }
+}
+
+static void add_edge_frames(const float *frames, size_t count, size_t channel_count, int64_t first,
+                            const double *weights, size_t taps, size_t loop_start, size_t loop_end, double *sums)
+{
+    for (size_t channel = 0; channel < channel_count; channel++) {
+        sums[channel] = 0;
+    }
+
+    for (size_t tap = 0; tap < taps; tap++) {
+        int64_t at = frame_at(first + (int64_t)tap, count, loop_start, loop_end);
+        if (at < 0) {
+            continue;
+        }
+
+        const float *frame = frames + (size_t)at * channel_count;
+        for (size_t channel = 0; channel < channel_count; channel++) {
+            sums[channel] += weights[tap] * frame[channel];
+        }
+    }
+}
+
+int resample_floats(const float *frames, size_t count, size_t channel_count, double from_rate, double to_rate,
+                    size_t loop_start, size_t loop_end, float *out)
+{
+    Filter filter;
+    if (filter_init(&filter, from_rate, to_rate) < 0) {
+        return -1;
+    }
+
+    int64_t reach = (int64_t)ceil(filter.half_width);
+    size_t taps = 2 * (size_t)reach;
+    double *weights = malloc(taps * sizeof(double));
+    double *sums = malloc(channel_count * sizeof(double));
+    if (weights == NULL || sums == NULL) {
+        free(weights);
+        free(sums);
+        free(filter.table);
+        return -1;
+    }
+
+    // Frames before this are read in place. Later ones go round the loop or are silence.
+    size_t direct = loop_end > loop_start && loop_end < count ? loop_end : count;
+    size_t new_count = resample_count(count, from_rate, to_rate);
+    for (size_t i = 0; i < new_count; i++) {
+        double place = (double)i * from_rate / to_rate;
+        int64_t first = (int64_t)floor(place) - reach + 1;
+        double weight_sum = 0;
+        for (size_t tap = 0; tap < taps; tap++) {
+            weights[tap] = filter_at(&filter, place - (double)(first + (int64_t)tap));
+            weight_sum += weights[tap];
+        }
+
+        if (first >= 0 && (size_t)first + taps <= direct) {
+            add_frames(frames + (size_t)first * channel_count, channel_count, weights, taps, sums);
+        } else {
+            add_edge_frames(frames, count, channel_count, first, weights, taps, loop_start, loop_end, sums);
+        }
+
+        float *new_frame = out + i * channel_count;
+        for (size_t channel = 0; channel < channel_count; channel++) {
+            new_frame[channel] = (float)(weight_sum != 0 ? sums[channel] / weight_sum : 0);
+        }
+    }
+
+    free(sums);
+    free(weights);
+    free(filter.table);
+    return 0;
+}
+
 #define MAX_STREAM_FRAMES ((int64_t)1 << 53)
 
 struct ResampleStream {

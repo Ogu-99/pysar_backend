@@ -46,6 +46,7 @@ PSG_VOLUMES = "PSG instrument volume raised to full volume for DS playback"
 PSG_TUNES = "PSG tuning rounded to whole semitones for DS playback"
 MIXED_WAVES = "multichannel waves mixed down to mono for DS playback"
 LOWER_RATES = f"sample rates lowered to fit DS loop starts within {codec.MAX_LOOP_START_WORDS} words"
+OTHER_RATES = "sample rates changed to fit DS hardware timers and whole-word loops"
 
 
 def playable(instrument: Instrument) -> tuple[Instrument, list[str]]:
@@ -132,10 +133,12 @@ def new_bank(
     waves = []
     for index, audio in enumerate(maker.wave_audio()):
         fitted = codec.fitted(audio, sample_format)
-        if fitted is not audio:
-            maker.lowered[index] = fitted.sample_rate
-
         wave = codec.encode_wave(fitted, encoding=sample_format, closely=closely)
+        if fitted is not audio:
+            maker.lowered[index] = wave.param.rate
+        elif wave.param.rate != audio.sample_rate:
+            maker.resampled[index] = wave.param.rate
+
         waves.append(swav.write_wave_data(wave))
 
     contents = sbnk.Sbnk(list(instruments))
@@ -151,6 +154,7 @@ class _BankMaker:
         self.changed: dict[str, list[int]] = {}
         self.mixed: list[int] = []
         self.lowered: dict[int, int] = {}
+        self.resampled: dict[int, int] = {}
 
     def instrument(self, number: int, program: Program | None) -> sbnk.Instrument | None:
         regions = []
@@ -224,9 +228,10 @@ class _BankMaker:
             waves = ", ".join(map(str, self.mixed))
             found.append(f"{MIXED_WAVES}: {waves}")
 
-        if self.lowered:
-            rates = [f"{wave} at {rate} Hz" for wave, rate in self.lowered.items()]
-            found.append(f"{LOWER_RATES}: {', '.join(rates)}")
+        for message, changed in ((LOWER_RATES, self.lowered), (OTHER_RATES, self.resampled)):
+            if changed:
+                rates = [f"{wave} at {rate} Hz" for wave, rate in changed.items()]
+                found.append(f"{message}: {', '.join(rates)}")
 
         return found
 
@@ -247,7 +252,7 @@ def instrument_of(regions: list[tuple[range, SNDInstData]], kind: ProgramKind | 
         next_key = keys.stop
 
     highest = [keys.stop - 1 for keys, _ in ranges]
-    splits = len(ranges) <= KEY_SPLIT_RANGES and highest[0] != 0
+    splits = key_split_fits([keys for keys, _ in regions])
     if kind is ProgramKind.KEY_SPLIT and splits:
         return _key_split(highest, ranges)
 
@@ -262,6 +267,28 @@ def instrument_of(regions: list[tuple[range, SNDInstData]], kind: ProgramKind | 
     by_key = {key: data for keys, data in regions for key in keys}
     played = [replace(by_key[key]) if key in by_key else _null() for key in range(first, last)]
     return SNDDrumSet(first, inst_offset=played)
+
+
+def key_split_fits(keys: list[range]) -> bool:
+    """Check whether a DS key split holds regions of these sorted key ranges.
+
+    Gaps before and between them take a range each. A split's first range can't end at key 0.
+    """
+    count, next_key = 0, ALL_VALUES.start
+    for each in keys:
+        count += 1 + (each.start > next_key)
+        next_key = each.stop
+
+    first = keys[0].start if keys[0].start > ALL_VALUES.start else keys[0].stop
+    return count <= KEY_SPLIT_RANGES and first - 1 != 0
+
+
+def stored_as_drum_set(keys: list[range]) -> bool:
+    """Check whether DS banks store a key split of these sorted key ranges as a drum set of a region per key.
+
+    Regions of a key each make a drum set anyway.
+    """
+    return not key_split_fits(keys) and not all(len(each) == 1 for each in keys)
 
 
 def _key_split(highest: list[int], ranges: list[tuple[range, SNDInstData]]) -> SNDKeySplit:

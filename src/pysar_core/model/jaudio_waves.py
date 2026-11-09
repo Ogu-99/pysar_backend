@@ -105,12 +105,54 @@ def replace_wave(
     old = place.records[index]
     wave_format = _record_format(sample_format, old.wave_format)
     audio = audio_of(source, loop, quality)
-    record, data = _encoded(archive, old, audio, wave_format, quality, base_key)
+    record, data = _encoded(archive.family, old, audio, wave_format, quality, base_key)
     stored = _held(wave_archive)
     new_data, offsets = _placed(stored, place.records, index, data)
     records = [replace(record if at == index else each, offset=offsets[at]) for at, each in enumerate(place.records)]
     with archive.history.edit(f"Replace wave {index} of {describe(wave_archive)}"):
         _store(archive, place, wave_archive, records, new_data)
+
+
+@dataclass(frozen=True, slots=True)
+class EncodedWave:
+    """Samples encoded for a wave system with the record fields they set. add_encoded_wave() stores them.
+
+    base_key None keeps the base key of the record the wave system's new records copy.
+    """
+
+    record: wsys.Wave
+    data: bytes
+    base_key: int | None
+
+
+# The record fields encoding sets. Others come from the wave system's records.
+ENCODED_FIELDS = (
+    "wave_format",
+    "sample_rate",
+    "length",
+    "loop_flag",
+    "loop_start",
+    "loop_end",
+    "sample_count",
+    "last",
+    "penult",
+)
+
+
+def encode_wave(
+    family: Family,
+    source: AudioSource,
+    *,
+    loop: Loop = True,
+    sample_format: SampleFormat | int | None = None,
+    quality: Quality = Quality.CONSOLE,
+    base_key: int | None = None,
+) -> EncodedWave:
+    """Encode audio for a wave system of a family. This reads no archive, so it can run outside its lock."""
+    wave_format = _record_format(sample_format, wsys.FORMAT_ADPCM4)
+    audio = audio_of(source, loop, quality)
+    record, data = _encoded(family, wsys.Wave(), audio, wave_format, quality, base_key)
+    return EncodedWave(record, data, base_key)
 
 
 def add_wave(
@@ -124,6 +166,14 @@ def add_wave(
     base_key: int | None = None,
 ) -> int:
     """Append encoded audio with an unused wave ID and return its archive index."""
+    encoded = encode_wave(
+        archive.family, source, loop=loop, sample_format=sample_format, quality=quality, base_key=base_key
+    )
+    return add_encoded_wave(archive, wave_archive, encoded)
+
+
+def add_encoded_wave(archive: "SoundArchive", wave_archive: WaveArchive, encoded: EncodedWave) -> int:
+    """Append an encode_wave() result with an unused wave ID and return its archive index."""
     place = wave_place(archive, wave_archive)
     system = place.system
     scene = system.scenes[place.group]
@@ -134,10 +184,8 @@ def add_wave(
     if new_id < 0:
         raise EditError(f"wave system of {describe(wave_archive)} has no free wave ID")
 
-    template = _template(archive, place)
-    wave_format = _record_format(sample_format, wsys.FORMAT_ADPCM4)
-    audio = audio_of(source, loop, quality)
-    record, data = _encoded(archive, template, audio, wave_format, quality, base_key)
+    record = _with_encoding(_template(archive, place), encoded.record, encoded.base_key)
+    data = encoded.data
     stored = _held(wave_archive) if place.records else b""
     offset = align_up(len(stored), ALIGNMENT)
     padded = bytes(stored).ljust(offset, b"\0") + data
@@ -151,6 +199,11 @@ def add_wave(
         provenance.mark_wave(archive, wave_archive, index)
 
     return index
+
+
+def _with_encoding(template: wsys.Wave, encoded: wsys.Wave, base_key: int | None) -> wsys.Wave:
+    fields = {name: getattr(encoded, name) for name in ENCODED_FIELDS}
+    return replace(template, **fields, base_key=template.base_key if base_key is None else base_key)
 
 
 def set_wave_loop(archive: "SoundArchive", wave_archive: WaveArchive, index: int, loop: tuple[int, int] | None) -> None:
@@ -198,12 +251,12 @@ def _record_format(sample_format: SampleFormat | int | None, default: int) -> in
     return sample_format
 
 
-def _cuts_after_loop(archive: "SoundArchive") -> bool:
-    return archive.family is not Family.JAUDIO1
+def _cuts_after_loop(family: Family) -> bool:
+    return family is not Family.JAUDIO1
 
 
 def _encoded(
-    archive: "SoundArchive", template: wsys.Wave, audio: Audio, wave_format: int, quality: Quality, base_key: int | None
+    family: Family, template: wsys.Wave, audio: Audio, wave_format: int, quality: Quality, base_key: int | None
 ) -> tuple[wsys.Wave, bytes]:
     try:
         audio.check()
@@ -219,7 +272,7 @@ def _encoded(
 
     samples: SampleArray = _mono(audio)
     loop = audio.loop
-    if loop is not None and _cuts_after_loop(archive):
+    if loop is not None and _cuts_after_loop(family):
         samples = samples[: loop[1]]
 
     loop_start = None if loop is None else loop[0]

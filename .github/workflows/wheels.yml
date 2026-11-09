@@ -91,6 +91,7 @@ jobs:
           for name in (
               "codec._afc",
               "codec._kernels",
+              "codec._loudness",
               "codec._opus",
               "formats._lz",
               "formats._yaz0",

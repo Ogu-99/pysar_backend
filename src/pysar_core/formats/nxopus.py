@@ -175,7 +175,12 @@ def decode(stream: NxOpus, *, sample_count: int | None = None) -> Audio:
     return audio
 
 
-def encode(audio: Audio, *, bitrate: int = 128000) -> bytes:
+def encode(audio: Audio, *, bitrate: int = 128000, context: bool = True) -> bytes:
+    """Encode audio as a Nintendo Opus stream.
+
+    Args:
+        context: Store the sample count and loop in a context chunk. BWAV recordings keep them in their own header.
+    """
     from pysar_core.codec import opus
 
     audio.check()
@@ -189,24 +194,25 @@ def encode(audio: Audio, *, bitrate: int = 128000) -> bytes:
         packets.pack("II", len(packet), final_range)
         packets.write(packet)
 
-    context_offset = size_of(_BasicInfo)
+    context_offset = size_of(_BasicInfo) if context else 0
     context_size = 0x30
-    data_offset = context_offset + size_of(_ChunkHeader) + context_size
+    data_offset = size_of(_BasicInfo) + (size_of(_ChunkHeader) + context_size if context else 0)
     writer = BinaryWriter(ByteOrder.LITTLE)
     _BasicInfo(
         channels=audio.channel_count, data_offset=data_offset, context_offset=context_offset, pre_skip=encoded.pre_skip
     ).write(writer)
 
-    _ChunkHeader(CONTEXT, context_size).write(writer)
-    loop_start, loop_end = audio.loop if audio.loop is not None else (0, 0)
-    _ContextInfo(
-        loop_enabled=int(audio.loop is not None),
-        sample_count=audio.sample_count,
-        loop_start=loop_start,
-        loop_end=loop_end,
-    ).write(writer)
+    if context:
+        _ChunkHeader(CONTEXT, context_size).write(writer)
+        loop_start, loop_end = audio.loop if audio.loop is not None else (0, 0)
+        _ContextInfo(
+            loop_enabled=int(audio.loop is not None),
+            sample_count=audio.sample_count,
+            loop_start=loop_start,
+            loop_end=loop_end,
+        ).write(writer)
+        writer.zeros(context_size - size_of(_ContextInfo))
 
-    writer.zeros(context_size - size_of(_ContextInfo))
     _ChunkHeader(DATA, len(packets)).write(writer)
     writer.write(packets.getvalue())
     return writer.getvalue()

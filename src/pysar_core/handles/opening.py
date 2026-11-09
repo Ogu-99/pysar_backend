@@ -1,7 +1,7 @@
 """Open sound files and containers through the application API.
 
 open() reuses existing handles and wraps newly loaded models. A ROM with one sound archive opens that archive directly.
-Other ROMs remain containers. open_audio_collection() loads read-only Alto recordings. Safe mode is opt-in.
+Other ROMs remain containers. open_audio_collection() loads Alto recordings. Safe mode is opt-in.
 """
 
 from pysar_core import containers, opening
@@ -46,13 +46,16 @@ def open_archive(source: Openable, *, safe: bool = False) -> Archive:
     return opened
 
 
-def open_audio_collection(source: StrPath, *, platform: Platform | None = None) -> Archive:
-    """Load read-only Alto recordings and resolve BARS prefetch entries to full BWAV files.
+def open_audio_collection(source: StrPath, *, platform: Platform | None = None, mod: StrPath | None = None) -> Archive:
+    """Load Alto recordings and resolve BARS prefetch entries to full BWAV files.
+
+    A folder inside a game's romfs opens with the game's updates and add-on content layered over it.
 
     Args:
         platform: Switch or Switch 2. None uses Switch because the resource format does not identify the console.
+        mod: A mod folder whose files replace the game's, like one an earlier save wrote. None opens the game alone.
     """
-    return Archive(load_audio_collection(source, platform=platform))
+    return Archive(load_audio_collection(source, platform=platform, mod=mod))
 
 
 def _opened(source: Openable) -> Archive | File | containers.Container:

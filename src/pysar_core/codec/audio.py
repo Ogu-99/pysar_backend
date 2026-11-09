@@ -1,7 +1,7 @@
 """Represent planar PCM audio with optional loop points.
 
 Audio stores mutable signed 16-bit channels and a sample rate in Hz. Loop bounds are sample indices with an exclusive
-end. Validation is explicit through Audio.check().
+end. Validation is explicit through Audio.check(). audio_changes() tells what an encoder changed to fit a platform.
 """
 
 from array import array
@@ -74,3 +74,24 @@ def loop_to_end(start: int, count: int) -> tuple[int, int] | None:
         return None
 
     return min(start, count - 1), count
+
+
+@dataclass(frozen=True, slots=True)
+class AudioChanges:
+    """What storing audio for a platform changed about it. False when it was stored as given.
+
+    sample_rate is the rate before and after in Hz, None if it was kept. DS waves change rates to fit hardware timers
+    and to make loops whole words.
+    """
+
+    mixed_down: bool = False
+    sample_rate: tuple[int, int] | None = None
+
+    def __bool__(self) -> bool:
+        return self.mixed_down or self.sample_rate is not None
+
+
+def audio_changes(audio: Audio, channel_count: int, sample_rate: int) -> AudioChanges:
+    """Compare audio with the channel count and rate in Hz it was stored with."""
+    rate = None if sample_rate == audio.sample_rate else (audio.sample_rate, sample_rate)
+    return AudioChanges(channel_count < audio.channel_count, rate)

@@ -130,3 +130,23 @@ void pcm_scale(const int16_t *samples, size_t count, int64_t numerator, int64_t 
         out[i] = (int16_t)rounded;
     }
 }
+
+void pcm_limit_float32(float *samples, size_t count, double ceiling)
+{
+    double peak = 0;
+    for (size_t i = 0; i < count; i++) {
+        double magnitude = fabs(samples[i]);
+        if (magnitude > peak) {
+            peak = magnitude;
+        }
+    }
+
+    if (!(peak > ceiling)) {
+        return;
+    }
+
+    // Dividing by the peak puts the loudest sample exactly at the ceiling
+    for (size_t i = 0; i < count; i++) {
+        samples[i] = (float)(samples[i] / peak * ceiling);
+    }
+}

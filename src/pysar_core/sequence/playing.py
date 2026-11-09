@@ -13,7 +13,7 @@ from typing import NamedTuple, Protocol
 from pysar_core.sequence.clocks import Clock
 from pysar_core.sequence.events import End, EndReason, Event, NoteOff, NoteOn, PlayerChange, PlayerParameter
 from pysar_core.sequence.loops import RESTRIKE_SECONDS, Loop, LoopFinder, LoopTrack, Snapshot
-from pysar_core.sequence.voices import MAX_VOICES, NoInstruments, Voice, VoiceModel, Voices
+from pysar_core.sequence.voices import MAX_VOICES, Glide, NoInstruments, Voice, VoiceModel, Voices
 
 DEFAULT_TEMPO = 120
 DEFAULT_TIMEBASE = 48
@@ -280,12 +280,12 @@ class PlayerCore(ABC):
         self._voice_count += 1
         return self._voice_count
 
-    def _add_voice(self, voice: Voice) -> None:
+    def _add_voice(self, voice: Voice, glide: Glide | None = None) -> None:
         voices, now = self._voices, self.time
         if not voices.sounding and now - voices.ended_until >= RESTRIKE_SECONDS:
             self.silences.append((voices.ended_until, now))
 
-        voices.add(voice, now)
+        voices.add(voice, now, glide)
 
     def _make_room(self, priority: int) -> bool:
         if not self._voices.full:

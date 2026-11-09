@@ -17,6 +17,8 @@ from pysar_core.formats import bars, bwav, byml, slink, zstd
 from pysar_core.game_audio.alto.catalog import Catalog, Node, Selection, is_finite_number, read_bgm
 from pysar_core.game_audio.alto.collections import load_audio_collection
 from pysar_core.game_audio.alto.conditions import Scalar
+from pysar_core.game_audio.alto.property_names import named, property_names
+from pysar_core.game_audio.alto.sound_events import recording_name
 from pysar_core.model import SoundArchive, sources
 from pysar_core.model.items import StreamSound
 from pysar_core.platform import Family
@@ -136,7 +138,8 @@ class Project:
         if zstd.is_zstd(link_data):
             link_data = zstd.decompress(link_data)
 
-        return cls(root, read_bgm(bgm.read_bytes()), slink.read(link_data))
+        catalog = named(read_bgm(bgm.read_bytes()), property_names(root / "Sound"))
+        return cls(root, catalog, slink.read(link_data))
 
     def select(self, event: str, properties: Mapping[str, Scalar] | None = None, *, seed: int = 0) -> Plan:
         definition = self.catalog.events[event]
@@ -245,7 +248,7 @@ class Project:
                 f"call {call.key!r} uses SLink container {call.container.name!r} instead of a single recording"
             )
 
-        name = call.asset_name
+        name = recording_name(call)
         if not name:
             raise UnsupportedError(f"call {call.key!r} has no SLink recording name")
 

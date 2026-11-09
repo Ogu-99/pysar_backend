@@ -2,7 +2,8 @@
 
 export() accepts archives or standalone files. It preserves native files when possible and renders audio for WAV or
 other stream formats. Bank exports can include a companion wave archive. export_tracks() writes each track separately.
-MIDI exports capture a performance. MML exports keep the complete sequence code.
+export_programs() writes some programs of a bank. MIDI exports capture a performance. MML exports keep the complete
+sequence code.
 """
 
 import re
@@ -21,9 +22,11 @@ from pysar_core.formats.support import format_of
 from pysar_core.model import SoundArchive, sources, wave_contents
 from pysar_core.model.external_files import ExternalFiles
 from pysar_core.model.files import RawWaveData
+from pysar_core.model.history import History
 from pysar_core.model.items import Bank, SequenceSound, StreamSound, WaveSound, describe
 from pysar_core.model.loose_files import LooseFile
 from pysar_core.model.sources import SoundSelector, find_sound, find_sound_or_bank
+from pysar_core.model.wave_archive_numbers import relayout_wave_ids
 from pysar_core.opening import Source, open
 from pysar_core.playback.options import OWN_WAY, Variation
 from pysar_core.playback.sequences import start_label, variation_to_midi
@@ -58,39 +61,45 @@ def export(
         loops: Additional passes through an archive sound's loop.
         sample_format: Encoding used for new native stream or wave files.
     """
-    path = Path(to)
-    extension = path.suffix.lower()
-    opened = open(source)
     options = ExportOptions(loops, directory, tracks, variation, quality)
-    _check_options(options, path)
-    if extension == ".wav":
-        files = {path: wav_file(opened, _sound_name(name), options)}
-    elif extension in MIDI_EXTENSIONS:
-        files = {path: _midi(opened, name, variation)}
-    elif extension == ".mml":
-        sequence = _sequence(opened, name)
-        files = {path: language_for(sequence).to_mml(sequence).encode()}
-    elif extension in INSTRUMENT_FILES:
-        files = {path: _instruments(opened, name, extension)}
-    else:
-        stored = _stored_files(opened, name, path, options)
-        if stored is not None:
-            files = stored
-        elif extension in EXTENSIONS:
-            audio = exported_audio(opened, _sound_name(name), options)
-            data = encode_audio(audio, extension, sample_format, quality=quality)
-            files = {path: data}
-        else:
-            if isinstance(opened, LooseFile):
-                raise UnsupportedError(f"cannot export {opened.magic!r} file to {str(path)!r}")
-
-            item = find_sound_or_bank(opened, name)
-            raise UnsupportedError(f"cannot export {describe(item)} to {str(path)!r}")
-
+    files = exported_files(open(source), name, Path(to), options, sample_format)
     for written, data in files.items():
         save_file(written, data)
 
     return list(files)
+
+
+def exported_files(
+    opened: SoundArchive | LooseFile,
+    name: SoundSelector | Bank | None,
+    path: Path,
+    options: ExportOptions,
+    sample_format: SampleFormat | int | None = None,
+) -> dict[Path, bytes]:
+    """Build the files export() writes, by destination path. Companion files go next to path."""
+    extension = path.suffix.lower()
+    _check_options(options, path)
+    if extension == ".wav":
+        return {path: wav_file(opened, _sound_name(name), options)}
+    if extension in MIDI_EXTENSIONS:
+        return {path: _midi(opened, name, options.variation)}
+    if extension == ".mml":
+        sequence = _sequence(opened, name)
+        return {path: language_for(sequence).to_mml(sequence).encode()}
+    if extension in INSTRUMENT_FILES:
+        return {path: _instruments(opened, name, extension)}
+
+    stored = _stored_files(opened, name, path, options)
+    if stored is not None:
+        return stored
+    if extension in EXTENSIONS:
+        audio = exported_audio(opened, _sound_name(name), options)
+        return {path: encode_audio(audio, extension, sample_format, quality=options.quality)}
+    if isinstance(opened, LooseFile):
+        raise UnsupportedError(f"cannot export {opened.magic!r} file to {str(path)!r}")
+
+    item = find_sound_or_bank(opened, name)
+    raise UnsupportedError(f"cannot export {describe(item)} to {str(path)!r}")
 
 
 def export_tracks(
@@ -135,6 +144,73 @@ def export_tracks(
         )
 
     return written
+
+
+def export_programs(
+    archive: SoundArchive,
+    bank: Bank,
+    programs: Collection[int],
+    *,
+    to: StrPath,
+    directory: ExternalFiles | StrPath | None = None,
+) -> list[Path]:
+    """Write some programs of a bank as DLS, SoundFont or the platform's bank file and return the paths.
+
+    Programs keep their numbers. The platform's bank file is the stored one with the other programs left empty. A Wii
+    bank's wave archive is written next to it whole.
+
+    Raises:
+        NotFoundError: If a program plays nothing.
+        UnsupportedError: If the extension is none of these.
+    """
+    path = Path(to)
+    extension = path.suffix.lower()
+    played = sources.instruments_of(archive, bank).bank.programs
+    for number in programs:
+        if not 0 <= number < len(played) or played[number] is None:
+            raise NotFoundError(f"program {number!r} of {describe(bank)} plays nothing")
+
+    if extension in INSTRUMENT_FILES:
+        files = {path: INSTRUMENT_FILES[extension](archive, bank, programs=programs)}
+    else:
+        files = _stored_programs(archive, bank, programs, path, directory)
+
+    for written, data in files.items():
+        save_file(written, data)
+
+    return list(files)
+
+
+def _stored_programs(
+    archive: SoundArchive, bank: Bank, programs: Collection[int], path: Path, directory: ExternalFiles | StrPath | None
+) -> dict[Path, bytes]:
+    data = sources.file_data(archive, bank, directory)
+    detected = detect(data)
+    family, platform = detected.family, detected.platform
+    instruments = None
+    if path.suffix.lower() == detected.kind.extension(family):
+        file_format = format_of(family, platform, detected.kind)
+        contents = file_format.read(data)
+        instruments = sound_formats(family, platform).bank_instruments(contents)
+
+    if instruments is None:
+        raise UnsupportedError(f"cannot export programs of {describe(bank)} to {str(path)!r}")
+
+    # A history of its own records the changes to the parsed copy the way bank edits make them
+    history = History(limit=0)
+    with history.edit("Keep programs"):
+        for number in range(len(instruments)):
+            if number not in programs:
+                history.replace(instruments, number, None)
+
+        relayout_wave_ids(history, contents)
+
+    files = {path: file_format.write(contents)}
+    wave_archive = bank.file.wave_archive if bank.file is not None else None
+    if wave_archive is not None and not isinstance(wave_archive, RawWaveData):
+        files[path.with_suffix(FileKind.WAVE_ARCHIVE.extension(family))] = wave_archive.data
+
+    return files
 
 
 def _track_numbers(

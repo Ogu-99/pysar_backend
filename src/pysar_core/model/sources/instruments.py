@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from pysar_core.model.archive import SoundArchive
 
 from ._cache import _put, _take
-from .files import _contents, _stored_data
+from .files import _contents, _detected, _parsed, _stored_data
 
 _ReadFrom = tuple[object, ...]
 _CachedBank = tuple[_ReadFrom, Instruments]
@@ -200,7 +200,14 @@ def _wave_archive_data(owner: "ref[SoundArchive]", item: object, index: int) -> 
     if wave_archive.is_loaded:
         return wave_archive.peek_contents()
 
-    return _stored_data(archive, wave_archive, item)
+    data = _stored_data(archive, wave_archive, item)
+    detected = wave_archive.detected if wave_archive.declared is not None else _detected(data)
+    if detected is None or detected.kind is not FileKind.WAVE_ARCHIVE:
+        return data
+
+    # Parsed once per file state. Every renderer and timing of a sound reads the table, which takes ms for a
+    # thousand waves.
+    return _parsed(archive, wave_archive, detected, data)
 
 
 def _bank_wave_archive_data(owner: "ref[SoundArchive]", bank: Bank, slot: int) -> Any:

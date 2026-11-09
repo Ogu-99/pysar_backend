@@ -35,6 +35,7 @@ class Instrument:
     tune: float = 1.0
     volume: int = FULL_VOLUME
     pan: int = PAN_CENTER
+    surround_pan: int = 0
     ignores_note_off: bool = False
     alternate_assign: int = 0
     interpolation: int = INTERPOLATION_POLYPHASE

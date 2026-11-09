@@ -362,6 +362,16 @@ def check_unstored(item: Any, fields: Mapping[E, tuple[str, ...]]) -> None:
                 raise WriteError(f"cannot store {type(item).__name__}.{name} without option {option.name}")
 
 
+def needed_options(item: Any, fields: Mapping[E, tuple[str, ...]]) -> frozenset[E]:
+    """Return the options that the item's settings need because they differ from the defaults."""
+    default = type(item)()
+    return frozenset(
+        option
+        for option, names in fields.items()
+        if any(getattr(item, name) != getattr(default, name) for name in names)
+    )
+
+
 def write_bit_flags(writer: BinaryWriter, values: Mapping[B, int]) -> dict[B, Slot]:
     mask = 0
     for bit in values:

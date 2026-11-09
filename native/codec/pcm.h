@@ -21,4 +21,6 @@ void pcm_scale(const int16_t *samples, size_t count, int64_t numerator, int64_t 
 
 void pcm_to_8_bit(const int16_t *samples, size_t count, uint8_t *out);
 
+void pcm_limit_float32(float *samples, size_t count, double ceiling);
+
 #endif

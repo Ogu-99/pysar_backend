@@ -494,6 +494,118 @@ done:
     return result;
 }
 
+static PyObject *resample_float_frames(PyObject *module, PyObject *args, PyObject *kwargs)
+{
+    (void)module;
+
+    static char *keywords[] = {"frames", "channel_count", "from_rate", "to_rate", "loop_start", "loop_end", NULL};
+    Py_buffer frames;
+    Py_ssize_t channel_count;
+    double from_rate;
+    double to_rate;
+    Py_ssize_t loop_start = 0;
+    Py_ssize_t loop_end = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*ndd|nn:resample_floats", keywords, &frames, &channel_count,
+                                     &from_rate, &to_rate, &loop_start, &loop_end)) {
+        return NULL;
+    }
+
+    PyObject *result = NULL;
+    PyObject *input = NULL;
+    if (channel_count < 1 || channel_count > PY_SSIZE_T_MAX / (Py_ssize_t)sizeof(double)) {
+        PyErr_Format(PyExc_ValueError, "channel_count must be positive, got %zd", channel_count);
+        goto done;
+    }
+
+    size_t frame_size = (size_t)channel_count * sizeof(float);
+    if ((size_t)frames.len % frame_size != 0) {
+        PyErr_Format(PyExc_ValueError, "byte count for float frames %zd must be divisible by frame size %zu",
+                     frames.len, frame_size);
+        goto done;
+    }
+
+    size_t count = (size_t)frames.len / frame_size;
+    if (check_resampling(count, from_rate, to_rate, loop_start, loop_end) < 0) {
+        goto done;
+    }
+
+    size_t new_count = resample_count(count, from_rate, to_rate);
+    if (new_count > (size_t)PY_SSIZE_T_MAX / frame_size) {
+        PyErr_Format(PyExc_ValueError, "resampled frame count %zu exceeds the limit for %zu-byte frames", new_count,
+                     frame_size);
+        goto done;
+    }
+
+    input = snapshot_buffer(&frames);
+    if (input == NULL) {
+        goto done;
+    }
+
+    result = PyBytes_FromStringAndSize(NULL, (Py_ssize_t)(new_count * frame_size));
+    if (result == NULL) {
+        goto done;
+    }
+
+    const float *samples = (const float *)PyBytes_AsString(input);
+    float *out = (float *)PyBytes_AsString(result);
+    int status;
+    Py_BEGIN_ALLOW_THREADS
+    status = resample_floats(samples, count, (size_t)channel_count, from_rate, to_rate, (size_t)loop_start,
+                             (size_t)loop_end, out);
+    Py_END_ALLOW_THREADS
+
+    if (status < 0) {
+        Py_CLEAR(result);
+        PyErr_NoMemory();
+    }
+
+done:
+    Py_XDECREF(input);
+    PyBuffer_Release(&frames);
+    return result;
+}
+
+static PyObject *limit_float32(PyObject *module, PyObject *args)
+{
+    (void)module;
+
+    Py_buffer data;
+    double ceiling;
+    if (!PyArg_ParseTuple(args, "y*d:limit_float32", &data, &ceiling)) {
+        return NULL;
+    }
+
+    PyObject *result = NULL;
+    if (!(ceiling > 0) || !isfinite(ceiling)) {
+        PyObject *value = PyFloat_FromDouble(ceiling);
+        if (value != NULL) {
+            PyErr_Format(PyExc_ValueError, "ceiling must be finite and positive, got %R", value);
+            Py_DECREF(value);
+        }
+        goto done;
+    }
+
+    if (data.len % (Py_ssize_t)sizeof(float) != 0) {
+        PyErr_Format(PyExc_ValueError, "byte count for float samples must be divisible by 4, got %zd", data.len);
+        goto done;
+    }
+
+    result = PyBytes_FromStringAndSize(data.buf, data.len);
+    if (result == NULL) {
+        goto done;
+    }
+
+    float *samples = (float *)PyBytes_AsString(result);
+    size_t count = (size_t)data.len / sizeof(float);
+    Py_BEGIN_ALLOW_THREADS
+    pcm_limit_float32(samples, count, ceiling);
+    Py_END_ALLOW_THREADS
+
+done:
+    PyBuffer_Release(&data);
+    return result;
+}
+
 static PyObject *mix_down(PyObject *module, PyObject *args, PyObject *kwargs)
 {
     (void)module;
@@ -1006,12 +1118,14 @@ static PyMethodDef methods[] = {
     {"float_to_pcm16", (PyCFunction)(void (*)(void))float_to_pcm16, METH_VARARGS | METH_KEYWORDS, NULL},
     {"wide_to_pcm16", (PyCFunction)(void (*)(void))wide_to_pcm16, METH_VARARGS | METH_KEYWORDS, NULL},
     {"resample", (PyCFunction)(void (*)(void))resample_pcm, METH_VARARGS | METH_KEYWORDS, NULL},
+    {"resample_floats", (PyCFunction)(void (*)(void))resample_float_frames, METH_VARARGS | METH_KEYWORDS, NULL},
     {"mix_down", (PyCFunction)(void (*)(void))mix_down, METH_VARARGS | METH_KEYWORDS, NULL},
     {"decode_ima_adpcm", (PyCFunction)(void (*)(void))decode_ima_adpcm, METH_VARARGS | METH_KEYWORDS, NULL},
     {"decode_ima_adpcm_codes", (PyCFunction)(void (*)(void))decode_ima_adpcm_codes, METH_VARARGS | METH_KEYWORDS, NULL},
     {"encode_ima_adpcm", (PyCFunction)(void (*)(void))encode_ima_adpcm, METH_VARARGS | METH_KEYWORDS, NULL},
     {"pcm16_to_pcm8", pcm16_to_pcm8, METH_VARARGS, NULL},
     {"scale_pcm16", scale_pcm16, METH_VARARGS, NULL},
+    {"limit_float32", limit_float32, METH_VARARGS, NULL},
     {"psg_noise", (PyCFunction)(void (*)(void))noise, METH_VARARGS | METH_KEYWORDS, NULL},
     {"resample_stream_new", (PyCFunction)(void (*)(void))stream_new, METH_VARARGS | METH_KEYWORDS, NULL},
     {"resample_stream_process", (PyCFunction)(void (*)(void))stream_process, METH_VARARGS | METH_KEYWORDS, NULL},

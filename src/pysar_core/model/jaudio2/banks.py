@@ -4,6 +4,8 @@ Bank replacement preserves the bank number and existing wave-system slots. The a
 companion changes as one edit.
 """
 
+import dataclasses
+import math
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -15,12 +17,14 @@ from pysar_core.model.files import Serialized, SoundFile, WaveArchive
 from pysar_core.model.items import Bank, describe
 from pysar_core.model.jaudio2.layout import WAVE_FOLDER
 from pysar_core.model.jaudio2.loading import GROUP_NUMBER, declared
-from pysar_core.sounds.jaudio2_writing import split_waves
+from pysar_core.sounds import oscillators
+from pysar_core.sounds.jaudio2_writing import SEMITONE, split_waves
 
 if TYPE_CHECKING:
     from pysar_core.model.archive import SoundArchive
 
 FIRST_GROUP = "{}" + GROUP_NUMBER + "0.aw"
+SAMPLE_CELL = 3
 NEW_BANK_NAME = "BANK"
 
 
@@ -60,6 +64,7 @@ def replace_with_waves(archive: "SoundArchive", file: SoundFile, data: bytes, wa
             system.wave_table_size = max(old_system.wave_table_size, needed)
 
         if version == ibnk0.VERSION:
+            _drum_numbers_play_drum_sets(new, system)
             stored = ibnk0.write(ibnks.as_version_0(new))
         else:
             stored = ibnk.write(new)
@@ -76,6 +81,67 @@ def _system_of(bank: Bank) -> wsys.Wsys | None:
 
     contents = file.peek_contents()
     return contents if isinstance(contents, wsys.Wsys) else None
+
+
+def _drum_numbers_play_drum_sets(bank: ibnk.Ibnk, system: wsys.Wsys) -> None:
+    """Turn the instruments a version 0 bank keeps only drum sets for into drum sets that play the same.
+
+    Instruments imported from DLS or SoundFont files carry no kind. Version 0 banks tell it by the program number.
+    """
+    for number, program in enumerate(bank.programs):
+        if number in ibnk0.DRUM_SET_PROGRAMS and isinstance(program, ibnk.Instrument):
+            bank.programs[number] = _as_drum_set(bank, program, system)
+
+
+def _as_drum_set(bank: ibnk.Ibnk, instrument: ibnk.Instrument, system: wsys.Wsys) -> ibnk.DrumSet:
+    """Return a drum set with a key per key of an instrument. Drum keys play at their wave's own pitch at any key.
+
+    Drum keys of version 0 banks keep only random effects and a release of the envelope.
+    """
+    places = system.wave_ids()
+    release = _direct_release(bank, instrument)
+    rands: list[ibnk.Effect] = [each for each in instrument.effects if isinstance(each, ibnk.Rand)]
+    del rands[ibnk0.SLOTS :]
+    drum_set = ibnk.DrumSet()
+    low = 0
+    for key_region in instrument.key_regions:
+        for key in range(low, min(key_region.key, ibnk0.DRUM_KEYS - 1) + 1):
+            velocities = []
+            for region in key_region.velocities:
+                place = places.get(region.wave_id)
+                base_key = system.groups[place[0]].waves[place[1]].base_key if place is not None else key
+                pitch = region.pitch * SEMITONE ** (key - base_key)
+                velocities.append(dataclasses.replace(region, pitch=pitch))
+
+            while len(drum_set.keys) <= key:
+                drum_set.keys.append(None)
+
+            drum_set.keys[key] = ibnk.PercussionKey(
+                instrument.volume, instrument.pitch, release=release, effects=list(rands), velocities=velocities
+            )
+
+        low = key_region.key + 1
+
+    return drum_set
+
+
+def _direct_release(bank: ibnk.Ibnk, instrument: ibnk.Instrument) -> int:
+    """Return a drum key's direct release as near the instrument's volume release as it goes."""
+    volume = next((each for each in instrument.oscillators if each.target == oscillators.TARGET_VOLUME), None)
+    if volume is None:
+        return 0
+
+    def table(offset: int) -> oscillators.Table:
+        return tuple((point.mode, point.time, point.value) for point in bank.envelope(offset))
+
+    continues = volume.attack_envelope == volume.release_envelope
+    attack, release = table(volume.attack_envelope), table(volume.release_envelope)
+    reading = oscillators.Oscillator(volume.target, volume.rate, attack, release, release_continues=continues)
+    seconds = oscillators.release_seconds(reading)
+    longest = oscillators.DIRECT_RELEASE_TICKS
+    ticks = round(seconds * oscillators.TICKS_PER_SECOND) if math.isfinite(seconds) else longest
+    curve = SAMPLE_CELL << oscillators.DIRECT_RELEASE_CURVE_SHIFT
+    return curve | max(1, min(longest, ticks))
 
 
 def _velocity_regions(bank: ibnk.Ibnk) -> list[ibnk.VelocityRegion]:

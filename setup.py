@@ -80,6 +80,11 @@ setup(
             depends=["compression/lz.h", "modules/buffer.h"],
         ),
         extension(
+            "pysar_core.codec._loudness",
+            sources=["codec/loudness.c", "modules/codec_loudness.c"],
+            depends=["codec/loudness.h", "modules/buffer.h"],
+        ),
+        extension(
             "pysar_core.codec._afc",
             sources=["codec/afc.c", "modules/codec_afc.c"],
             depends=["codec/afc.h", "common/integers.h", "modules/buffer.h"],
@@ -88,6 +93,11 @@ setup(
             "pysar_core.formats._yaz0",
             sources=["compression/yaz0.c", "modules/formats_yaz0.c"],
             depends=["compression/yaz0.h", "modules/buffer.h"],
+        ),
+        extension(
+            "pysar_core.formats._delta",
+            sources=["compression/delta.c", "modules/formats_delta.c"],
+            depends=["compression/delta.h", "modules/buffer.h"],
         ),
         extension(
             "pysar_core.sequence._clock",

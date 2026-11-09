@@ -8,6 +8,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache, partial
+from itertools import pairwise
 
 from pysar_core.sounds import envelope
 
@@ -110,6 +111,10 @@ def course_of(table: Table | None) -> Course:
     highest = max(level for _, level in reached)
     threshold = highest - (1 - NEAR_PEAK) * abs(highest)
     near = [level >= threshold for _, level in reached]
+    # The peak of an ADSR shape is exact. Its fall is a decay however small.
+    if end == MODE_HOLD and _adsr_shaped(table):
+        near = [level == highest for _, level in reached]
+
     first = near.index(True)
     last = first
     while last + 1 < len(reached) and near[last + 1]:
@@ -121,6 +126,31 @@ def course_of(table: Table | None) -> Course:
         held = math.inf
 
     return Course(peak, highest, held, time, level, end)
+
+
+ADSR_RISE = 0
+ADSR_FALL = 3
+FULL_VALUE = LEVEL_ONE - 1
+
+
+def _adsr_shaped(table: Table) -> bool:
+    """Tell whether a table rises linearly to full, may stay there and then falls on curve 3 to where it holds.
+
+    The ADSR tables of the bank writers have this shape.
+    """
+    points = [(mode, value) for mode, _, value in table if mode < FIRST_END_MODE]
+    values = [value for _, value in points]
+    if FULL_VALUE not in values or values[-1] == FULL_VALUE:
+        return False
+
+    peak = values.index(FULL_VALUE)
+    last_full = len(values) - 1 - values[::-1].index(FULL_VALUE)
+    rising = all(first < second for first, second in pairwise(values[: peak + 1]))
+    falling = all(first > second for first, second in pairwise(values[last_full:]))
+    plateau = set(values[peak : last_full + 1]) == {FULL_VALUE}
+    modes = {mode for mode, _ in points[: last_full + 1]} == {ADSR_RISE}
+    falls = {mode for mode, _ in points[last_full + 1 :]} <= {ADSR_FALL}
+    return rising and plateau and falling and modes and falls
 
 
 def table_seconds(ticks: float, rate: float) -> float:

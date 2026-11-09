@@ -14,16 +14,9 @@ from pysar_core.errors import FormatError, RenderError
 from pysar_core.formats.jaudio import aw, ibnk, ibnk0, wsys
 from pysar_core.sequence.commands import FULL_VOLUME, PAN_CENTER
 from pysar_core.sounds.banks import ALL_VALUES, Bank, Instrument, KeyRegion, Program, ProgramKind, VelocityRegion
-from pysar_core.sounds.jaudio2_banks import NO_WAVE, WaveSystemWaves, region_spans, wave_summary
-from pysar_core.sounds.oscillators import (
-    Effect,
-    Oscillator,
-    Oscillators,
-    RandomEffect,
-    SenseEffect,
-    Table,
-    close_envelope,
-)
+from pysar_core.sounds.jaudio2_banks import NO_WAVE, WaveSystemWaves, envelope_of, region_spans, wave_summary
+from pysar_core.sounds.jaudio_programs import number_kind
+from pysar_core.sounds.oscillators import Effect, Oscillator, Oscillators, RandomEffect, SenseEffect, Table
 from pysar_core.sounds.waves import WaveSummary
 
 PROGRAMS = ibnk0.PROGRAM_COUNT
@@ -55,6 +48,7 @@ class NumberedWaves(WaveSystemWaves):
         self._names: dict[int, str] = {}
         self._places = {}
         self._numbers: dict[tuple[int, int], int] = {}
+        self._addresses: dict[int, tuple[int, int]] | None = None
         base = 0
         for system in _systems_of(groups):
             ids = system.wave_ids()
@@ -73,6 +67,13 @@ class NumberedWaves(WaveSystemWaves):
 
     def number(self, wsys_id: int, wave_id: int) -> int | None:
         return self._numbers.get((wsys_id, wave_id))
+
+    def address(self, number: int) -> tuple[int, int] | None:
+        """Return the wave system ID and wave ID of a wave number, None if no system has it."""
+        if self._addresses is None:
+            self._addresses = {value: key for key, value in self._numbers.items()}
+
+        return self._addresses.get(number)
 
     def record(self, index: int) -> wsys.Wave:
         record = self._records.get(index)
@@ -150,14 +151,8 @@ def instrument_kind(instrument: ibnk0.Instrument) -> ProgramKind:
 
 
 def program_kind(bank: ibnk0.Ibnk0, number: int) -> ProgramKind | None:
-    if not 0 <= number < len(bank.programs):
-        return None
-
-    program = bank.programs[number]
-    if isinstance(program, ibnk0.DrumSet):
-        return ProgramKind.DRUM_SET
-
-    return None if program is None else instrument_kind(program)
+    """Return the kind of a program. The number tells it for programs that play nothing."""
+    return number_kind(bank, number)
 
 
 class _Reading:
@@ -270,13 +265,7 @@ class _Reading:
 
 
 def _instrument(wave: int, original_key: int, pitch: float, shape: Oscillators, pan: int = PAN_CENTER) -> Instrument:
-    first = shape.slots[0] if shape.slots else None
-    attack = hold = decay = sustain = release = FULL_VOLUME
-    if first is not None and first.target == 0:
-        close = close_envelope(first, shape.direct_release)
-        attack, hold, decay = close.attack, close.hold, close.decay
-        sustain, release = close.sustain, close.release
-
+    attack, hold, decay, sustain, release = envelope_of(shape)
     return Instrument(
         wave,
         attack=attack,

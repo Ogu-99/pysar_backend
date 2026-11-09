@@ -149,8 +149,17 @@ def replace_stream_audio(
     sample_format: SampleFormat | int | None = None,
     quality: Quality = Quality.CONSOLE,
 ) -> None:
-    """Replace audio for every stream sound sharing this file and update their playback metadata."""
+    """Replace audio for every stream sound sharing this file and update their playback metadata.
+
+    Alto recordings keep their channel layout and update their BARS entries (game_audio.alto.editing).
+    """
     check_references_to(archive, sound)
+    if archive.family is Family.ALTO:
+        from pysar_core.game_audio.alto.editing import replace_audio
+
+        replace_audio(archive, sound, source, loop=loop, sample_format=sample_format, quality=quality)
+        return
+
     file = sound.file
     if file is None or (file.is_empty and not file.is_external):
         raise EditError(f"cannot replace audio for {describe(sound)} without a stream file")

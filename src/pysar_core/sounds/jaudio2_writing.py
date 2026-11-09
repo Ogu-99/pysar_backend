@@ -5,8 +5,9 @@ split_waves() separates the shared WSYS and AW bundle.
 """
 
 import math
+import struct
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TypeVar
 
 from pysar_core.binary.structs import size_of
@@ -18,8 +19,10 @@ from pysar_core.formats.jaudio import aw, ibnk, wsys
 from pysar_core.sequence.commands import FULL_VOLUME, PAN_CENTER
 from pysar_core.sounds import envelope
 from pysar_core.sounds.banks import ALL_VALUES, Bank, BankFiles, Instrument, KeyRegion, Program, ProgramKind
-from pysar_core.sounds.jaudio2_banks import DRUM_PAN_RANGE, PROGRAMS
+from pysar_core.sounds.jaudio2_banks import DRUM_OSCILLATOR, DRUM_PAN_RANGE, PROGRAMS, envelope_of
 from pysar_core.sounds.oscillators import (
+    DIRECT_RELEASE_CURVE_SHIFT,
+    DIRECT_RELEASE_TICKS,
     LEVEL_ONE,
     MODE_HOLD,
     MODE_STOP,
@@ -30,6 +33,7 @@ from pysar_core.sounds.oscillators import (
     Oscillators,
     RandomEffect,
     Table,
+    close_envelope,
 )
 from pysar_core.sounds.programs import check_bank_programs
 from pysar_core.sounds.waves import DSP_ADPCM
@@ -47,34 +51,176 @@ SEMITONE = 2 ** (1 / 12)
 R = TypeVar("R")
 DEFAULT_FORMAT = wsys.FORMAT_ADPCM4
 PCM16_CODE = 1
+# The attack, hold, decay, sustain and release every drum key reads as, but for its own release
+DRUM_ENVELOPE = envelope_of(Oscillators((DRUM_OSCILLATOR,)))
+# The curve imported drum keys release on
+SAMPLE_CELL = 3
 
 
 def adsr_oscillator(instrument: Instrument) -> Oscillator:
-    attack = _ticks(envelope.attack_milliseconds(instrument.attack))
-    hold = _ticks(envelope.hold_milliseconds(instrument.hold))
+    """Return the volume oscillator whose closest ADSR envelope is the instrument's.
+
+    Ticks and the sustain level start from their direct conversion. Each moves to the value that reads back as the
+    wanted setting. Tables run at rate 1 when that reads back exactly, else at a faster rate with finer ticks. Parts too
+    long for one point take several. A few settings still read back one step off, like a fast attack with a release of
+    minutes. Hold and decay don't read back while the sustain is full.
+    """
+    wanted = (instrument.attack, instrument.hold, instrument.decay, instrument.sustain, instrument.release)
     level = envelope.sustain_level(instrument.sustain)
-    sustain = _level(level)
-    falling = envelope.fall_milliseconds(envelope.FULL_LEVEL, level, instrument.decay)
-    decay = _ticks(falling) if level < envelope.FULL_LEVEL else 0
-    points: list[tuple[int, int, int]] = [(LINEAR, attack, FULL_LEVEL)]
-    if hold:
-        points.append((LINEAR, hold, FULL_LEVEL))
+    decay = envelope.fall_milliseconds(envelope.FULL_LEVEL, level, instrument.decay)
+    milliseconds = (
+        envelope.attack_milliseconds(instrument.attack),
+        float(envelope.hold_milliseconds(instrument.hold)),
+        decay if level < envelope.FULL_LEVEL else 0.0,
+        envelope.fall_milliseconds(level, envelope.SILENCE, instrument.release),
+    )
+    best: tuple[int, Oscillator] | None = None
+    for rate in _rates(max(milliseconds)):
+        attack, hold, decay, release = (_ticks(each, rate) for each in milliseconds)
+        parts = _Parts(attack, hold, decay, _level(level), release, rate)
+        # The sustain goes first because the decay and release read back relative to it
+        for name in ("sustain", "attack", "hold", "decay", "release"):
+            parts = parts.closest(name, wanted)
 
-    if decay:
-        points.append((FALLING, decay, sustain))
+        made = parts.oscillator()
+        close = close_envelope(made)
+        read = (close.attack, close.hold, close.decay, close.sustain, close.release)
+        off = sum(abs(first - second) for first, second in zip(read, wanted, strict=True))
+        if best is None or off < best[0]:
+            best = off, made
 
-    points.append((MODE_HOLD, 0, 0))
-    released = envelope.fall_milliseconds(level, envelope.SILENCE, instrument.release)
-    release = ((FALLING, _ticks(released), 0), (MODE_STOP, 0, 0))
-    return Oscillator(TARGET_VOLUME, 1.0, tuple(points), release)
+        if not off:
+            break
+
+    assert best is not None
+    return best[1]
 
 
-def _ticks(milliseconds: float) -> int:
+ENVELOPE_PARTS = ("attack", "hold", "decay", "sustain", "release")
+# The finest table rate. 32 ticks of the oscillator clock pass in a millisecond at it.
+FINEST_RATE = 32.0
+# Most points one part of an envelope takes
+MAX_PIECES = 16
+LONGEST_PART = MAX_PIECES * MAX_TICKS
+
+
+def _rates(longest: float) -> list[float]:
+    """Return the table rates to try for an envelope whose longest part takes longest milliseconds."""
+    fitting = LONGEST_PART * MILLISECONDS / (TICKS_PER_SECOND * longest) if longest > 0 else FINEST_RATE
+    finer = _f32(min(FINEST_RATE, fitting))
+    return [1.0, finer] if finer != 1.0 else [1.0]
+
+
+def _f32(value: float) -> float:
+    stored: float = struct.unpack(">f", struct.pack(">f", value))[0]
+    return stored
+
+
+@dataclass(frozen=True, slots=True)
+class _Parts:
+    """Ticks of each part of an ADSR table and its sustain level out of LEVEL_ONE."""
+
+    attack: int
+    hold: int
+    decay: int
+    sustain: int
+    release: int
+    rate: float = 1.0
+
+    def oscillator(self) -> Oscillator:
+        points = _rise(self.attack)
+        points += [(LINEAR, ticks, FULL_LEVEL) for ticks in _pieces(self.hold)]
+        if self.sustain < FULL_LEVEL:
+            points += _fall(self.decay, envelope.FULL_LEVEL, _steps(self.sustain), self.sustain)
+
+        points.append((MODE_HOLD, 0, 0))
+        return Oscillator(TARGET_VOLUME, self.rate, tuple(points), release_table(self.release, self.sustain))
+
+    def closest(self, name: str, wanted: tuple[int, ...]) -> "_Parts":
+        def read(value: int) -> int:
+            close = close_envelope(replace(self, **{name: value}).oscillator())
+            reading: int = getattr(close, name)
+            return reading
+
+        setting = wanted[ENVELOPE_PARTS.index(name)]
+        top = FULL_LEVEL if name == "sustain" else LONGEST_PART
+        return replace(self, **{name: nearest_reading(read, setting, getattr(self, name), top)})
+
+
+def release_table(ticks: int, sustain: int) -> Table:
+    """Return a table that falls to silence over ticks from a sustain level out of LEVEL_ONE."""
+    return (*_fall(ticks, _steps(sustain), envelope.SILENCE, 0), (MODE_STOP, 0, 0))
+
+
+def _steps(level: int) -> float:
+    """Return a level out of LEVEL_ONE in decibel steps."""
+    return DECIBEL_STEPS * math.log10(level / LEVEL_ONE) if level else envelope.SILENCE
+
+
+def _pieces(ticks: int) -> list[int]:
+    """Split ticks into the fewest points of at most MAX_TICKS each, the longest first."""
+    count = -(-ticks // MAX_TICKS)
+    return [ticks // count + (index < ticks % count) for index in range(count)] if count else []
+
+
+def _rise(ticks: int) -> list[tuple[int, int, int]]:
+    """Return linear points rising from silence to the peak over ticks. One point for 0 ticks."""
+    pieces = _pieces(ticks) or [0]
+    return [(LINEAR, each, FULL_LEVEL * (index + 1) // len(pieces)) for index, each in enumerate(pieces)]
+
+
+def _fall(ticks: int, start: float, end: float, last: int) -> list[tuple[int, int, int]]:
+    """Return points falling from start to end decibel steps over ticks, evenly in steps. The last reaches last."""
+    pieces = _pieces(ticks) or [0]
+    points, done = [], 0
+    for each in pieces[:-1]:
+        done += each
+        points.append((FALLING, each, _level(round(start + (end - start) * done / ticks))))
+
+    return [*points, (FALLING, pieces[-1], last)]
+
+
+def drum_release_ticks(release: int) -> int:
+    """Return the direct release ticks of a drum key that read back nearest a release setting."""
+    sustain = envelope.sustain_level(DRUM_ENVELOPE[3])
+    milliseconds = envelope.fall_milliseconds(sustain, envelope.SILENCE, release)
+    estimate = round(min(milliseconds * TICKS_PER_SECOND / MILLISECONDS, DIRECT_RELEASE_TICKS))
+
+    def read(ticks: int) -> int:
+        return close_envelope(DRUM_OSCILLATOR, ticks).release
+
+    return nearest_reading(read, release, estimate, DIRECT_RELEASE_TICKS)
+
+
+def nearest_reading(read: Callable[[int], int], wanted: int, estimate: int, top: int) -> int:
+    """Return the value from 0 through top whose reading is closest to wanted.
+
+    The reading must rise or fall steadily with the value. Ties go to the value nearest the estimate.
+    """
+    estimate = max(0, min(top, estimate))
+    if read(estimate) == wanted:
+        return estimate
+
+    rising = read(top) >= read(0)
+    low, high = 0, top
+    while low < high:
+        middle = (low + high) // 2
+        reading = read(middle)
+        if (reading >= wanted) if rising else (reading <= wanted):
+            high = middle
+        else:
+            low = middle + 1
+
+    candidates = [each for each in (low - 1, low) if 0 <= each <= top]
+    return min(candidates, key=lambda each: (abs(read(each) - wanted), abs(each - estimate)))
+
+
+def _ticks(milliseconds: float, rate: float = 1.0) -> int:
     if not math.isfinite(milliseconds):
-        return MAX_TICKS
+        return LONGEST_PART
 
-    ticks = round(milliseconds * TICKS_PER_SECOND / MILLISECONDS)
-    return max(0, min(MAX_TICKS, ticks))
+    ticks = round(milliseconds * TICKS_PER_SECOND * rate / MILLISECONDS)
+    return max(0, min(LONGEST_PART, ticks))
 
 
 def _level(steps: int) -> int:
@@ -118,7 +264,7 @@ class IbnkBuilder:
         if not program:
             return None
 
-        if kind is ProgramKind.DRUM_SET:
+        if kind is ProgramKind.DRUM_SET or (kind is None and plays_like_drums(program)):
             return self.drum_set(program)
 
         return self.instrument(program)
@@ -181,9 +327,10 @@ class IbnkBuilder:
     def drum(self, key_region: KeyRegion, key: int) -> ibnk.PercussionKey:
         first = key_region.velocities[0].instrument
         shape = first.oscillators
+        release = SAMPLE_CELL << DIRECT_RELEASE_CURVE_SHIFT | drum_release_ticks(first.release)
         sound = ibnk.PercussionKey(
             pan=max(0, min(DRUM_PAN_RANGE, round(first.pan))),
-            release=0 if shape is None else shape.direct_release,
+            release=release if shape is None else shape.direct_release,
             effects=[] if shape is None else [self.effect(each) for each in shape.effects],
         )
         spans = _spans([(each.velocities, each) for each in key_region.velocities])
@@ -254,6 +401,18 @@ class IbnkBuilder:
     def warn(self, warning: str) -> None:
         if warning not in self.warnings:
             self.warnings.append(warning)
+
+
+def plays_like_drums(program: Program) -> bool:
+    """Tell whether a program without a kind is a kit only a drum set stores as it plays.
+
+    Its regions are a key wide and differ in pan or release. Their envelopes are those of drum keys but for the release.
+    """
+    regions = [region.instrument for key_region in program for region in key_region.velocities]
+    one_key = all(len(key_region.keys) == 1 for key_region in program)
+    drum_like = all((each.attack, each.hold, each.decay, each.sustain) == DRUM_ENVELOPE[:4] for each in regions)
+    apart = len({each.pan for each in regions}) > 1 or len({each.release for each in regions}) > 1
+    return one_key and drum_like and (apart or any(each.pan != PAN_CENTER for each in regions))
 
 
 def _record_key(oscillator: ibnk.Oscillator) -> tuple[object, ...]:

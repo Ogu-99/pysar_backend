@@ -9,10 +9,10 @@ from collections.abc import Sequence
 from typing import Any
 
 from pysar_core.binary import Buffer
-from pysar_core.codec import dsp_adpcm, pcm
+from pysar_core.codec import dsp_adpcm, opus, pcm
 from pysar_core.codec.audio import Audio, SampleArray
 from pysar_core.codec.resampling import resampled
-from pysar_core.errors import UnsupportedError
+from pysar_core.errors import FormatError, UnsupportedError
 from pysar_core.formats import bwav, nxopus
 from pysar_core.formats.support import Target
 from pysar_core.platform import ByteOrder, Family, Platform
@@ -57,7 +57,13 @@ def _decode_channel(channel: bwav.Channel, byte_order: ByteOrder) -> SampleArray
         if not channel.sample_count:
             return array("h")
         stream = nxopus.read(channel.samples)
-        return nxopus.decode(stream, sample_count=channel.sample_count).channels[0]
+        decoded = opus.decode(stream.packets, nxopus.RATE, pre_skip=stream.pre_skip).channels[0]
+        # Some retail streams declare up to a pre-skip more samples than their packets hold. Their loops end at the
+        # declared length, so the rest plays as silence.
+        missing = channel.sample_count - len(decoded)
+        if missing > stream.pre_skip:
+            raise FormatError(f"opus channel holds {len(decoded)} samples but declares {channel.sample_count}")
+        return decoded[: channel.sample_count] + array("h", bytes(2 * max(0, missing)))
 
     raise UnsupportedError(f"unsupported BWAV codec {channel.codec!r}")
 
@@ -159,7 +165,9 @@ def bank_of(bank: Any, waves: Waves) -> Bank:
     raise UnsupportedError(RECORDINGS_ONLY)
 
 
-def stored_region(program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None) -> Any:
+def stored_region(
+    program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None, replaced: Any = None
+) -> Any:
     raise UnsupportedError(RECORDINGS_ONLY)
 
 

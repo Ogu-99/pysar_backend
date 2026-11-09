@@ -1,6 +1,7 @@
 """Inspect stored waves and find the sounds that use them.
 
-Wave headers can be read without decoding audio. Stored views avoid copying large sample collections.
+Wave headers can be read without decoding audio. encoding_changes() compares one with the audio it was encoded from.
+Stored views avoid copying large sample collections.
 Usage queries include bank group copies and the first note played by each wave sound.
 """
 
@@ -9,7 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pysar_core.binary import Buffer
-from pysar_core.codec.audio import Audio
+from pysar_core.codec.audio import Audio, AudioChanges, audio_changes
 from pysar_core.errors import EditError, PysarCoreError, RenderError
 from pysar_core.formats import FileKind
 from pysar_core.formats.detection import detect
@@ -153,6 +154,12 @@ def wave_header(family: Family, platform: Platform, wave: Buffer, *, whole: bool
     sample_format, channels = formats.wave_encoding(contents)
     rate, count = timing.sample_rate, timing.sample_count
     return WaveHeader(sample_format, channels, rate, count, timing.loop)
+
+
+def encoding_changes(family: Family, platform: Platform, audio: Audio, wave: Buffer) -> AudioChanges:
+    """Tell what encoding audio as this wave file changed to fit the platform."""
+    header = wave_header(family, platform, wave)
+    return audio_changes(audio, header.channel_count, header.sample_rate)
 
 
 def wave_players(archive: "SoundArchive") -> dict[tuple[WaveArchive, int], WavePlayers]:

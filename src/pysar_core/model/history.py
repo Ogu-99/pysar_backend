@@ -175,6 +175,13 @@ class History:
 
         self._saved = self.state
 
+    def mark_unsaved(self) -> None:
+        """Count the current state as unsaved, like an archive rebuilt from unsaved work.
+
+        No state the history can reach is the saved one until the next mark_saved().
+        """
+        self._saved = object()
+
     @property
     def state(self) -> object:
         """Return the committed state's token. Undo and redo restore earlier tokens.

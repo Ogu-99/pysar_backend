@@ -1,7 +1,8 @@
 """Write archive roots after their companion files.
 
 save_archive() updates the archive path and saved-history marker only after all writes succeed. A failed write can
-leave earlier companion writes on disk. Active history edits must finish before saving.
+leave earlier companion writes on disk. Active history edits must finish before saving. Alto collections save their
+changed files into a mod folder at path instead.
 """
 
 from pathlib import Path
@@ -12,6 +13,7 @@ from pysar_core.filesystem import StrPath, save_file
 from pysar_core.model.external_files import write_external_file
 from pysar_core.model.families import COMPANION_WRITERS, write_companions
 from pysar_core.model.group_files import write_group_files
+from pysar_core.platform import Family
 
 if TYPE_CHECKING:
     from pysar_core.model.archive import SoundArchive
@@ -20,6 +22,12 @@ if TYPE_CHECKING:
 def save_archive(archive: "SoundArchive", path: StrPath) -> None:
     if archive.history.editing:
         raise EditError("cannot save during an active archive edit")
+
+    if archive.family is Family.ALTO:
+        from pysar_core.game_audio.alto.mods import save_mod
+
+        save_mod(archive, path)
+        return
 
     destination = Path(path)
     folder = destination.parent

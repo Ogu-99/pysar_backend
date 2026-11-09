@@ -4,6 +4,10 @@ dump() writes archive contents. export_sounds() writes a chosen set of WAV files
 directory before publishing the result. Cancellation and I/O errors remove that temporary directory. Unsupported or
 missing items become failures in the returned report and manifest.
 
+export_files() writes sounds in the formats their targets name, into a new or an existing folder and without a
+manifest. It suits apps that export while they play audio (isolate, worker_setup and lock). It can also report how
+much of each target is rendered. Targets can render some tracks of a sound. A sound's track files line up.
+
 Large jobs can render in worker processes. Workers reopen a saved snapshot with the archive's companion-file paths.
 """
 
@@ -15,19 +19,21 @@ import re
 import secrets
 import shutil
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from pysar_core.convert.archive import bank_to_dls, sound_to_midi
 from pysar_core.errors import NotFoundError, PysarCoreError
-from pysar_core.exporting.audio import ExportOptions, write_sound_wav
-from pysar_core.exporting.workers import WorkerPool
+from pysar_core.exporting.audio import ExportOptions, exported_audio, write_sound_wav
+from pysar_core.exporting.files import exported_files
+from pysar_core.exporting.workers import Report, WorkerPool
 from pysar_core.filesystem import StrPath
 from pysar_core.formats import Detected
 from pysar_core.formats.detection import detect
-from pysar_core.formats.wav import write_wav
+from pysar_core.formats.wav import frame_count, pad_wav, write_wav
 from pysar_core.model import SoundArchive, wave_contents
 from pysar_core.model.external_files import ExternalFiles, external_files, path_parts
 from pysar_core.model.files import RawWaveData, SoundFile, WaveArchive
@@ -36,6 +42,7 @@ from pysar_core.model.items import SequenceSound, Sound, describe
 from pysar_core.model.opening import open_archive
 from pysar_core.model.stored_waves import wave_audio
 from pysar_core.quality import Quality
+from pysar_core.sounds.alto import encode_opus
 
 MANIFEST = "manifest.json"
 EXTRA_LOOPS = 1
@@ -59,6 +66,10 @@ class Cancel(Protocol):
 
 # Progress receives the completed count and total followed by the current item. The final item is empty.
 Progress = Callable[[int, int, str], None]
+# Receives a target's item and the share of it rendered so far, from 0 to below 1
+RenderingProgress = Callable[[str, float], None]
+# Runs first in each worker process. It must be importable for pickling.
+WorkerSetup = Callable[[], None]
 
 
 @dataclass(slots=True)
@@ -131,6 +142,87 @@ def export_sounds(
     return _run(Path(folder), job, progress, cancel)
 
 
+@dataclass(frozen=True, slots=True)
+class ExportTarget:
+    """Name one file of export_files(): a sound and its path relative to the export folder.
+
+    The extension picks the format like files.export(). Opus BWAV shares its extension with other BWAV files. Set opus
+    for it.
+
+    tracks picks the tracks to render, None for all. The WAV files of a sound's picked tracks come out equally long.
+    Shorter ones end in silence. Stacked in a DAW they line up.
+    """
+
+    sound: Sound
+    path: Path
+    opus: bool = False
+    tracks: tuple[int, ...] | None = None
+
+
+def export_files(
+    archive: SoundArchive,
+    targets: Sequence[ExportTarget],
+    folder: StrPath,
+    *,
+    options: ExportOptions | None = None,
+    directory: ExternalFiles | StrPath | None = None,
+    progress: Progress | None = None,
+    cancel: Cancel | None = None,
+    workers: int | None = None,
+    isolate: bool = False,
+    worker_setup: WorkerSetup | None = None,
+    lock: AbstractContextManager[object] | None = None,
+    replace_existing: bool = False,
+    rendering: RenderingProgress | None = None,
+) -> DumpReport:
+    """Write sounds to files of the formats their targets name.
+
+    A new folder appears complete or not at all, like with dump(). Into an existing folder the files move at the end.
+    An existing file keeps its place unless replace_existing is set, and its target fails. Cancellation and I/O errors
+    leave the folder as it was. Failures name the target path.
+
+    Args:
+        options: Loops, fade and quality of rendered audio. Its directory is ignored in favor of directory.
+        workers: Process count like dump(). Each process renders whole targets.
+        isolate: Render in worker processes even for one target. Keeps simulation out of a process that plays audio.
+            Archives without a snapshot (unsaved external edits, collections that can't save) still render here.
+        worker_setup: Runs first in each worker process, like lowering its priority.
+        lock: Held while this process reads the archive, for the snapshot and for each target rendered here.
+        rendering: Hears about targets while they render, about ten times a second each at most. Targets of unknown
+            length report nothing. Calls come on the calling thread. A target rendered here calls with the lock held.
+
+    Raises:
+        Cancelled: If the cancellation flag is set during export.
+        NotFoundError: If a target's sound is no longer in the archive.
+    """
+    file_search = external_files(directory) or archive.external_files
+    options = replace(options or ExportOptions(), directory=None)
+    # Sound numbers are filled in under the lock with the snapshot (_Running.numbered()).
+    steps = [
+        _Step(
+            target.path.as_posix(),
+            _Kind.EXPORT,
+            -1,
+            target.path,
+            options.quality,
+            _picked(options, target),
+            target.opus,
+        )
+        for target in targets
+    ]
+    sounds = [target.sound for target in targets]
+    job = _Job(archive, file_search, steps, workers, isolate, worker_setup, lock or nullcontext(), sounds, rendering)
+    destination = Path(folder)
+    if not destination.is_dir():
+        return _run(destination, job, progress, cancel, manifest=False)
+
+    return _run_into(destination, job, progress, cancel, replace_existing)
+
+
+def _picked(options: ExportOptions, target: ExportTarget) -> ExportOptions:
+    return options if target.tracks is None else replace(options, tracks=target.tracks)
+
+
 class _Kind(enum.Enum):
     FILE = enum.auto()
     WAVE_ARCHIVE = enum.auto()
@@ -138,9 +230,10 @@ class _Kind(enum.Enum):
     MIDI = enum.auto()
     DLS = enum.auto()
     WAVES = enum.auto()
+    EXPORT = enum.auto()
 
 
-CONVERSION_KINDS = frozenset({_Kind.SOUND, _Kind.MIDI, _Kind.DLS, _Kind.WAVES})
+CONVERSION_KINDS = frozenset({_Kind.SOUND, _Kind.MIDI, _Kind.DLS, _Kind.WAVES, _Kind.EXPORT})
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +243,9 @@ class _Step:
     index: int
     path: Path
     quality: Quality = Quality.CONSOLE
+    # Only for EXPORT steps
+    options: ExportOptions | None = None
+    opus: bool = False
 
     @property
     def renders(self) -> bool:
@@ -194,7 +290,9 @@ def _sound_step(number: int, sound: Sound, folder: Path, quality: Quality) -> _S
 _Data = bytes | Callable[[BinaryIO], None]
 
 
-def _step_files(archive: SoundArchive, file_search: ExternalFiles, step: _Step) -> Iterator[tuple[Path, _Data]]:
+def _step_files(
+    archive: SoundArchive, file_search: ExternalFiles, step: _Step, report: Report | None
+) -> Iterator[tuple[Path, _Data]]:
     index, path = step.index, step.path
     match step.kind:
         case _Kind.FILE:
@@ -210,6 +308,21 @@ def _step_files(archive: SoundArchive, file_search: ExternalFiles, step: _Step) 
             yield path, bank_to_dls(archive, archive.banks[index])
         case _Kind.WAVES:
             yield from _decoded_waves(archive, archive.wave_archives[index], path)
+        case _Kind.EXPORT:
+            yield from _exported(archive, file_search, step, report)
+
+
+def _exported(
+    archive: SoundArchive, file_search: ExternalFiles, step: _Step, report: Report | None
+) -> Iterator[tuple[Path, _Data]]:
+    assert step.options is not None
+    options = replace(step.options, directory=file_search, progress=report)
+    if step.opus:
+        yield step.path, encode_opus(exported_audio(archive, step.index, options))
+    elif step.path.suffix.lower() == ".wav":
+        yield step.path, partial(write_sound_wav, archive=archive, name=step.index, options=options)
+    else:
+        yield from exported_files(archive, step.index, step.path, options).items()
 
 
 def _file(file: SoundFile, file_search: ExternalFiles, path: Path) -> tuple[Path, bytes]:
@@ -253,14 +366,21 @@ class _Job:
     file_search: ExternalFiles
     steps: list[_Step]
     workers: int | None
+    isolate: bool = False
+    worker_setup: WorkerSetup | None = None
+    lock: AbstractContextManager[object] = field(default_factory=nullcontext)
+    # The sounds of EXPORT steps, in step order
+    sounds: Sequence[Sound] = ()
+    rendering: RenderingProgress | None = None
 
 
 _Outcome = list[Path] | str
 
 
-def _run(folder: Path, job: _Job, progress: Progress | None, cancel: Cancel | None) -> DumpReport:
-    if job.workers is not None and job.workers < 1:
-        raise ValueError(f"worker count must be at least 1, got {job.workers!r}")
+def _run(
+    folder: Path, job: _Job, progress: Progress | None, cancel: Cancel | None, *, manifest: bool = True
+) -> DumpReport:
+    _check_workers(job)
     if folder.exists():
         raise FileExistsError(f"dump folder already exists: {str(folder)!r}")
 
@@ -269,7 +389,8 @@ def _run(folder: Path, job: _Job, progress: Progress | None, cancel: Cancel | No
     try:
         outcomes = _Running(job, staging, progress, cancel).outcomes()
         report = _report(folder, job.steps, outcomes)
-        _write_manifest(staging, report)
+        if manifest:
+            _write_manifest(staging, report)
         os.replace(staging, folder)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -281,6 +402,48 @@ def _run(folder: Path, job: _Job, progress: Progress | None, cancel: Cancel | No
     return report
 
 
+def _run_into(
+    folder: Path, job: _Job, progress: Progress | None, cancel: Cancel | None, replace_existing: bool
+) -> DumpReport:
+    _check_workers(job)
+    staging = folder / f".export.{secrets.token_hex(4)}.partial"
+    staging.mkdir()
+    try:
+        outcomes = _Running(job, staging, progress, cancel).outcomes()
+        # Files appear in the folder only once all of them are rendered.
+        outcomes = [
+            outcome if isinstance(outcome, str) else _move_in(staging, folder, outcome, replace_existing)
+            for outcome in outcomes
+        ]
+        report = _report(folder, job.steps, outcomes)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+    if progress is not None:
+        progress(len(job.steps), len(job.steps), "")
+
+    return report
+
+
+def _move_in(staging: Path, folder: Path, written: list[Path], replace_existing: bool) -> _Outcome:
+    if not replace_existing:
+        taken = [path for path in written if (folder / path).exists()]
+        if taken:
+            return f"file already exists: {str(folder / taken[0])!r}"
+
+    for path in written:
+        target = folder / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(staging / path, target)
+
+    return written
+
+
+def _check_workers(job: _Job) -> None:
+    if job.workers is not None and job.workers < 1:
+        raise ValueError(f"worker count must be at least 1, got {job.workers!r}")
+
+
 class _Running:
     def __init__(self, job: _Job, staging: Path, progress: Progress | None, cancel: Cancel | None) -> None:
         self.job = job
@@ -290,39 +453,68 @@ class _Running:
         self.done = 0
 
     def outcomes(self) -> list[_Outcome]:
-        steps = self.job.steps
-        rendering = [index for index, step in enumerate(steps) if step.renders]
+        rendering = [index for index, step in enumerate(self.job.steps) if step.renders]
         count = self._worker_count(len(rendering))
-        archive_copy = self._archive_copy() if count > 1 else None
+        archive_copy = None
+        with self.job.lock:
+            steps = self._numbered()
+            if count > 1 or (self.job.isolate and rendering):
+                archive_copy = self._archive_copy()
         if archive_copy is None:
-            return [self._run_step(step) for step in steps]
+            done = [self._run_step(step) for step in steps]
+            _line_up(self.staging, steps, done)
+            return done
 
         outcomes: dict[int, _Outcome] = {}
-        setup = (str(archive_copy), self.job.archive.path, self.job.file_search, self.staging)
+        job = self.job
+        reports = job.rendering is not None
+        setup = (str(archive_copy), job.archive.path, job.file_search, self.staging, reports, job.worker_setup)
         with WorkerPool(count, _start_worker, setup, _work) as pool:
             for index, step in enumerate(steps):
                 if not step.renders:
                     outcomes[index] = self._run_step(step)
 
             tasks = [steps[index] for index in rendering]
-            for task, outcome in pool.run(tasks, self._check_cancel):
-                index = rendering[task]
-                self._count(steps[index])
-                outcomes[index] = outcome
+
+            def reported(task: int, share: float) -> None:
+                if job.rendering is not None:
+                    job.rendering(tasks[task].item, share)
+
+            for task, outcome in pool.run(tasks, self._check_cancel, reported):
+                outcomes[rendering[task]] = outcome
+                # Told once done. The count includes it.
+                self.done += 1
+                self._tell(tasks[task])
 
         archive_copy.unlink()
-        return [outcomes[index] for index in range(len(steps))]
+        done = [outcomes[index] for index in range(len(steps))]
+        _line_up(self.staging, steps, done)
+        return done
+
+    def _numbered(self) -> list[_Step]:
+        job = self.job
+        if not job.sounds:
+            return job.steps
+
+        numbers = {sound: number for number, sound in enumerate(job.archive.sounds)}
+        gone = [sound for sound in job.sounds if sound not in numbers]
+        if gone:
+            raise NotFoundError(f"{describe(gone[0])} is no longer in the archive")
+
+        return [replace(step, index=numbers[sound]) for step, sound in zip(job.steps, job.sounds, strict=True)]
 
     def _run_step(self, step: _Step) -> _Outcome:
         self._check_cancel()
-        self._count(step)
-        return _outcome(self.job.archive, self.job.file_search, self.staging, step)
+        self._tell(step)
+        self.done += 1
+        rendering = self.job.rendering
+        report = None if rendering is None else partial(rendering, step.item)
+        with self.job.lock:
+            return _outcome(self.job.archive, self.job.file_search, self.staging, step, report)
 
-    def _count(self, step: _Step) -> None:
+    def _tell(self, step: _Step) -> None:
         if self.progress is not None:
             self.progress(self.done, len(self.job.steps), step.item)
-
-        self.done += 1
 
     def _check_cancel(self) -> None:
         if self.cancel is not None and self.cancel.is_set():
@@ -355,10 +547,12 @@ class _Running:
         return archive_copy
 
 
-def _outcome(archive: SoundArchive, file_search: ExternalFiles, staging: Path, step: _Step) -> _Outcome:
+def _outcome(
+    archive: SoundArchive, file_search: ExternalFiles, staging: Path, step: _Step, report: Report | None = None
+) -> _Outcome:
     written: list[Path] = []
     try:
-        for path, data in _step_files(archive, file_search, step):
+        for path, data in _step_files(archive, file_search, step, report):
             _write(staging / path, data)
             written.append(path)
     except PysarCoreError as error:
@@ -369,6 +563,33 @@ def _outcome(archive: SoundArchive, file_search: ExternalFiles, staging: Path, s
         return str(error)
 
     return written
+
+
+def _line_up(staging: Path, steps: list[_Step], outcomes: list[_Outcome]) -> None:
+    """Pad the WAV files of each sound's picked tracks with silence to the longest of them.
+
+    A track can end sooner on its own than among the others.
+    """
+    stems: dict[int, list[Path]] = {}
+    for step, outcome in zip(steps, outcomes, strict=True):
+        if step.options is None or step.options.tracks is None or isinstance(outcome, str):
+            continue
+
+        waves = [staging / path for path in outcome if path.suffix.lower() == ".wav"]
+        stems.setdefault(step.index, []).extend(waves)
+
+    for paths in stems.values():
+        counts = [_frames(path) for path in paths]
+        longest = max(counts, default=0)
+        for path, count in zip(paths, counts, strict=True):
+            if count < longest:
+                with open(path, "r+b") as file:
+                    pad_wav(file, longest)
+
+
+def _frames(path: Path) -> int:
+    with open(path, "rb") as file:
+        return frame_count(file)
 
 
 def _write(target: Path, data: _Data) -> None:
@@ -411,9 +632,21 @@ class _Worker:
     staging: Path
     # Keep the mapping alive while model files borrow its bytes.
     data: mmap.mmap
+    # Whether the pool's caller hears rendering progress
+    reports: bool
 
 
-def _start_worker(archive_copy: str, path: Path | None, file_search: ExternalFiles, staging: Path) -> _Worker:
+def _start_worker(
+    archive_copy: str,
+    path: Path | None,
+    file_search: ExternalFiles,
+    staging: Path,
+    reports: bool,
+    setup: WorkerSetup | None,
+) -> _Worker:
+    if setup is not None:
+        setup()
+
     with open(archive_copy, "rb") as file:
         data = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
 
@@ -421,11 +654,11 @@ def _start_worker(archive_copy: str, path: Path | None, file_search: ExternalFil
     # Memory-backed opening cannot find sibling group files without the original archive path.
     archive.path = path
     attach_group_files(archive)
-    return _Worker(archive, file_search, staging, data)
+    return _Worker(archive, file_search, staging, data, reports)
 
 
-def _work(worker: _Worker, step: _Step) -> _Outcome:
-    return _outcome(worker.archive, worker.file_search, worker.staging, step)
+def _work(worker: _Worker, step: _Step, report: Report) -> _Outcome:
+    return _outcome(worker.archive, worker.file_search, worker.staging, step, report if worker.reports else None)
 
 
 def _first_user(archive: SoundArchive, item: SoundFile | WaveArchive) -> object:
@@ -453,4 +686,16 @@ def _extension(data: bytes, declared: Detected | None = None) -> str:
     return detected.kind.extension(detected.family)
 
 
-__all__ = ["Cancel", "Cancelled", "DumpReport", "Failure", "Progress", "dump", "export_sounds"]
+__all__ = [
+    "Cancel",
+    "Cancelled",
+    "DumpReport",
+    "ExportTarget",
+    "Failure",
+    "Progress",
+    "RenderingProgress",
+    "WorkerSetup",
+    "dump",
+    "export_files",
+    "export_sounds",
+]

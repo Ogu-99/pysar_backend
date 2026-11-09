@@ -17,9 +17,10 @@ from pysar_core.formats.support import Target
 from pysar_core.platform import Family, Platform
 from pysar_core.sequence import jaiseq
 from pysar_core.sequence.languages import AnySequence
-from pysar_core.sounds import jaudio2_banks, jaudio2_writing
-from pysar_core.sounds.banks import Area, Bank, BankFiles, Instrument, Program, ProgramKind
+from pysar_core.sounds import jaudio2_banks, jaudio2_writing, jaudio_programs
+from pysar_core.sounds.banks import Area, Bank, BankFiles, Program, ProgramKind
 from pysar_core.sounds.jaudio2_banks import WaveSystemData, WaveSystemWaves, played_samples
+from pysar_core.sounds.oscillators import Table
 from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData
 from pysar_core.sounds.waves import DSP_ADPCM, WaveReference, Waves
@@ -71,28 +72,39 @@ def bank_of(bank: Any, waves: Waves) -> Bank:
     return jaudio2_banks.bank_of(bank, waves)
 
 
-def stored_region(program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None) -> Any:
-    if isinstance(contents, ibnk0.Ibnk0):
-        raise UnsupportedError("individual version-0 IBNK programs cannot be stored. Import the whole bank")
+def stored_region(
+    program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None, replaced: Any = None
+) -> Any:
+    return jaudio_programs.stored_program(storing(contents, bank), program, kind, replaced)
 
-    if not isinstance(contents, ibnk.Ibnk):
-        raise TypeError(f"expected an IBNK bank for JAudio2 programs, got {type(contents).__name__}")
 
-    def wave_of(instrument: Instrument) -> jaudio2_writing.PlayedWave | None:
-        if isinstance(bank, WaveSystemWaves):
-            if bank.location(instrument.wave) is None:
-                return None
+def new_envelope_tables(
+    program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None, replaced: Any = None
+) -> list[Table]:
+    """Return the envelope tables stored_region() needs added to a version 1 bank first."""
+    return jaudio_programs.new_envelope_tables(storing(contents, bank), program, kind, replaced)
 
-            base_key = bank.record(instrument.wave).base_key
-            return jaudio2_writing.PlayedWave(instrument.wave, base_key)
 
-        return jaudio2_writing.PlayedWave(instrument.wave, instrument.original_key)
+def storing(contents: Any, waves: Any) -> jaudio_programs.Storing:
+    if not isinstance(contents, BANKS) or not isinstance(waves, WaveSystemWaves):
+        raise TypeError(
+            f"expected a JAudio2 IBNK and its wave system, got {type(contents).__name__} and {type(waves).__name__}"
+        )
 
-    builder = jaudio2_writing.IbnkBuilder(contents, wave_of)
-    return builder.program(program, kind)
+    system = waves.system.wsys_id
+
+    def address(number: int) -> tuple[int, int] | None:
+        return None if waves.location(number) is None else (system, number)
+
+    tables = jaudio_programs.EnvelopeTables(contents) if isinstance(contents, ibnk.Ibnk) else None
+    played = jaudio2_banks.bank_of(contents, waves)
+    return jaudio_programs.Storing(contents, played, waves, address, (system, jaudio2_writing.NO_WAVE), tables)
 
 
 def program_kind(contents: Any, number: int) -> ProgramKind | None:
+    if isinstance(contents, ibnk0.Ibnk0):
+        return jaudio_programs.number_kind(contents, number)
+
     if not isinstance(contents, BANKS) or not 0 <= number < len(contents.programs):
         return None
 

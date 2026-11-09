@@ -16,6 +16,7 @@ from pysar_core.formats.jaudio import aw, ibnk, ibnk0, wsys
 from pysar_core.sequence.commands import FULL_VOLUME, PAN_CENTER
 from pysar_core.sounds.banks import ALL_VALUES, Bank, Instrument, KeyRegion, Program, ProgramKind, VelocityRegion
 from pysar_core.sounds.oscillators import (
+    TARGET_VOLUME,
     Effect,
     Oscillator,
     Oscillators,
@@ -309,16 +310,28 @@ def _drum_0(drum_set: ibnk0.DrumSet, sound: ibnk0.PercussionKey, key: int) -> _D
     return _Drum(sound.volume, sound.pitch, pan, stored_pan, release, effects, sound.velocities)
 
 
+def envelope_of(shape: Oscillators) -> tuple[int, int, int, int, int]:
+    """Return the attack, hold, decay, sustain and release that a region with these oscillators reads as."""
+    first = shape.slots[0] if shape.slots else None
+    if first is None or first.target != TARGET_VOLUME:
+        return (FULL_VOLUME,) * 5
+
+    close = close_envelope(first, shape.direct_release)
+    return close.attack, close.hold, close.decay, close.sustain, close.release
+
+
+def envelope_is_table(shape: Oscillators | None) -> bool:
+    """Tell whether a region's envelope is a table that envelope_of() only approximates."""
+    if shape is None or not shape.slots or shape.slots[0].target != TARGET_VOLUME:
+        return False
+
+    return not close_envelope(shape.slots[0], shape.direct_release).exact
+
+
 def _instrument(
     region: ibnk.VelocityRegion, original_key: int, pitch: float, shape: Oscillators, pan: int = PAN_CENTER
 ) -> Instrument:
-    first = shape.slots[0] if shape.slots else None
-    attack = hold = decay = sustain = release = FULL_VOLUME
-    if first is not None and first.target == 0:
-        close = close_envelope(first, shape.direct_release)
-        attack, hold, decay = close.attack, close.hold, close.decay
-        sustain, release = close.sustain, close.release
-
+    attack, hold, decay, sustain, release = envelope_of(shape)
     return Instrument(
         region.wave_id,
         attack=attack,

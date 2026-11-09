@@ -366,18 +366,32 @@ _JAUDIO1 = replace(
     max_game_switches=0xFFFFFFFF,
 )
 
+# Alto stores recordings and their BARS entry names. Channel counts and track flags follow the recordings.
+_LOADED_RECORDING = StreamSound(name=None, file=None, player=None, user_params=[], sound_3d=None)
+_RECORDING_SETTINGS = {"name", "file", "player", "channel_count", "track_flags"}
+_ALTO_UNSTORED: dict[Setting, Any] = {
+    **{
+        (StreamSound, each.name): getattr(_LOADED_RECORDING, each.name)
+        for each in fields(StreamSound)
+        if each.name not in _RECORDING_SETTINGS
+    },
+    **{(Player, each.name): getattr(Player(None), each.name) for each in fields(Player) if each.name != "name"},
+    **{(PlayerLimits, name): value for name, value in _NO_LIMITS.items()},
+}
+
 CAPABILITIES: Mapping[Family, Capabilities] = {
     Family.ALTO: replace(
         _CAFE,
-        read_only=True,
         makes_new=False,
         sound_sets=False,
+        names_left_out=False,
         group_files=False,
         wave_archive_items=False,
         user_params=0,
         banks_per_sequence=0,
-        unstored={},
+        unstored=_ALTO_UNSTORED,
         read_alignment=None,
+        made_up_names=frozenset({Player}),
     ),
     Family.NITRO: _NITRO,
     Family.NW4R: _NW4R,

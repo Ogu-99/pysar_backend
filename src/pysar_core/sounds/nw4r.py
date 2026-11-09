@@ -61,7 +61,7 @@ from pysar_core.sounds.banks import (
     VelocityRegion,
     overlap,
 )
-from pysar_core.sounds.programs import check_bank_programs, with_instruments
+from pysar_core.sounds.programs import check_bank_programs, stored_at, with_instruments
 from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData, WaveSoundEntry
 from pysar_core.sounds.waves import DSP_ADPCM, DecodedCache, FileWaves, WaveReference, Waves, WaveSummary, check_loop
@@ -228,7 +228,7 @@ def _kind_of(region: Region | None, version: Version) -> ProgramKind | None:
 def write_bank(bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, closely: bool = False) -> BankFiles:
     check_bank_programs(bank)
     version = target.version(FileKind.BANK)
-    programs, warnings, close = _playable_programs(bank.programs, version)
+    programs, warnings, close = playable_programs(bank.programs, version)
     audio, mono_warnings = _playable_audio(bank.waves, version)
     warnings += mono_warnings
 
@@ -251,18 +251,24 @@ def bank_file(programs: Sequence[Program | None], version: Version) -> Rbnk:
     return Rbnk(instruments, version=version)
 
 
-def program_region(program: Program | None, version: Version, kind: ProgramKind | None = None) -> Region | None:
+def program_region(
+    program: Program | None, version: Version, kind: ProgramKind | None = None, replaced: Region | None = None
+) -> Region | None:
+    """Return the region of a program for a bank version.
+
+    Settings that Instrument can't describe come from the replaced instrument at each zone's lowest key and velocity.
+    """
     for change in _changes(version):
         if program is not None and change.apply(program) != program:
             raise WriteError(f"banks with RBNK version {version} {change.cant}")
 
-    return _region_of(program, version, kind)
+    return _region_of(program, version, kind, replaced)
 
 
 def stored_region(
-    program: Program | None, bank: Rbnk, contents: Rbnk, kind: ProgramKind | None = None
+    program: Program | None, bank: Rbnk, contents: Rbnk, kind: ProgramKind | None = None, replaced: Region | None = None
 ) -> Region | None:
-    return program_region(program, contents.version, kind)
+    return program_region(program, contents.version, kind, replaced)
 
 
 def zone_areas(contents: Rbnk, number: int) -> list[Area]:
@@ -300,12 +306,17 @@ def _spans(table: RangeTable | IndexTable) -> list[range]:
     return [range(table.min + index, table.min + index + 1) for index in range(len(table.regions))]
 
 
-def _region_of(program: Program | None, version: Version, kind: ProgramKind | None = None) -> Region | None:
+def _region_of(
+    program: Program | None, version: Version, kind: ProgramKind | None = None, replaced: Region | None = None
+) -> Region | None:
+    stored = _stored_params(replaced)
     key_parts: list[Part] = []
     for key_region in program or ():
-        velocity_parts: list[Part] = [
-            (region.velocities, _inst_param(region.instrument)) for region in key_region.velocities
-        ]
+        velocity_parts: list[Part] = []
+        for region in key_region.velocities:
+            found = stored_at(stored, key_region.keys, region.velocities)
+            velocity_parts.append((region.velocities, _inst_param(region.instrument, version, found)))
+
         key_parts.append((key_region.keys, _table(velocity_parts)))
 
     if HAS_SECTION_TABLE.available_in(version):
@@ -327,12 +338,15 @@ def _splits(region: Region | None) -> list[Part]:
     else:
         return [(ALL_VALUES, region)]
 
+    # An index table stores a key at a time, so equal neighbours are one region. A range table's
+    # equal neighbours were split on purpose.
+    merges = isinstance(region, IndexTable)
     parts: list[Part] = []
     for values, part in zip(covered, region.regions, strict=True):
         if not values:
             continue
 
-        if parts and parts[-1][1] == part and parts[-1][0].stop == values.start:
+        if merges and parts and parts[-1][1] == part and parts[-1][0].stop == values.start:
             parts[-1] = (range(parts[-1][0].start, values.stop), part)
         else:
             parts.append((values, part))
@@ -387,9 +401,18 @@ def _beta_table(parts: list[Part], kind: ProgramKind | None = None) -> Region | 
     return IndexTable(first.start, regions)
 
 
-def _inst_param(instrument: Instrument) -> InstParam:
+def _stored_params(region: Region | None) -> list[tuple[Area, InstParam]]:
+    return [
+        ((keys, velocities), part)
+        for keys, key_part in _splits(region)
+        for velocities, part in _splits(key_part)
+        if isinstance(part, InstParam)
+    ]
+
+
+def _inst_param(instrument: Instrument, version: Version, replaced: InstParam | None) -> InstParam:
     ignores = instrument.ignores_note_off
-    return InstParam(
+    param = InstParam(
         wave_index=instrument.wave,
         attack=instrument.attack,
         decay=instrument.decay,
@@ -403,6 +426,22 @@ def _inst_param(instrument: Instrument) -> InstParam:
         pan=instrument.pan,
         tune=instrument.tune,
     )
+    if replaced is None:
+        return param
+
+    # The location type says how the game reads the wave index. It only applies to the same wave.
+    if replaced.wave_index == param.wave_index:
+        param.wave_data_location_type = replaced.wave_data_location_type
+
+    # Note-off types other than ignoring read as releasing
+    if (replaced.note_off_type == NOTE_OFF_TYPE_IGNORE) == ignores:
+        param.note_off_type = replaced.note_off_type
+
+    # Older banks store volumes and tunes that playback ignores
+    if not INSTRUMENT_VOLUMES.available_in(version):
+        param.volume, param.tune = replaced.volume, replaced.tune
+
+    return param
 
 
 class _Change(NamedTuple):
@@ -440,9 +479,14 @@ def _changes(version: Version) -> list[_Change]:
     return changes
 
 
-def _playable_programs(
+def playable_programs(
     programs: Sequence[Program | None], version: Version
 ) -> tuple[list[Program | None], list[str], bool]:
+    """Change programs the way banks of an RBNK version store them, like the oldest without velocity splits.
+
+    Returns:
+        The programs, warnings that list program numbers, and whether they still play close to the given ones.
+    """
     playable = list(programs)
     warnings = []
     close = True

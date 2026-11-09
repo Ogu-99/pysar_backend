@@ -6,6 +6,7 @@ without producing PCM. The shared playing.perform() collector returns events and
 
 from collections.abc import Iterable, Mapping, Set
 from dataclasses import replace
+from itertools import islice
 
 from pysar_core.sequence.bytecode import Sequence
 from pysar_core.sequence.clocks import clock_of
@@ -39,7 +40,7 @@ from pysar_core.sequence.tracks import (
     idle_ticks,
     stuck,
 )
-from pysar_core.sequence.voices import MAX_VOICES, Voice, VoiceInfo, VoiceModel
+from pysar_core.sequence.voices import MAX_VOICES, Glide, Voice, VoiceInfo, VoiceModel
 
 DEFAULT_MAIN_VOLUME = FULL_VOLUME
 
@@ -48,6 +49,7 @@ BEND_FULL = 128
 SEMITONES_PER_OCTAVE = 12
 PORTA_TIME_SHIFT = 5
 PORTA_STEP_MILLISECONDS = 5
+MILLISECONDS_PER_SECOND = 1000
 
 
 class Player(PlayerCore):
@@ -359,7 +361,9 @@ class Player(PlayerCore):
                 voice.length = length
 
         note = self._note_event(track, voice, key, velocity, length)
+        glide = self._glide(note.sweep)
         if voice is not None:
+            self._voices.retune(voice, self.time, key - voice.key, glide)
             voice.key = key
         else:
             info = self._voice_info(track, note, length)
@@ -370,11 +374,24 @@ class Player(PlayerCore):
             length = -1 if track.tie else length
             voice = Voice(note.voice, track.number, key, length, info, priority)
             self._release_alternates(track, info.alternate_assign)
-            self._add_voice(voice)
+            self._add_voice(voice, glide)
             track.voices.append(voice)
 
         self._events.append(note)
         track.porta_key = key
+
+    def _glide(self, sweep: Sweep | None) -> Glide | None:
+        if sweep is None or sweep.length <= 0:
+            return None
+
+        if sweep.in_milliseconds:
+            return self.time + sweep.length / MILLISECONDS_PER_SECOND, sweep.semitones, 0.0
+
+        # Tick sweeps hold each step for a tick. A ramp through the middle of each step plays as much of the wave.
+        steps = sweep.length
+        until = next(islice(self.next_tick_times(), steps, None))
+        half_step = sweep.semitones / (2 * steps)
+        return until, sweep.semitones + half_step, half_step
 
     def _voice_info(self, track: Track, note: NoteOn, length: int) -> VoiceInfo | None:
         info = self.voice_model.voice_info(note)

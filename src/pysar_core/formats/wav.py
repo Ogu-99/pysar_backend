@@ -2,11 +2,16 @@
 
 read_wav() converts supported PCM and floating-point input to Audio. write_wav() writes an Audio object.
 WavWriter writes incrementally to a caller-owned seekable file. Public loop end positions are exclusive.
+read_sampler() reads the smpl chunk samplers use for a recording's pitch and loops. pad_wav() adds silence to a
+written file.
+
+Files of more than two channels use WAVE_FORMAT_EXTENSIBLE without speaker positions. Players and DAWs treat their
+channels as discrete ones.
 """
 
 import io
 from array import array
-from dataclasses import field
+from dataclasses import dataclass, field
 from typing import BinaryIO
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer
@@ -28,8 +33,18 @@ FLOAT_SIZE = FLOAT_BITS // 8
 NANOSECONDS_PER_SECOND = 1_000_000_000
 
 MIDI_UNITY_NOTE = 60
+MIDI_NOTES = range(128)
+CENTS_PER_SEMITONE = 100
+PITCH_FRACTION_STEPS = 1 << 32
 
 FLUSH_SAMPLES = 1 << 20
+
+STEREO = 2
+# cbSize of WAVE_FORMAT_EXTENSIBLE
+EXTENSION_SIZE = 22
+# The KSDATAFORMAT_SUBTYPE GUID after its leading format tag
+SUBTYPE_GUID_TAIL = bytes.fromhex("000000001000800000aa00389b71")
+NO_SPEAKERS = 0
 
 _FLIP_SIGN = bytes(value ^ 0x80 for value in range(256))
 
@@ -76,6 +91,37 @@ class _Sampler(Struct):
     num_sample_loops = Count(u32, "sample_loops")
     sampler_data: u32 = 0
     sample_loops: list[_SampleLoop] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class SamplerInfo:
+    """What a WAV file's smpl chunk says about playing it as an instrument.
+
+    root_key is the MIDI note the recording plays at its own pitch. It's None when the chunk's note isn't 0-127.
+    fine_tune is how many cents above root_key the recording sounds, from 0 up to just under 100.
+    loops are (start, end) sample positions with exclusive ends, unchecked against the sample count.
+    """
+
+    root_key: int | None
+    fine_tune: float
+    loops: tuple[tuple[int, int], ...]
+
+
+def read_sampler(data: Buffer) -> SamplerInfo | None:
+    """Read a WAV file's smpl chunk. None if it has none.
+
+    Raises:
+        FormatError: If the data isn't a RIFF file or the chunk is cut short.
+    """
+    chunk = riff.by_id(riff.riff_chunks(data)).get(b"smpl")
+    if chunk is None:
+        return None
+
+    sampler = _Sampler.from_bytes(chunk, byte_order=ByteOrder.LITTLE)
+    note = sampler.midi_unity_note
+    fine_tune = sampler.midi_pitch_fraction * CENTS_PER_SEMITONE / PITCH_FRACTION_STEPS
+    loops = tuple((loop.start, loop.end + 1) for loop in sampler.sample_loops)
+    return SamplerInfo(note if note in MIDI_NOTES else None, fine_tune, loops)
 
 
 def read_wav(data: Buffer, *, dither: bool = False) -> Audio:
@@ -164,15 +210,24 @@ def format_chunk(channel_count: int, sample_rate: int, *, floats: bool = False) 
 
     sample_size = FLOAT_SIZE if floats else SAMPLE_SIZE
     block_align = channel_count * sample_size
+    format_tag = WAVE_FORMAT_IEEE_FLOAT if floats else WAVE_FORMAT_PCM
+    bits = FLOAT_BITS if floats else BITS_PER_SAMPLE
     header = _Format(
-        format_tag=WAVE_FORMAT_IEEE_FLOAT if floats else WAVE_FORMAT_PCM,
+        format_tag=format_tag if channel_count <= STEREO else WAVE_FORMAT_EXTENSIBLE,
         channels=channel_count,
         samples_per_sec=sample_rate,
         avg_bytes_per_sec=sample_rate * block_align,
         block_align=block_align,
-        bits_per_sample=FLOAT_BITS if floats else BITS_PER_SAMPLE,
+        bits_per_sample=bits,
     )
-    return header.to_bytes(byte_order=ByteOrder.LITTLE)
+    data = header.to_bytes(byte_order=ByteOrder.LITTLE)
+    if channel_count <= STEREO:
+        return data
+
+    extension = _FormatExtension(
+        size=EXTENSION_SIZE, valid_bits_per_sample=bits, channel_mask=NO_SPEAKERS, sub_format=format_tag
+    )
+    return data + extension.to_bytes(byte_order=ByteOrder.LITTLE)[: -len(SUBTYPE_GUID_TAIL)] + SUBTYPE_GUID_TAIL
 
 
 def write_wav(audio: Audio) -> bytes:
@@ -274,3 +329,89 @@ class WavWriter:
         writer.u32(data_size)
         writer.fill(size, writer.pos - start + data_size + tail_size)
         return writer.getvalue()
+
+
+@dataclass(frozen=True, slots=True)
+class _Samples:
+    # Offset of the data chunk's samples
+    start: int
+    size: int
+    block_align: int
+    bits: int
+    # Offset of the fact chunk's sample count
+    fact: int | None
+
+
+def frame_count(file: BinaryIO) -> int:
+    """Count the frames of a WAV file from its headers. Moves the file's position.
+
+    Raises:
+        FormatError: If the file isn't a WAV file with fmt and data chunks.
+    """
+    samples = _samples_of(file)
+    return samples.size // samples.block_align
+
+
+def pad_wav(file: BinaryIO, frames: int) -> None:
+    """Add silence to the end of a WAV file's samples until it has frames frames.
+
+    Chunks after the samples, like the smpl chunk of a loop, move behind the silence. Files that are as long already
+    stay as they are. The file must be open for reading and writing.
+
+    Raises:
+        FormatError: If the file isn't a WAV file with fmt and data chunks.
+        UnsupportedError: If its samples are 8-bit, whose silence isn't zero.
+    """
+    samples = _samples_of(file)
+    size = frames * samples.block_align
+    if size <= samples.size:
+        return
+
+    if samples.bits <= 8:
+        raise UnsupportedError(f"cannot pad {samples.bits}-bit WAV samples with silence")
+
+    end = samples.start + samples.size
+    file.seek(end + samples.size % 2)
+    tail = file.read()
+    file.seek(end)
+    file.write(bytes(size - samples.size + size % 2))
+    file.write(tail)
+    file.truncate()
+    length = file.tell()
+    file.seek(riff.CHUNK_ID_SIZE)
+    file.write((length - riff.CHUNK_HEADER_SIZE).to_bytes(4, "little"))
+    file.seek(samples.start - 4)
+    file.write(size.to_bytes(4, "little"))
+    if samples.fact is not None:
+        file.seek(samples.fact)
+        file.write(frames.to_bytes(4, "little"))
+
+
+def _samples_of(file: BinaryIO) -> _Samples:
+    file.seek(0)
+    head = file.read(riff.RIFF_HEADER_SIZE)
+    if riff.form_type(head) != b"WAVE":
+        raise FormatError(f"expected RIFF form b'WAVE', got {head[riff.CHUNK_HEADER_SIZE :]!r}", offset=0)
+
+    position = riff.RIFF_HEADER_SIZE
+    header = None
+    fact = None
+    while True:
+        file.seek(position)
+        chunk = file.read(riff.CHUNK_HEADER_SIZE)
+        if len(chunk) < riff.CHUNK_HEADER_SIZE:
+            raise FormatError("wav file has no b'data' chunk")
+
+        chunk_id, size = chunk[: riff.CHUNK_ID_SIZE], int.from_bytes(chunk[riff.CHUNK_ID_SIZE :], "little")
+        contents = position + riff.CHUNK_HEADER_SIZE
+        if chunk_id == b"fmt ":
+            header = _Format.from_bytes(file.read(size_of(_Format)), byte_order=ByteOrder.LITTLE)
+        elif chunk_id == b"fact":
+            fact = contents
+        elif chunk_id == b"data":
+            if header is None or not header.block_align:
+                raise FormatError("wav file has no b'fmt ' chunk before its samples", offset=position)
+
+            return _Samples(contents, size, header.block_align, header.bits_per_sample, fact)
+
+        position = contents + size + size % 2

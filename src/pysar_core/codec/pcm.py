@@ -10,7 +10,7 @@ from collections.abc import Sequence
 
 from pysar_core.binary import Buffer
 from pysar_core.codec import _kernels
-from pysar_core.codec.audio import SampleArray
+from pysar_core.codec.audio import FloatArray, SampleArray
 from pysar_core.platform import ByteOrder
 
 NATIVE_ORDER = ByteOrder.LITTLE if sys.byteorder == "little" else ByteOrder.BIG
@@ -67,6 +67,16 @@ def decode_float(data: Buffer, sample_size: int, byte_order: ByteOrder, *, dithe
 
     pcm16 = _kernels.float_to_pcm16(data, sample_size, dither)
     return decode_pcm16(pcm16, NATIVE_ORDER)
+
+
+def limited_floats(samples: FloatArray, ceiling: float) -> FloatArray:
+    """Return 32-bit float samples scaled down evenly so the loudest is at most ceiling."""
+    if samples.typecode != "f":
+        raise ValueError(f"float samples require array typecode 'f', got {samples.typecode!r}")
+
+    limited = array("f")
+    limited.frombytes(_kernels.limit_float32(samples, ceiling))
+    return limited
 
 
 def decode_wide(data: Buffer, sample_size: int, *, dither: bool = False) -> SampleArray:

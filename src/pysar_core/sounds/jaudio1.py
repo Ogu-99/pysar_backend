@@ -16,8 +16,8 @@ from pysar_core.platform import Family, Platform
 from pysar_core.sequence import jaiseq
 from pysar_core.sequence.jaiseq.jaudio1.dialect import JAUDIO1
 from pysar_core.sequence.languages import AnySequence
-from pysar_core.sounds import jaudio1_banks, jaudio1_writing
-from pysar_core.sounds.banks import Area, Bank, BankFiles, Program, ProgramKind
+from pysar_core.sounds import jaudio1_banks, jaudio1_writing, jaudio2_writing, jaudio_programs
+from pysar_core.sounds.banks import Bank, BankFiles, Program, ProgramKind
 from pysar_core.sounds.jaudio1_banks import NumberedWaves, WaveSystemsData
 from pysar_core.sounds.jaudio2 import archive_waves as archive_waves
 from pysar_core.sounds.jaudio2 import archived_wave as archived_wave
@@ -29,11 +29,11 @@ from pysar_core.sounds.jaudio2 import wave_platform as wave_platform
 from pysar_core.sounds.jaudio2 import wave_references as wave_references
 from pysar_core.sounds.jaudio2 import wave_timing as wave_timing
 from pysar_core.sounds.jaudio2 import wave_with_loop as wave_with_loop
+from pysar_core.sounds.jaudio2 import zone_areas as zone_areas
 from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData
 from pysar_core.sounds.waves import DSP_ADPCM, Waves
 
-NO_BANK_WRITING = "individual JAudio1 programs cannot be edited. Import a SoundFont into the bank"
 NO_NEW_WAVE_ARCHIVES = "creating JAudio1 wave archives requires their wave systems and is not supported"
 NOT_SEQUENCES = "expected BMS data for a JAudio1 sequence"
 NO_WAVE_SOUNDS = "wave sounds are not supported by JAudio1"
@@ -50,7 +50,11 @@ def waves_of(contents: Any, stored: Any) -> Waves:
 
 
 def bank_instruments(contents: object) -> list[Any] | None:
-    return None
+    if not isinstance(contents, ibnk0.Ibnk0):
+        return None
+
+    programs: list[Any] = contents.programs
+    return programs
 
 
 def bank_of(bank: Any, waves: Waves) -> Bank:
@@ -60,8 +64,18 @@ def bank_of(bank: Any, waves: Waves) -> Bank:
     return jaudio1_banks.bank_of(bank, waves)
 
 
-def stored_region(program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None) -> Any:
-    raise UnsupportedError(NO_BANK_WRITING)
+def stored_region(
+    program: Program | None, bank: Any, contents: Any, kind: ProgramKind | None = None, replaced: Any = None
+) -> Any:
+    if not isinstance(contents, ibnk0.Ibnk0) or not isinstance(bank, NumberedWaves):
+        raise TypeError(
+            f"expected a JAudio1 IBNK and its numbered waves, got {type(contents).__name__} and {type(bank).__name__}"
+        )
+
+    played = jaudio1_banks.bank_of(contents, bank)
+    gap = (jaudio1_banks.OWN_WAVE_SYSTEM, jaudio2_writing.NO_WAVE)
+    storing = jaudio_programs.Storing(contents, played, bank, bank.address, gap)
+    return jaudio_programs.stored_program(storing, program, kind, replaced)
 
 
 def program_kind(contents: Any, number: int) -> ProgramKind | None:
@@ -69,10 +83,6 @@ def program_kind(contents: Any, number: int) -> ProgramKind | None:
         return None
 
     return jaudio1_banks.program_kind(contents, number)
-
-
-def zone_areas(contents: Any, number: int) -> list[Area]:
-    return []
 
 
 def wave_archive_files(contents: object) -> list[bytes | memoryview] | None:

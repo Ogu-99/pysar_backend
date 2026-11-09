@@ -4,7 +4,7 @@ Bank provides instrument import and note playback. Its programs collection addre
 Use prepare_soundfont() for expensive conversion before applying the result while archive edits are synchronized.
 """
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,8 +18,9 @@ from pysar_core.filesystem import FileSource, StrPath, read_file
 from pysar_core.handles.items import ArchiveFile, Item
 from pysar_core.handles.waves import Wave, WaveArchive, WaveSource, wave_file
 from pysar_core.handles.wrapping import Setting, handles, register, unwrap
-from pysar_core.model import bank_edits, sources
+from pysar_core.model import bank_edits, jaudio_waves, sources
 from pysar_core.model import items as model_items
+from pysar_core.model.capabilities import capabilities_of
 from pysar_core.model.edit_checks import contains
 from pysar_core.model.new_files import new_wave_archive
 from pysar_core.playback import notes
@@ -28,9 +29,9 @@ from pysar_core.quality import Quality
 from pysar_core.rendering import Playback
 from pysar_core.rendering.audio import DEFAULT_TAIL_SECONDS
 from pysar_core.sequence.tracks import MAX_VELOCITY
-from pysar_core.sounds.banks import DEFAULT_ORIGINAL_KEY, ProgramKind, Zone, zones_of
+from pysar_core.sounds.banks import DEFAULT_ORIGINAL_KEY, Instrument, ProgramKind, Zone, zones_of
 from pysar_core.sounds.banks import Program as ProgramData
-from pysar_core.sounds.programs import program_of
+from pysar_core.sounds.programs import program_of, single_zone
 from pysar_core.sounds.waves import WaveSummary
 
 if TYPE_CHECKING:
@@ -99,8 +100,16 @@ class Bank(Item[model_items.Bank]):
             tail_seconds=tail_seconds,
         )
 
-    def export(self, to: StrPath) -> list[Path]:
+    def export(self, to: StrPath, *, programs: Collection[int] | None = None) -> list[Path]:
+        """Write the bank as DLS, SoundFont or its own file, by the extension.
+
+        Args:
+            programs: The program numbers to write, None for all. See exporting.files.export_programs().
+        """
         directory = self.archive.external_files
+        if programs is not None:
+            return exports.export_programs(self.archive.model, self.item, programs, to=to, directory=directory)
+
         return exports.export(self.archive.model, self.item, to=to, directory=directory)
 
     def import_soundfont(
@@ -196,8 +205,18 @@ class Programs:
             if target is None:
                 target = new_wave_archive(model)
 
-            wave = wave_file(self.archive, target, source, loop, sample_format, quality)
-            bank_edits.add_wave_program(model, bank, number, target, wave, key)
+            if not capabilities_of(model).wave_systems:
+                wave = wave_file(self.archive, target, source, loop, sample_format, quality)
+                bank_edits.add_wave_program(model, bank, number, target, wave, key)
+                return Program(self.archive, self.bank, number)
+
+            # JAudio waves are records of a wave system, not files
+            audio = source if isinstance(source, Audio) else importing.read_audio_file(source, quality=quality).audio
+            encoded = jaudio_waves.encode_wave(
+                model.family, audio, loop=loop, sample_format=sample_format, quality=quality, base_key=key
+            )
+            played = bank_edits.add_bank_wave(model, bank, target, encoded)
+            bank_edits.set_program(model, bank, number, single_zone(Instrument(played, original_key=key)))
 
         return Program(self.archive, self.bank, number)
 

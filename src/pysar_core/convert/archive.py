@@ -7,7 +7,8 @@ prepare_soundfont() separates sample encoding from the model edit. Its result ch
 archive target before applying the replacement. Callers must synchronize archive access during that final step.
 """
 
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, replace
 
 from pysar_core.binary import Buffer
 from pysar_core.convert.downloadable_sounds import from_dls, to_dls
@@ -26,6 +27,7 @@ from pysar_core.model.items import Bank, SequenceSound, Sound, describe
 from pysar_core.model.sequence_code import shared_code
 from pysar_core.model.sequence_files import replace_sequence
 from pysar_core.model.wave_systems import numbered_banks
+from pysar_core.rendering.instruments import Instruments
 from pysar_core.sequence.bytecode import Sequence
 from pysar_core.sequence.jaiseq.language import JaiSeqLanguage
 from pysar_core.sequence.languages import AnySequence, seq_language
@@ -82,18 +84,35 @@ def midi_sequence(archive: SoundArchive, midi: Buffer) -> AnySequence:
     return from_midi(midi, dialect=seq_language(archive.family).dialect)
 
 
-def bank_to_dls(archive: SoundArchive, bank: Bank | str) -> bytes:
-    """Encode a bank and its samples as DLS Level 2."""
+def bank_to_dls(archive: SoundArchive, bank: Bank | str, *, programs: Collection[int] | None = None) -> bytes:
+    """Encode a bank and its samples as DLS Level 2.
+
+    Args:
+        programs: The program numbers to write, None for all. Only their samples are written.
+    """
     bank = sources.find_bank(archive, bank)
-    instruments = sources.instruments_of(archive, bank)
+    instruments = _with_programs(sources.instruments_of(archive, bank), programs)
     return to_dls(instruments, name=bank.name or DEFAULT_BANK_NAME)
 
 
-def bank_to_soundfont(archive: SoundArchive, bank: Bank | str) -> bytes:
-    """Encode a bank and its samples as SoundFont 2."""
+def bank_to_soundfont(archive: SoundArchive, bank: Bank | str, *, programs: Collection[int] | None = None) -> bytes:
+    """Encode a bank and its samples as SoundFont 2.
+
+    Args:
+        programs: The program numbers to write, None for all. Only their samples are written.
+    """
     bank = sources.find_bank(archive, bank)
-    instruments = sources.instruments_of(archive, bank)
+    instruments = _with_programs(sources.instruments_of(archive, bank), programs)
     return to_soundfont(instruments, name=bank.name or DEFAULT_BANK_NAME)
+
+
+def _with_programs(instruments: Instruments, programs: Collection[int] | None) -> Instruments:
+    if programs is None:
+        return instruments
+
+    bank = instruments.bank
+    kept = [program if number in programs else None for number, program in enumerate(bank.programs)]
+    return Instruments(replace(bank, programs=kept))
 
 
 def import_soundfont(

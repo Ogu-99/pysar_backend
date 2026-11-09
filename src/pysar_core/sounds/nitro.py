@@ -367,7 +367,11 @@ def _instrument_of(data: SNDInstData, waves: BankWaves) -> Instrument | None:
 
 
 def stored_region(
-    program: Program | None, bank: BankWaves, contents: sbnk.Sbnk, kind: ProgramKind | None = None
+    program: Program | None,
+    bank: BankWaves,
+    contents: sbnk.Sbnk,
+    kind: ProgramKind | None = None,
+    replaced: sbnk.Instrument | None = None,
 ) -> sbnk.Instrument | None:
     if not isinstance(bank, BankWaves):
         raise TypeError(f"expected BankWaves from waves_of(), got {type(bank).__name__}")

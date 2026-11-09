@@ -22,6 +22,7 @@ from pysar_core.formats.nw.common import (
     ItemType,
     family_of,
     make_item_id,
+    needed_options,
     split_item_id,
 )
 from pysar_core.formats.nw.notes import AdshrCurve, WaveId, WaveIdIndex
@@ -41,7 +42,7 @@ from pysar_core.sounds.banks import (
     VelocityRegion,
     zones_of,
 )
-from pysar_core.sounds.programs import check_bank_programs
+from pysar_core.sounds.programs import check_bank_programs, stored_at
 from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData, WaveSoundEntry
 from pysar_core.sounds.waves import DSP_ADPCM, FileWaves, WaveReference, Waves, WaveSummary, check_loop
@@ -288,6 +289,7 @@ def _instrument(region: bnk.VelocityRegion, wave_ids: WaveIdIndex) -> Instrument
         tune=region.pitch,
         volume=region.volume,
         pan=region.pan,
+        surround_pan=region.surround_pan,
         ignores_note_off=region.ignore_note_off,
         alternate_assign=region.key_group,
         interpolation=region.interpolation_type,
@@ -295,10 +297,18 @@ def _instrument(region: bnk.VelocityRegion, wave_ids: WaveIdIndex) -> Instrument
 
 
 def stored_region(
-    program: Program | None, bank: bnk.Bank, contents: bnk.Bank, kind: ProgramKind | None = None
+    program: Program | None,
+    bank: bnk.Bank,
+    contents: bnk.Bank,
+    kind: ProgramKind | None = None,
+    replaced: bnk.Instrument | None = None,
 ) -> bnk.Instrument | None:
+    """Return the bank record of a program.
+
+    Each region keeps the options of the replaced region at its lowest key and velocity, plus those its settings need.
+    """
     try:
-        return bank_instrument(program, bnk.wave_ids_of(bank).table)
+        return bank_instrument(program, bnk.wave_ids_of(bank).table, replaced)
     except ValueError as error:
         raise WriteError("cannot store program regions in NintendoWare bank") from error
 
@@ -332,15 +342,20 @@ def write_bank(bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, cl
     return BankFiles(bnk.write(contents), war.write(wave_archive))
 
 
-def bank_instrument(program: Program | None, wave_ids: list[WaveId]) -> bnk.Instrument | None:
+def bank_instrument(
+    program: Program | None, wave_ids: list[WaveId], replaced: bnk.Instrument | None = None
+) -> bnk.Instrument | None:
     if not program:
         return None
 
+    stored = _stored_regions(replaced)
     key_parts = []
     for key_region in program:
-        velocity_parts = [
-            (region.velocities, _velocity_region(region.instrument, wave_ids)) for region in key_region.velocities
-        ]
+        velocity_parts = []
+        for region in key_region.velocities:
+            found = stored_at(stored, key_region.keys, region.velocities)
+            velocity_parts.append((region.velocities, _velocity_region(region.instrument, wave_ids, found)))
+
         velocities = bnk.region_table(velocity_parts)
         if velocities is not None:
             key_parts.append((key_region.keys, bnk.KeyRegion(velocities)))
@@ -349,7 +364,20 @@ def bank_instrument(program: Program | None, wave_ids: list[WaveId]) -> bnk.Inst
     return None if key_regions is None else bnk.Instrument(key_regions)
 
 
-def _velocity_region(instrument: Instrument, wave_ids: list[WaveId]) -> bnk.VelocityRegion:
+def _stored_regions(instrument: bnk.Instrument | None) -> list[tuple[Area, bnk.VelocityRegion]]:
+    if instrument is None:
+        return []
+
+    return [
+        ((keys, velocities), region)
+        for keys, key_region in table_parts(instrument.key_regions)
+        for velocities, region in table_parts(key_region.velocity_regions)
+    ]
+
+
+def _velocity_region(
+    instrument: Instrument, wave_ids: list[WaveId], replaced: bnk.VelocityRegion | None
+) -> bnk.VelocityRegion:
     if not 0 <= instrument.wave < len(wave_ids):
         raise ValueError(f"bank has no wave at index {instrument.wave!r}")
 
@@ -360,17 +388,22 @@ def _velocity_region(instrument: Instrument, wave_ids: list[WaveId]) -> bnk.Velo
         hold=instrument.hold,
         release=instrument.release,
     )
-    return bnk.VelocityRegion(
+    region = bnk.VelocityRegion(
         wave_id=replace(wave_ids[instrument.wave]),
         original_key=instrument.original_key,
         volume=instrument.volume,
         pan=instrument.pan,
+        surround_pan=instrument.surround_pan,
         pitch=instrument.tune,
         ignore_note_off=instrument.ignores_note_off,
         key_group=instrument.alternate_assign,
         interpolation_type=instrument.interpolation,
         adshr_curve=curve,
     )
+    if replaced is not None:
+        region.options = replaced.options | needed_options(region, bnk.VELOCITY_REGION_FIELDS)
+
+    return region
 
 
 def wave_sound_entries(contents: object) -> list[wsd.WaveSound] | None:

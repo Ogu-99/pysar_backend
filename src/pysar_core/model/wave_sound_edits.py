@@ -28,6 +28,7 @@ from pysar_core.model.sound_sets import new_wave_sound_set
 from pysar_core.model.wave_archive_numbers import wave_archives_named_by
 from pysar_core.platform import Family
 from pysar_core.quality import Quality
+from pysar_core.versions import Version
 
 
 def add_wave_sound(
@@ -159,12 +160,17 @@ def wave_for(
     quality: Quality,
 ) -> bytes:
     """Encode a wave using the first existing wave version or the archive target when empty."""
-    waves = wave_contents.waves(archive, wave_archive)
-    detected = detect(waves[0]) if waves else None
-    version = detected.version if detected is not None else None
+    version = wave_version(archive, wave_archive)
     return encode_file(
         audio, FileKind.WAVE, archive.target, sample_format=sample_format, version=version, quality=quality
     )
+
+
+def wave_version(archive: SoundArchive, wave_archive: WaveArchive) -> Version | None:
+    """Return the version of the wave archive's first wave, None while it has none."""
+    waves = wave_contents.waves(archive, wave_archive)
+    detected = detect(waves[0]) if waves else None
+    return detected.version if detected is not None else None
 
 
 def single_note_entry(
