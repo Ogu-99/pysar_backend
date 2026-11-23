@@ -26,7 +26,7 @@ from pysar_core.sounds.banks import (
     VelocityRegion,
     Zone,
 )
-from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamSummary, StreamTiming, StreamTrack
 from pysar_core.sounds.wave_sounds import WaveSoundData, WaveSoundEntry
 from pysar_core.sounds.waves import DSP_ADPCM, DecodedWaves, WaveReference, Waves, WaveSummary
 
@@ -95,6 +95,10 @@ class SoundFormats(Protocol):
 
     def stream_timing(self, stream: Any) -> StreamTiming: ...
 
+    def stream_summary(self, data: Buffer) -> StreamSummary:
+        """Read a stream file's stream_timing() and track count without reading its samples."""
+        ...
+
     def write_bank(
         self, bank: Bank, target: Target, *, sample_format: int = DSP_ADPCM, closely: bool = False
     ) -> BankFiles: ...
@@ -131,6 +135,7 @@ __all__ = [
     "SoundFormats",
     "Stream",
     "StreamLayout",
+    "StreamSummary",
     "StreamTiming",
     "StreamTrack",
     "VelocityRegion",

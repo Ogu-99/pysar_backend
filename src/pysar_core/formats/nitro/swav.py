@@ -96,7 +96,7 @@ def _samples_per_word(wave_format: int) -> int:
 
 def _without_adpcm_header(words: int, part: str) -> int:
     if words < ADPCM_HEADER_WORDS:
-        raise FormatError(f"the {part} of an IMA-ADPCM wave starts inside its header")
+        raise FormatError(f"the {part} of an IMA-ADPCM wave starts inside its header", code="bad-value")
 
     return words - ADPCM_HEADER_WORDS
 

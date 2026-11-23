@@ -2,15 +2,20 @@
 
 load() restores shared files and group overrides before retaining their original layout. Beta sequence allocation
 and older stream channel masks are translated into the common model settings.
+
+A tolerant load reads past a cut-off FILE block, damaged names, lost files and references to items that don't exist.
+It keeps what is intact and records a finding for each loss.
 """
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pysar_core.binary import BinaryReader, Buffer, view_of
-from pysar_core.errors import FormatError, UnsupportedError
+from pysar_core.binary.structs import size_of
+from pysar_core.errors import FormatError, PysarCoreError, UnsupportedError, error_code, reading
 from pysar_core.formats import pysar_trailer
 from pysar_core.formats.nw4r import rsar
-from pysar_core.formats.nw4r.file_layout import BLOCK_HEADER_SIZE, FileHeader
+from pysar_core.formats.nw4r.file_layout import BLOCK_HEADER_SIZE, FILE_HEADER_SIZE, BlockLocation, FileHeader
 from pysar_core.formats.nw4r.rsar import (
     NO_STRING,
     STREAM_CHANNEL_COUNTS,
@@ -28,6 +33,7 @@ from pysar_core.formats.nw4r.rsar import (
 )
 from pysar_core.model.capabilities import WII_DECAY_RATIO_STEPS
 from pysar_core.model.files import SoundFile, StoredFile, WaveArchive
+from pysar_core.model.findings import Report, explain, record_findings
 from pysar_core.model.items import (
     Bank,
     Group,
@@ -39,6 +45,7 @@ from pysar_core.model.items import (
     Sound3D,
     StreamSound,
     WaveSound,
+    called,
 )
 from pysar_core.model.loaders import loaded_target, lookup
 from pysar_core.model.nw4r.file_block import Location, item_lists, same_objects, wave_archive_of
@@ -54,33 +61,82 @@ if TYPE_CHECKING:
     from pysar_core.model.archive import SoundArchive
 
 StoredT = TypeVar("StoredT", bound=StoredFile)
+T = TypeVar("T")
+
+# A tolerant load pads a cut-off archive to its declared size so its tables read. It doesn't pad sizes that are far
+# larger than the data, since those are more likely damage than a cut.
+MAX_PADDED_SIZE = 1 << 30
+MAX_PADDING_FACTOR = 8
+FILE_BLOCK_ENTRY = FILE_HEADER_SIZE + 2 * size_of(BlockLocation)
+# The file size follows the signature, the byte order mark and the version.
+SIZE_OFFSET = 8
 
 
-def load(archive: "SoundArchive", data: Buffer) -> None:
+def load(archive: "SoundArchive", data: Buffer, *, tolerant: bool = False) -> None:
     """Populate a new archive from RSAR bytes.
 
     Contiguous typed buffers are borrowed as byte views. Their contents must remain unchanged while the archive is open.
+
+    Args:
+        tolerant: Read past damage to names, files and item references. Each loss becomes a finding.
     """
     data = view_of(data).cast("B")
-    loaded = rsar.read(data)
+    report = Report(tolerant=tolerant)
+    size = len(data)
+    if tolerant:
+        data = _padded(data)
+
+    loaded = rsar.read(data, tolerant=tolerant)
     header = FileHeader.read(BinaryReader(data), rsar.MAGIC, rsar.VERSIONS)
-    for group_id, info in enumerate(loaded.groups):
-        if info.ext_file_path is not None:
-            raise UnsupportedError(f"external Wii group {group_id} is unsupported: {info.ext_file_path!r}")
+    for group_id, group_info in enumerate(loaded.groups):
+        if group_info.ext_file_path is not None:
+            raise UnsupportedError(f"external Wii group {group_id} is unsupported: {group_info.ext_file_path!r}")
 
-    archive.players = [_load_player(loaded, player) for player in loaded.players]
-    loader = _Loader(loaded, view_of(loaded.file_data))
-    archive.files = [loader.load_file(file_id, info) for file_id, info in enumerate(loaded.files)]
-    archive.banks = [
-        Bank(loaded.name(bank.string_id), lookup(archive.files, bank.file_id, "file")) for bank in loaded.banks
+    if loaded.unread_names is not None:
+        report.damage(
+            loaded.unread_names,
+            "names-unreadable",
+            f"{explain(loaded.unread_names, 'The table of names')} The items have no names.",
+            detail=str(loaded.unread_names),
+        )
+
+    if size < len(data):
+        report.note("archive-truncated", f"The archive ends {len(data) - size} bytes before the size its header gives.")
+
+    _note_unread_entries(report, loaded)
+    resolver = _Resolver(loaded, report)
+    resolver.players = [
+        None if player is None else _load_player(resolver, player)
+        for player in resolver.present("players", loaded.players)
     ]
+    archive.players = _present(resolver.players)
+    file_body = BlockLocation.read(BinaryReader(data), FILE_BLOCK_ENTRY).offset + BLOCK_HEADER_SIZE
+    loader = _Loader(loaded, view_of(loaded.file_data), report, readable=size - file_body)
+    resolver.files = [
+        None if info is None else loader.load_file(file_id, info)
+        for file_id, info in enumerate(resolver.present("files", loaded.files))
+    ]
+    archive.files = _present(resolver.files)
+    for bank_info in resolver.present("banks", loaded.banks):
+        bank = None
+        if bank_info is not None:
+            bank = Bank(resolver.name(bank_info.string_id), None)
+            bank.file = resolver.item(resolver.files, bank_info.file_id, "file", bank)
 
+        resolver.banks.append(bank)
+
+    archive.banks = _present(resolver.banks)
     channel_masks: ChannelMasks = {}
-    archive.sounds = [_load_sound(loaded, info, archive, channel_masks) for info in loaded.sounds]
+    sounds = resolver.present("sounds", loaded.sounds)
+    archive.sounds = []
+    for number, sound_info in enumerate(sounds):
+        if sound_info is not None:
+            with reading(f"sound {number}"):
+                archive.sounds.append(_load_sound(resolver, sound_info, channel_masks))
     if starts_on_alloctrack(loaded.version):
         _take_tracks_from_sequences(archive)
 
-    loaded_groups = _load_groups(loaded, loader, archive)
+    loaded_groups = _load_groups(resolver, loader)
     archive.groups = [loaded_group.group for loaded_group in loaded_groups]
 
     # Embedded overrides can introduce waves that no primary file references.
@@ -93,7 +149,7 @@ def load(archive: "SoundArchive", data: Buffer) -> None:
     sources[archive] = Source(
         rsar=loaded,
         groups=loaded_groups,
-        hidden=_loaded_hidden_group(loaded, archive),
+        hidden=None if loaded.missing else _loaded_hidden_group(loaded, archive),
         item_lists=item_lists(archive),
         snapshots=loader.snapshots,
         channel_masks=channel_masks,
@@ -101,12 +157,106 @@ def load(archive: "SoundArchive", data: Buffer) -> None:
     readable = file_versions(loaded.version)
     archive.target = loaded_target(archive, loaded.version, readable)
     _read_trailer(archive, bytes(data[header.file_size :]))
+    record_findings(archive, report.findings)
+
+
+def _padded(data: memoryview) -> memoryview:
+    """Pad a cut-off archive with zeros up to the size its header declares."""
+    try:
+        declared = BinaryReader(data).u32_at(SIZE_OFFSET)
+    except PysarCoreError:
+        return data
+
+    if not len(data) < declared <= min(MAX_PADDED_SIZE, len(data) * MAX_PADDING_FACTOR):
+        return data
+
+    return memoryview(bytes(data) + bytes(declared - len(data)))
+
+
+def _note_unread_entries(report: Report, loaded: Rsar) -> None:
+    for error in loaded.unread_entries:
+        if error_code(error) == "bad-count":
+            report.damage(
+                error,
+                "table-count",
+                f"{explain(error, 'A table of the archive')} The entries that don't fit are left out.",
+                detail=str(error),
+            )
+
+    for table, numbers in loaded.missing.items():
+        noun = table.removesuffix("s")
+        first = min(numbers)
+        if len(numbers) == 1:
+            message = f"{noun.capitalize()} {first} can't be read from the archive's tables. It is left out."
+        else:
+            message = f"{len(numbers)} {table} can't be read from the archive's tables. They are left out."
+
+        report.damage(
+            FormatError(f"{noun} {first} of the INFO block can't be read", code="bad-offset"),
+            "entry-unreadable",
+            message,
+            table=table,
+            numbers=sorted(numbers),
+        )
+
+
+class _Resolver:
+    """Resolve names and numbered references. A tolerant report leaves references to missing items empty.
+
+    The tables list the loaded items by their number. Entries that a tolerant load couldn't read are None.
+    """
+
+    def __init__(self, loaded: Rsar, report: Report) -> None:
+        self.loaded = loaded
+        self.report = report
+        self.players: list[Player | None] = []
+        self.files: list[SoundFile | None] = []
+        self.banks: list[Bank | None] = []
+
+    def present(self, table: str, entries: Sequence[T]) -> list[T | None]:
+        """Return the entries of an INFO table with None for those a tolerant read couldn't read."""
+        missing = self.loaded.missing.get(table, set())
+        return [None if number in missing else entry for number, entry in enumerate(entries)]
+
+    def name(self, string_id: int) -> str | None:
+        try:
+            return self.loaded.name(string_id)
+        except FormatError as error:
+            self.report.damage(
+                error,
+                "dangling-name",
+                f"An item uses name {string_id} but the table of names doesn't have it. It has no name now.",
+            )
+            return None
+
+    def item(self, items: list[T | None], index: int, what: str, owner: object) -> T | None:
+        try:
+            found = lookup(items, index, what)
+            if found is None:
+                raise FormatError(f"{what} {index} can't be read", code="bad-reference")
+
+            return found
+        except FormatError as error:
+            kind = {"bank": "dangling-bank", "player": "dangling-player"}.get(what, "dangling-file")
+            self.report.damage(
+                error,
+                kind,
+                f"{called(owner, start=True)} uses {what} {index} but the archive has no {what} {index}. It has "
+                f"no {what} now.",
+                (owner,),
+                ids=[index],
+                dangling=[0],
+            )
+            return None
 
 
 class _Loader:
-    def __init__(self, loaded: Rsar, file_data: memoryview) -> None:
+    def __init__(self, loaded: Rsar, file_data: memoryview, report: Report, *, readable: int) -> None:
         self.loaded = loaded
         self.file_data = file_data
+        self.report = report
+        # Bytes of the FILE body the archive still holds. A cut-off archive was padded beyond them.
+        self.readable = min(readable, len(file_data))
         self.wave_archives: dict[Location, WaveArchive] = {}
         self.snapshots: dict[int, tuple[StoredFile, object]] = {}
         # Shared spans avoid comparing large file payloads when resolving overrides.
@@ -124,16 +274,30 @@ class _Loader:
             return self._remember(SoundFile(self.file_data[0:0]))
 
         # The first stored position defines the file outside a specific group.
-        group, item = self._first_position(file_id, info.file_pos_table)
-        data = self._data(group, item)
-        file = SoundFile(data, wave_archive=self._wave_archive(group, item))
+        try:
+            group, item = self._first_position(file_id, info.file_pos_table)
+            data = self._data(group, item)
+        except PysarCoreError as error:
+            file = self._remember(SoundFile(self.file_data[0:0]))
+            self.report.damage(
+                error,
+                "file-outside-archive",
+                f"File {file_id} has no readable place in the archive. Its data is lost.",
+                (file,),
+                file_id=file_id,
+            )
+            return file
+
+        file = SoundFile(data, wave_archive=self._wave_archive(group, item, file_id))
         self.locations[id(file)] = Location(group.offset + item.offset, item.size)
         return self._remember(file)
 
-    def load_group_item(self, group: GroupInfo, item: GroupItemInfo, files: list[SoundFile]) -> GroupItem:
+    def load_group_item(self, group: GroupInfo, item: GroupItemInfo, files: list[SoundFile | None]) -> GroupItem:
         file = lookup(files, item.file_id, "file")
+        if file is None:
+            raise FormatError(f"file {item.file_id} can't be read", code="bad-reference")
         data = self._data(group, item)
-        wave_archive = self._wave_archive(group, item)
+        wave_archive = self._wave_archive(group, item, item.file_id)
 
         location = Location(group.offset + item.offset, item.size)
         same_place = self.locations.get(id(file)) == location
@@ -175,7 +339,15 @@ class _Loader:
             if info.ext_file_path is not None or not info.file_pos_table:
                 continue
 
-            own = self._wave_location(*self._first_position(file_id, info.file_pos_table))
+            try:
+                own = self._wave_location(*self._first_position(file_id, info.file_pos_table))
+            except FormatError:
+                # load_file() reports the file. Its waves can't link to other copies.
+                if not self.report.tolerant:
+                    raise
+
+                continue
+
             if own is None:
                 continue
 
@@ -187,7 +359,7 @@ class _Loader:
                 # Cache span comparisons because multiple files can share large wave archives.
                 key = (own, location)
                 if key not in compared:
-                    same = own.size == location.size
+                    same = own.size == location.size and self._readable(own) and self._readable(location)
                     if same:
                         # Byte equality uses memcmp instead of element-wise memoryview comparison.
                         same = bytes(self._slice(own)) == bytes(self._slice(location))
@@ -207,7 +379,7 @@ class _Loader:
         offset = group.offset + item.offset - BLOCK_HEADER_SIZE
         return self._slice(Location(offset, item.size))
 
-    def _wave_archive(self, group: GroupInfo, item: GroupItemInfo) -> WaveArchive | None:
+    def _wave_archive(self, group: GroupInfo, item: GroupItemInfo, file_id: int) -> WaveArchive | None:
         location = self._wave_location(group, item)
         if location is None:
             return None
@@ -215,8 +387,18 @@ class _Loader:
         location = self.same_wave_archive.get(location, location)
         wave_archive = self.wave_archives.get(location)
         if wave_archive is None:
-            waves = waves_for(self._data(group, item), self._slice(location))
-            wave_archive = self._remember(waves)
+            try:
+                waves = self._slice(location)
+            except FormatError as error:
+                waves = self.file_data[0:0]
+                self.report.damage(
+                    error,
+                    "file-outside-archive",
+                    f"The wave data of file {file_id} lies outside the archive. It is lost.",
+                    file_id=file_id,
+                )
+
+            wave_archive = self._remember(waves_for(self._data(group, item), waves))
             self.wave_archives[location] = wave_archive
 
         return wave_archive
@@ -232,19 +414,29 @@ class _Loader:
         offset, size = location
         if offset < 0 or offset + size > len(self.file_data):
             raise FormatError(
-                f"group data span ({offset}, {size}) is outside the FILE body of {len(self.file_data)} bytes"
+                f"group data span ({offset}, {size}) is outside the FILE body of {len(self.file_data)} bytes",
+                code="bad-offset",
+            )
+
+        if offset + size > self.readable:
+            raise FormatError(
+                f"group data span ({offset}, {size}) is past the end of the cut-off FILE body", code="truncated"
             )
 
         return self.file_data[offset : offset + size]
+
+    def _readable(self, location: Location) -> bool:
+        offset, size = location
+        return offset >= 0 and offset + size <= self.readable
 
     def _remember(self, file: StoredT) -> StoredT:
         self.snapshots[id(file)] = (file, file.snapshot())
         return file
 
 
-def _load_player(loaded: Rsar, player: PlayerInfo) -> Player:
+def _load_player(resolver: _Resolver, player: PlayerInfo) -> Player:
     return Player(
-        loaded.name(player.string_id), playable_sound_count=player.playable_sound_count, heap_size=player.heap_size
+        resolver.name(player.string_id), playable_sound_count=player.playable_sound_count, heap_size=player.heap_size
     )
 
 
@@ -263,11 +455,25 @@ def _named_groups(loaded: Rsar) -> list[GroupInfo]:
     return groups
 
 
-def _load_groups(loaded: Rsar, loader: _Loader, archive: "SoundArchive") -> list[LoadedGroup]:
+def _load_groups(resolver: _Resolver, loader: _Loader) -> list[LoadedGroup]:
     loaded_groups = []
-    for info in _named_groups(loaded):
-        group = Group(loaded.name(info.string_id))
-        group.items = [loader.load_group_item(info, item, archive.files) for item in info.items]
+    named = _named_groups(resolver.loaded)
+    for info in resolver.present("groups", named):
+        if info is None:
+            continue
+
+        group = Group(resolver.name(info.string_id))
+        for number, item in enumerate(info.items):
+            try:
+                group.items.append(loader.load_group_item(info, item, resolver.files))
+            except FormatError as error:
+                resolver.report.damage(
+                    error,
+                    "group-item-unreadable",
+                    f"Item {number} of {called(group)} can't be read. The group leaves it out.",
+                    (group,),
+                )
+
         stored = [(entry.file, entry.copy, wave_archive_of(entry)) for entry in group.items]
         loaded_groups.append(LoadedGroup(group, stored))
 
@@ -291,7 +497,10 @@ def _loaded_hidden_group(loaded: Rsar, archive: "SoundArchive") -> list[tuple[So
         return None
 
     items = loaded.groups[-1].items
-    files = [lookup(archive.files, item.file_id, "file") for item in items]
+    if any(not 0 <= item.file_id < len(archive.files) for item in items):
+        return None
+
+    files = [archive.files[item.file_id] for item in items]
     if not same_objects(files, hidden_group(archive)):
         return None
 
@@ -305,11 +514,12 @@ def _read_trailer(archive: "SoundArchive", after_end: bytes) -> None:
         archive.trailer = after_end
 
 
-def _load_sound(loaded: Rsar, info: SoundCommonInfo, archive: "SoundArchive", channel_masks: ChannelMasks) -> Sound:
+def _load_sound(resolver: _Resolver, info: SoundCommonInfo, channel_masks: ChannelMasks) -> Sound:
+    loaded = resolver.loaded
     common: dict[str, Any] = {
-        "name": loaded.name(info.string_id),
-        "file": lookup(archive.files, info.file_id, "file"),
-        "player": lookup(archive.players, info.player_id, "player"),
+        "name": resolver.name(info.string_id),
+        "file": None,
+        "player": None,
         "volume": info.volume,
         "player_priority": info.player_priority,
         "remote_filter": info.remote_filter,
@@ -321,26 +531,35 @@ def _load_sound(loaded: Rsar, info: SoundCommonInfo, archive: "SoundArchive", ch
     }
 
     details = info.sound_info
+    sound: Sound
     if isinstance(details, SeqSoundInfo):
-        return SequenceSound(
+        sound = SequenceSound(
             **common,
             start_offset=details.data_offset,
-            banks=[lookup(archive.banks, details.bank_id, "bank")],
+            banks=[None],
             track_flags=details.alloc_track,
             channel_priority=details.channel_priority,
             release_priority_fix=bool(details.release_priority_fix),
         )
+        sound.banks = [resolver.item(resolver.banks, details.bank_id, "bank", sound)]
+    elif isinstance(details, StrmSoundInfo):
+        sound = _load_stream_sound(details, common, loaded.version, channel_masks)
+    else:
+        sound = WaveSound(
+            **common,
+            index=details.sub_no,
+            track_count=details.alloc_track,
+            channel_priority=details.channel_priority,
+            release_priority_fix=bool(details.release_priority_fix),
+        )
 
-    if isinstance(details, StrmSoundInfo):
-        return _load_stream_sound(details, common, loaded.version, channel_masks)
+    sound.file = resolver.item(resolver.files, info.file_id, "file", sound)
+    sound.player = resolver.item(resolver.players, info.player_id, "player", sound)
+    return sound
 
-    return WaveSound(
-        **common,
-        index=details.sub_no,
-        track_count=details.alloc_track,
-        channel_priority=details.channel_priority,
-        release_priority_fix=bool(details.release_priority_fix),
-    )
+
+def _present(items: list[T | None]) -> list[T]:
+    return [item for item in items if item is not None]
 
 
 def _load_3d(param: Sound3DParam | None) -> Sound3D | None:

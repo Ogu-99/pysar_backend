@@ -5,6 +5,7 @@ settings and track snapshots. setup() initializes shared native tables once befo
 """
 
 import copy
+import weakref
 from collections.abc import Collection, Iterator
 from typing import TYPE_CHECKING, Self
 
@@ -162,7 +163,9 @@ def command_at(code: "Bytecode", position: int) -> Command:
 
 class NativeLoopFinder(LoopFinder):
     def __init__(self, player: "NativePlayer") -> None:
-        self._player = player
+        # The player keeps its loop finder. A strong reference back would keep
+        # a finished player and its native state until a full collection.
+        self._player: NativePlayer = weakref.proxy(player)
 
     @property
     def loop(self) -> Loop | None:

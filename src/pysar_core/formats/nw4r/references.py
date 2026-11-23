@@ -27,6 +27,8 @@ class DataRef(Struct, size=0x08):
             return None
 
         if self.ref_type != REF_OFFSET:
-            raise FormatError(f"unexpected runtime address 0x{self.value:X} in file data", offset=source_offset)
+            raise FormatError(
+                f"unexpected runtime address 0x{self.value:X} in file data", offset=source_offset, code="bad-offset"
+            )
 
         return base + self.value

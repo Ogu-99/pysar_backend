@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pysar_core.errors import FormatError
+from pysar_core.filesystem import is_system_file
 from pysar_core.formats import dol
 from pysar_core.formats.jaudio import sound_table
 from pysar_core.model.items import Sound
@@ -98,7 +99,7 @@ def find_dol(folder: Path) -> Iterator[tuple[str, str | None, bytes]]:
             continue
 
         for path in candidates:
-            if path.suffix.casefold() in dol.DISC_SUFFIXES and path.is_file():
+            if path.suffix.casefold() in dol.DISC_SUFFIXES and not is_system_file(path.name) and path.is_file():
                 found = dol.read_disc_dol(path)
                 if found is not None:
                     yield str(path.resolve()), found[0], found[1]

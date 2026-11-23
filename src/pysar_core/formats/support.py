@@ -1,7 +1,8 @@
 """Describe available sound formats and output versions by platform.
 
 Target selects versions and byte order for archive creation or conversion. Format catalogs connect file kinds to
-their supported families. File recognition belongs to detection.
+their supported families. File recognition belongs to detection. The Switch shares the Wii U's NintendoWare family but
+reads newer versions, so a format reports the versions of each platform (FileFormat.versions_on()).
 """
 
 from collections.abc import Callable, Collection, Iterator, Mapping
@@ -30,10 +31,19 @@ class FileFormat:
     versions: VersionRange
     read: Callable[[Buffer], Any]
     write: Callable[[Any], bytes]
+    # None when every platform reads the same versions
+    platform_versions: Mapping[Platform, VersionRange] | None = None
 
     @property
     def magic(self) -> str:
         return self.kind.magic(self.family)
+
+    def versions_on(self, platform: Platform) -> VersionRange:
+        """Return the versions the platform's games read. versions covers those of every platform."""
+        if self.platform_versions is None:
+            return self.versions
+
+        return self.platform_versions[platform]
 
 
 def _own_formats(
@@ -50,7 +60,15 @@ def _nw_formats(
 ) -> dict[FileKind, FileFormat]:
     supported = frozenset(platforms)
     return {
-        kind: FileFormat(family, supported, kind, module.VERSIONS[family], module.read, module.write)
+        kind: FileFormat(
+            family,
+            supported,
+            kind,
+            module.VERSIONS[family],
+            module.read,
+            module.write,
+            {platform: module.PLATFORM_VERSIONS[platform] for platform in supported},
+        )
         for kind, module in modules.items()
     }
 
@@ -144,7 +162,7 @@ FORMATS: Mapping[Family, Mapping[FileKind, FileFormat]] = {
             FileKind.SEQUENCE_COLLECTION: bsc,
         },
     ),
-    Family.CAFE: _nw_formats(Family.CAFE, {Platform.WII_U}, _NW_MODULES),
+    Family.CAFE: _nw_formats(Family.CAFE, {Platform.WII_U, Platform.SWITCH}, _NW_MODULES),
 }
 
 
@@ -190,7 +208,7 @@ class PlatformSupport:
 
 def platform_support(family: Family, platform: Platform) -> PlatformSupport:
     formats = _formats_of(family, platform)
-    versions = {kind: file_format.versions for kind, file_format in formats.items()}
+    versions = {kind: file_format.versions_on(platform) for kind, file_format in formats.items()}
     return PlatformSupport(family, platform, MappingProxyType(versions))
 
 
@@ -226,7 +244,7 @@ class Target:
     def version(self, kind: FileKind) -> Version:
         version = self.versions.get(kind)
         if version is None:
-            version = format_of(self.family, self.platform, kind).versions.newest
+            version = format_of(self.family, self.platform, kind).versions_on(self.platform).newest
 
         return version.of(self.family)
 

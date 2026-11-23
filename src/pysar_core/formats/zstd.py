@@ -19,7 +19,7 @@ def is_zstd(data: Buffer) -> bool:
 
 def decompress(data: Buffer) -> bytes:
     if not is_zstd(data):
-        raise FormatError("the data isn't compressed with Zstandard")
+        raise FormatError("the data isn't compressed with Zstandard", code="bad-magic")
 
     view = memoryview(data)
     try:

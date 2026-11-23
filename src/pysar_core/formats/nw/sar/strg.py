@@ -38,11 +38,11 @@ def read_strings(reader: BinaryReader, body: int) -> tuple[list[str], StringTrie
     strings = []
     for type_id, offset, size in references:
         if type_id != ElementType.STRING or offset < 0:
-            raise FormatError("the string table contains an invalid reference")
+            raise FormatError("the string table contains an invalid reference", code="bad-offset")
         data = reader.view_at(table + offset, size)
         text = BinaryReader(data).cstring()
         if len(text) + 1 != size:
-            raise FormatError("a string does not match its declared size")
+            raise FormatError("a string does not match its declared size", code="bad-string")
         strings.append(text)
 
     root, node_count = reader.unpack_at(trie, TRIE_HEADER_FORMAT)

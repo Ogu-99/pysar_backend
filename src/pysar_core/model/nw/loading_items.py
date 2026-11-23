@@ -1,7 +1,8 @@
 """Translate NintendoWare information records into editable archive items.
 
 ItemLoader resolves file and item references after the shared file table is built. Unsupported optional fields are
-rejected before saving can silently discard their values.
+rejected before saving can silently discard their values. A tolerant report drops references to missing items from
+the lists of banks and sound sets and records what it dropped.
 """
 
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -37,6 +38,7 @@ from pysar_core.formats.nw.sar import (
     WaveSoundInfo,
 )
 from pysar_core.model.files import SoundFile, WaveArchive
+from pysar_core.model.findings import Report
 from pysar_core.model.items import (
     DEFAULT_PRIORITY,
     Bank,
@@ -49,6 +51,7 @@ from pysar_core.model.items import (
     StreamSound,
     StreamSoundTrack,
     WaveSound,
+    called,
 )
 from pysar_core.model.loaders import lookup
 from pysar_core.model.nw.common import index_of, is_wave_sound_set, item_of, optional_item_of
@@ -78,11 +81,12 @@ NAME_ONLY = {OPTION_STRING_ID}
 class ItemLoader:
     """Resolve parsed records against the shared file table and already loaded archive items."""
 
-    def __init__(self, loaded: sar.SoundArchive, files: list[SoundFile | WaveArchive | None]) -> None:
+    def __init__(self, loaded: sar.SoundArchive, files: list[SoundFile | WaveArchive | None], report: Report) -> None:
         self.loaded = loaded
         self.info = loaded.info
 
         self.files = files
+        self.report = report
 
     def stored(self, file_id: int, kind: type[T], what: str) -> T:
         file = lookup(self.files, file_id, "file")
@@ -103,11 +107,35 @@ class ItemLoader:
 
     def bank(self, info: BankInfo, archive: "SoundArchive") -> Bank:
         check_options(info.options, NAME_ONLY, "a bank")
-        return Bank(
-            self.loaded.name(info.options),
-            self.stored(info.file_id, SoundFile, "bank"),
-            [item_of(archive.wave_archives, item_id, ItemType.WAVE_ARCHIVE) for item_id in info.wave_archives.ids],
-        )
+        bank = Bank(self.loaded.name(info.options), self.stored(info.file_id, SoundFile, "bank"))
+        bank.wave_archives = self.wave_archives(info.wave_archives.ids, archive, bank)
+        return bank
+
+    def wave_archives(self, ids: list[int], archive: "SoundArchive", owner: Bank | SoundSet) -> list[WaveArchive]:
+        """Resolve a wave archive table. A tolerant report drops IDs of missing wave archives."""
+        found = []
+        errors: dict[int, FormatError] = {}
+        for position, item_id in enumerate(ids):
+            try:
+                found.append(item_of(archive.wave_archives, item_id, ItemType.WAVE_ARCHIVE))
+            except FormatError as error:
+                errors[position] = error
+
+        if errors:
+            missing = ", ".join(f"0x{ids[position]:08X}" for position in errors)
+            listed, left = (
+                ("a wave archive ID", "It is") if len(errors) == 1 else (f"{len(errors)} wave archive IDs", "They are")
+            )
+            self.report.damage(
+                next(iter(errors.values())),
+                "dangling-wave-archive",
+                f"{called(owner, start=True)} lists {listed} that no wave archive has: {missing}. {left} left out.",
+                (owner,),
+                ids=list(ids),
+                dangling=list(errors),
+            )
+
+        return found
 
     def sound(self, info: SoundInfo, archive: "SoundArchive") -> Sound:
         options = info.options
@@ -195,14 +223,35 @@ class ItemLoader:
         # Missing priority fields select the SDK priority with fixed release priority.
         priority = options.get(SEQUENCE_OPTION_PRIORITY)
         channel_priority, release_priority_fix = _priority(priority, fixed=True)
-        return SequenceSound(
+        sound = SequenceSound(
             **common,
             start_offset=options.get(SEQUENCE_OPTION_START_OFFSET, 0),
-            banks=[optional_item_of(archive.banks, item_id, ItemType.BANK) for item_id in info.banks.ids],
             track_flags=info.allocate_track_flags,
             channel_priority=channel_priority,
             release_priority_fix=release_priority_fix,
         )
+        sound.banks = self.banks(info.banks.ids, archive, sound)
+        return sound
+
+    def banks(self, ids: list[int], archive: "SoundArchive", sound: SequenceSound) -> list[Bank | None]:
+        """Resolve a sequence's bank slots. A tolerant report empties slots with IDs of missing banks."""
+        banks: list[Bank | None] = []
+        for position, item_id in enumerate(ids):
+            try:
+                banks.append(optional_item_of(archive.banks, item_id, ItemType.BANK))
+            except FormatError as error:
+                banks.append(None)
+                self.report.damage(
+                    error,
+                    "dangling-bank",
+                    f"{called(sound)} uses bank ID 0x{item_id:08X} in slot {position} but no bank has that ID. The "
+                    "slot is left empty.",
+                    (sound,),
+                    ids=list(ids),
+                    dangling=[position],
+                )
+
+        return banks
 
     def wave_sound(self, info: WaveSoundInfo, common: dict[str, Any]) -> WaveSound:
         options = info.options
@@ -247,10 +296,7 @@ class ItemLoader:
         wave_sounds = info.wave_sounds
         if wave_sounds is not None:
             check_options(wave_sounds.options, set(), "a set of wave sounds")
-            sound_set.wave_archives = [
-                item_of(archive.wave_archives, item_id, ItemType.WAVE_ARCHIVE)
-                for item_id in wave_sounds.wave_archives.ids
-            ]
+            sound_set.wave_archives = self.wave_archives(wave_sounds.wave_archives.ids, archive, sound_set)
 
         # Saving derives these tables from the sounds and would discard inconsistent source values.
         sounds = self.info.sounds.items
@@ -338,8 +384,12 @@ def _sound_3d(info: Sound3DInfo | None) -> Sound3D | None:
 
 
 def _apply_type_info(sound: StreamSound, type_info: int, start: int | None, end: int | None) -> None:
-    file_type, loops, *unused = unpack_bytes(type_info)
-    if file_type != StreamFileType.AAC or loops > 1 or any(unused):
+    file_type, loops, decode_mode, unused = unpack_bytes(type_info)
+    if file_type == StreamFileType.OPUS and loops <= 1 and not unused:
+        _apply_opus_info(sound, bool(loops), decode_mode, start, end)
+        return
+
+    if file_type != StreamFileType.AAC or loops > 1 or decode_mode or unused:
         raise UnsupportedError(f"unsupported stream type info {type_info!r}")
 
     sound.file_type = StreamFileType.AAC
@@ -353,3 +403,17 @@ def _apply_type_info(sound: StreamSound, type_info: int, start: int | None, end:
         raise UnsupportedError(f"looping stream has incomplete loop bounds {start!r}..{end!r}")
 
     sound.loop = (start, end)
+
+
+def _apply_opus_info(sound: StreamSound, loops: bool, decode_mode: int, start: int | None, end: int | None) -> None:
+    # nn::atk plays an Opus file up to the loop end the archive gives, whether the sound loops or not
+    if start is None or end is None:
+        raise UnsupportedError(f"Opus stream {sound.name!r} has incomplete bounds {start!r}..{end!r}")
+
+    sound.file_type = StreamFileType.OPUS
+    sound.end = end
+    sound.decode_mode = decode_mode
+    if loops:
+        sound.loop = (start, end)
+    elif start:
+        raise UnsupportedError(f"Opus stream {sound.name!r} doesn't loop but stores loop start {start!r}")

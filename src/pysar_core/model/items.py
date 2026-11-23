@@ -127,6 +127,8 @@ def stereo_tracks(channel_count: int) -> list[StreamSoundTrack]:
 class StreamFileType(enum.IntEnum):
     STREAM = 1
     AAC = 2
+    # A Nintendo Opus file (formats/nxopus.py), which Switch games can play instead of a stream file
+    OPUS = 3
 
 
 @dataclass(eq=False, slots=True, kw_only=True, repr=False)
@@ -141,6 +143,11 @@ class StreamSound(Sound):
     prefetch: SoundFile | None = None
     file_type: StreamFileType = StreamFileType.STREAM
     loop: tuple[int, int] | None = None
+    # Where an Opus stream stops, which the archive gives, looping or not. None for other file types.
+    end: int | None = None
+    # How a Switch game decodes an Opus stream as the archive stores it: 0 its default, 1 the CPU, 2 the hardware
+    # decoder (nn::atk's DecodeMode). Which byte holds it isn't known for sure.
+    decode_mode: int = 0
     force_stereo: bool = False
     channel_control: int | None = None
 
@@ -291,6 +298,28 @@ def describe(item: object) -> str:
     name = getattr(item, "name", None)
     kind = type(item).__name__
     return f"{kind} {name!r}" if name else kind
+
+
+def called(item: object, *, start: bool = False) -> str:
+    """Name an item in display text the way Pysar does, without quotes.
+
+    A sound reads as its name, like "SE_JUMP". Other items read as their kind and name, like "bank BANK_SE". Unnamed
+    ones read like "an unnamed bank", and files without a name as "a file".
+
+    Args:
+        start: Capitalize the kind, for the start of a sentence. A sound's name stays as it is.
+    """
+    name: str | None = getattr(item, "name", None)
+    if isinstance(item, Sound) and name:
+        return name
+
+    kind = "sound" if isinstance(item, Sound) else "file" if isinstance(item, SoundFile) else kind_name(type(item))
+    if name:
+        text = f"{kind} {name}"
+    else:
+        text = "a file" if kind == "file" else f"an unnamed {kind}"
+
+    return text[:1].upper() + text[1:] if start else text
 
 
 def in_use_error(item: object, users: Sequence[object]) -> InUseError:

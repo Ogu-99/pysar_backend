@@ -21,7 +21,7 @@ from pysar_core.sounds import jaudio2_banks, jaudio2_writing, jaudio_programs
 from pysar_core.sounds.banks import Area, Bank, BankFiles, Program, ProgramKind
 from pysar_core.sounds.jaudio2_banks import WaveSystemData, WaveSystemWaves, played_samples
 from pysar_core.sounds.oscillators import Table
-from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamSummary, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData
 from pysar_core.sounds.waves import DSP_ADPCM, WaveReference, Waves
 
@@ -46,7 +46,7 @@ def waves_of(contents: Any, stored: Any) -> Waves:
             f"expected JAudio2 IBNK and wave-system data, got {type(contents).__name__} and {type(stored).__name__}"
         )
 
-    return WaveSystemWaves(stored.system, stored.groups)
+    return WaveSystemWaves(stored.system, stored.groups, stored.stored_paths)
 
 
 def wave_references(contents: object) -> Sequence[WaveReference]:
@@ -271,6 +271,14 @@ def keep_channels(stream: strm.Strm, channels: Sequence[int]) -> strm.Strm:
 
 
 def stream_timing(stream: strm.Strm) -> StreamTiming:
-    header = stream.header
+    return _timing(stream.header)
+
+
+def _timing(header: strm.StrmHeader) -> StreamTiming:
     loop = (header.loop_start, header.loop_end) if header.loops else None
     return StreamTiming(header.sample_rate, header.sample_count, loop)
+
+
+def stream_summary(data: Buffer) -> StreamSummary:
+    header = strm.read_header(data)
+    return StreamSummary(_timing(header), len(stereo_pairs(header.channels)))

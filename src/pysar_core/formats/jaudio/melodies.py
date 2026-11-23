@@ -55,7 +55,7 @@ class MelodyCode:
 def read_table(data: Buffer) -> MelodyTable:
     reader = BinaryReader(data, ByteOrder.BIG)
     if reader.size < TABLE_HEADER_SIZE:
-        raise FormatError("the BMT is shorter than its header")
+        raise FormatError("the BMT is shorter than its header", code="truncated", where="the file header")
 
     count, params_at, names_at, _ = reader.unpack_at(0, TABLE_HEADER_FORMAT)
     table = MelodyTable()
@@ -75,14 +75,14 @@ def read_table(data: Buffer) -> MelodyTable:
 def read_code(data: Buffer) -> MelodyCode:
     reader = BinaryReader(data, ByteOrder.BIG)
     if reader.size < COUNT_SIZE:
-        raise FormatError("the BME is shorter than its header")
+        raise FormatError("the BME is shorter than its header", code="truncated", where="the file header")
 
     count = reader.u32_at(0)
     starts = list(reader.unpack_at(COUNT_SIZE, f"{count}I"))
     melodies = MelodyCode(starts)
     begin = melodies.code_start
     if any(not begin <= start <= reader.size for start in starts):
-        raise FormatError("a melody of the BME starts outside its code")
+        raise FormatError("a melody of the BME starts outside its code", code="bad-offset")
 
     melodies.code = reader.bytes_at(begin, reader.size - begin)
     return melodies
@@ -91,7 +91,7 @@ def read_code(data: Buffer) -> MelodyCode:
 def write_table(table: MelodyTable) -> bytes:
     count = len(table.params)
     if len(table.names) != count:
-        raise FormatError("every melody of a BMT has a name")
+        raise FormatError("every melody of a BMT has a name", code="bad-count")
 
     params_at = TABLE_HEADER_SIZE
     names_at = params_at + count * PARAMS_SIZE

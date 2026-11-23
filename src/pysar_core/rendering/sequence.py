@@ -158,6 +158,9 @@ class SequenceRenderer(Renderer):
     def load(self) -> None:
         self.banks.load()
 
+    def take_time(self) -> None:
+        self._holding.take_time()
+
     def step(self, *, idle_ticks: bool = False, until_tick: int | None = None, until_frame: int | None = None) -> bytes:
         next_tick = self._next_tick_frame()
         if next_tick is None:

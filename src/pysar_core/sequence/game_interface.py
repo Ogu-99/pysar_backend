@@ -12,6 +12,7 @@ from pysar_core.sequence import levels
 from pysar_core.sequence.bytecode import Sequence
 from pysar_core.sequence.commands import (
     COMPARING_EX_OPCODES,
+    OVERWRITING_EX_OPCODES,
     Argument,
     Command,
     Data,
@@ -23,7 +24,7 @@ from pysar_core.sequence.commands import (
 )
 from pysar_core.sequence.starts import start_of
 
-WRITING: frozenset[int] = frozenset({ExOpcode.SETVAR, ExOpcode.RANDVAR, ExOpcode.NOTVAR})
+WRITING: frozenset[int] = OVERWRITING_EX_OPCODES
 READING: frozenset[int] = frozenset(COMPARING_EX_OPCODES)
 CHANGING = frozenset(range(ExOpcode.ADDVAR, ExOpcode.MODVAR + 1)) - WRITING
 

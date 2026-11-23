@@ -57,9 +57,13 @@ class Layout:
     empty_load_id: int = INVALID_ID
     prefetch_room: bool = False
     unread_buffer_times: int | None = None
+    # The player info byte that tells Switch games to load wave archives as advanced wave sounds
+    advanced_wave_sounds: int = 0
     file_groups: dict[StoredFile, FileGroups] = field(default_factory=dict)
     group_file_paddings: dict[Group, EndPadding] = field(default_factory=dict)
     stream_files_last: bool | None = None
+    # Stored counts of individually loaded wave archives that opened without data, such as external ones.
+    wave_counts: dict[StoredFile, int] = field(default_factory=dict)
 
 
 _layouts: "weakref.WeakKeyDictionary[SoundArchive, Layout]" = weakref.WeakKeyDictionary()

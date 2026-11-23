@@ -41,6 +41,7 @@ class _WaveCount(ImpliedCount):
             raise FormatError(
                 f"first wave offset 0x{first_wave_offset:X} cannot hold a nonempty table of {OFFSET_SIZE}-byte offsets",
                 offset=offset,
+                code="bad-offset",
             )
 
         return table_size // OFFSET_SIZE

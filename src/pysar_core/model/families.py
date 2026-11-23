@@ -19,7 +19,7 @@ from pysar_core.model.files import SoundFile, StoredFile
 from pysar_core.model.items import Group, GroupFile, SequenceSound, StreamSound
 from pysar_core.model.jaudio_game.profiles import game_profile
 from pysar_core.platform import Family, Platform
-from pysar_core.rendering.systems import SOUND_SYSTEMS, SoundSystem
+from pysar_core.rendering.systems import SOUND_SYSTEMS, SWITCH, SoundSystem
 from pysar_core.sequence.commands import Command
 from pysar_core.versions import Version, VersionRange
 
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 class ArchiveFormat(Protocol):
     """Hooks shared by archive adapters. Unsupported operations raise UnsupportedError or return empty results."""
 
-    def load(self, archive: "SoundArchive", data: Buffer) -> None: ...
+    def load(self, archive: "SoundArchive", data: Buffer, *, tolerant: bool = False) -> None: ...
 
     def save_parts(self, archive: "SoundArchive", *, reuse_file_block: bool = True) -> Parts: ...
 
@@ -237,8 +237,13 @@ def se_code(archive: "SoundArchive", sound: SequenceSound) -> tuple[Any, Command
 
 
 def sound_system(archive: "SoundArchive") -> SoundSystem:
-    """Apply game-specific mixer gains and oscillator release behavior to the family's sound system."""
+    """Apply game-specific mixer gains and oscillator release behavior to the family's sound system.
+
+    Switch archives of the Wii U's family play at the Switch's mixing rate.
+    """
     system = SOUND_SYSTEMS[archive.family]
+    if archive.family is Family.CAFE and archive.platform is Platform.SWITCH:
+        system = SWITCH
     game = game_profile(archive)
     if game is None:
         return system

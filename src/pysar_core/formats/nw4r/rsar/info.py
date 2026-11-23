@@ -92,7 +92,9 @@ class _SoundType(Number):
         if not context.stores("sound_info"):
             if sound_type != SOUND_TYPE_INVALID:
                 raise FormatError(
-                    f"sound type {sound_type} belongs in the sound table for version {context.version}", offset=offset
+                    f"sound type {sound_type} belongs in the sound table for version {context.version}",
+                    offset=offset,
+                    code="bad-layout",
                 )
 
             return sound_type
@@ -101,7 +103,9 @@ class _SoundType(Number):
         reference = DataRef.read(context.reader, context.struct_start + sound_info)
         info_type = reference.data_type
         if info_type != sound_type:
-            raise FormatError(f"a sound of type {sound_type} has info of type {info_type}", offset=offset)
+            raise FormatError(
+                f"a sound of type {sound_type} has info of type {info_type}", offset=offset, code="bad-value"
+            )
 
         return sound_type
 
@@ -278,7 +282,7 @@ class GroupTable(Struct):
 def from_sound_entry(entry: SoundEntry, version: Version) -> SoundCommonInfo:
     is_common = isinstance(entry, SoundCommonInfo)
     if is_common != SOUND_COMMON_INFO_TABLE.available_in(version):
-        raise FormatError(f"a sound has the layout of another version than {version}")
+        raise FormatError(f"a sound has the layout of another version than {version}", code="bad-layout")
 
     if isinstance(entry, SoundCommonInfo):
         return entry

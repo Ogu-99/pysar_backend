@@ -32,15 +32,15 @@ def is_bsc(data: Buffer) -> bool:
 
 def read(data: Buffer) -> Bsc:
     if not is_bsc(data):
-        raise FormatError("not an SE collection")
+        raise FormatError("not an SE collection", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     _, count, size = reader.unpack_at(0, HEADER_FORMAT)
     if size < HEADER_SIZE + OFFSET_SIZE * count:
-        raise FormatError("the SE collection's size does not include its group table")
+        raise FormatError("the SE collection's size does not include its group table", code="bad-count")
 
     if size > reader.size:
-        raise FormatError(f"the SE collection reports size {size}, but has {reader.size}")
+        raise FormatError(f"the SE collection reports size {size}, but has {reader.size}", code="truncated")
 
     bsc = Bsc(memoryview(data), size=size)
     tables = reader.unpack_records_at(HEADER_SIZE, "I", count)
@@ -56,7 +56,7 @@ def _read_table(reader: BinaryReader, offset: int, size: int) -> list[int]:
     starts = [start for (start,) in records]
     end = offset + OFFSET_SIZE * (count + 1)
     if end > size or any(start >= size for start in starts):
-        raise FormatError("a table of the SE collection points past its end", offset=offset)
+        raise FormatError("a table of the SE collection points past its end", offset=offset, code="bad-offset")
 
     return starts
 

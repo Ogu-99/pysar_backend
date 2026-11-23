@@ -158,6 +158,8 @@ NEWER_EX_OPCODES = frozenset(range(ExOpcode.MOD2_CURVE, ExOpcode.MOD4_RANGE + 1)
 )
 
 COMPARING_EX_OPCODES = range(ExOpcode.CMP_EQ, ExOpcode.CMP_NE + 1)
+# Variable commands whose result doesn't depend on the variable's old value.
+OVERWRITING_EX_OPCODES = frozenset({ExOpcode.SETVAR, ExOpcode.RANDVAR, ExOpcode.NOTVAR})
 
 
 class MuteMode(enum.IntEnum):

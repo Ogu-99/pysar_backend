@@ -4,6 +4,7 @@ HeardAhead runs a separate player to bound the earliest possible audible repetit
 needs loop information before reaching the end. Budget divides this analysis across short wall-clock intervals.
 """
 
+import math
 import time
 from bisect import bisect_left
 from collections.abc import Callable, Iterator
@@ -29,11 +30,27 @@ PIECE_SECONDS = 0.0005
 
 
 class Budget:
+    """Hand out the time that looking ahead may take per step of playback.
+
+    A live preview gets short slices, so that looking ahead never holds up
+    its audio. What it finds out then depends on how fast the machine is at
+    that moment. unlimit() lifts the limit for renders that have to come out
+    the same every time.
+    """
+
     def __init__(self) -> None:
         self._next = FIRST_SECONDS
         self._left = 0.0
+        self._limited = True
+
+    def unlimit(self) -> None:
+        self._limited = False
+        self._left = math.inf
 
     def begin(self) -> None:
+        if not self._limited:
+            return
+
         self._left = self._next
         self._next = min(2 * self._next, PIECE_SECONDS)
 

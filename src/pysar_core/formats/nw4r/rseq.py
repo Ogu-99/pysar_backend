@@ -57,15 +57,15 @@ class _LabelName(Kind):
         reader = context.reader
         reader.check(offset, length + 1)
         if reader.data[offset + length] != 0:
-            raise FormatError("a label's name isn't terminated", offset=offset)
+            raise FormatError("a label's name isn't terminated", offset=offset, code="bad-string")
 
         try:
             name = reader.bytes_at(offset, length).decode("ascii")
         except UnicodeDecodeError as error:
-            raise FormatError("a label's name isn't ASCII", offset=offset) from error
+            raise FormatError("a label's name isn't ASCII", offset=offset, code="bad-string") from error
 
         if "\0" in name:
-            raise FormatError("a label's name contains a zero byte", offset=offset)
+            raise FormatError("a label's name contains a zero byte", offset=offset, code="bad-string")
 
         return name, offset + length + 1
 
@@ -89,7 +89,12 @@ def read(data: Buffer) -> Rseq:
     data_block, label_block = read_blocks(reader, header, BLOCK_MAGICS)
 
     if data_block.size < SEQUENCE_DATA_OFFSET:
-        raise FormatError("the DATA section has no room for its bytecode offset", offset=data_block.body)
+        raise FormatError(
+            "the DATA section has no room for its bytecode offset",
+            offset=data_block.body,
+            code="bad-layout",
+            where="the DATA block",
+        )
 
     code_offset = data_block.offset + SEQUENCE_DATA_OFFSET
     stored_offset = reader.u32_at(data_block.body)

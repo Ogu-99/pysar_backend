@@ -67,13 +67,13 @@ def numbered_banks(archive: "SoundArchive") -> dict[int, Bank]:
     return found
 
 
-def wave_system_data(bank: Bank, system: wsys.Wsys) -> WaveSystemData:
+def wave_system_data(archive: "SoundArchive", bank: Bank, system: wsys.Wsys) -> WaveSystemData:
     """Capture a JAudio2 wave system and its available sample data for later decoding.
 
     Missing .aw data becomes None in the corresponding group. Decoding does not read the archive again.
     """
-    groups = [None if wave_archive.is_empty else Serialized().data(wave_archive) for wave_archive in bank.wave_archives]
-    return WaveSystemData(system, groups)
+    groups = [_aw_data(archive, wave_archive) for wave_archive in bank.wave_archives]
+    return WaveSystemData(system, groups, [wave_archive.external_path for wave_archive in bank.wave_archives])
 
 
 def bank_wave(bank: Bank, waves: WaveSystemWaves, wave: int) -> tuple[WaveArchive, int]:
@@ -253,8 +253,7 @@ def wave_systems_data(archive: "SoundArchive", bank: Bank) -> WaveSystemsData:
             continue
 
         _, system, index = found
-        data = None if wave_archive.is_empty else Serialized().data(wave_archive)
-        groups.append(SystemGroup(system, index, data))
+        groups.append(SystemGroup(system, index, _aw_data(archive, wave_archive), wave_archive.external_path))
 
     return WaveSystemsData(groups)
 
@@ -291,6 +290,25 @@ def _named_groups(archive: "SoundArchive") -> _Named:
         _named[archive] = (revision, found)
 
     return found
+
+
+def _aw_data(archive: "SoundArchive", wave_archive: WaveArchive) -> bytes | memoryview | None:
+    """Get an .aw file's samples. None while it's missing.
+
+    Opening holds every .aw file it finds. One missing then is read from where the archive looks now, so a file picked
+    or a folder added since plays without reopening.
+    """
+    if not wave_archive.is_empty:
+        return Serialized().data(wave_archive)
+
+    stored = wave_archive.external_path
+    if stored is None or archive.external_files.find(stored) is None:
+        return None
+
+    # Imported here because model.sources imports this module
+    from pysar_core.model.sources.files import _external_data
+
+    return _external_data(archive, wave_archive, stored, wave_archive)
 
 
 def _aw_name(wave_archive: WaveArchive) -> str:

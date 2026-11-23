@@ -62,10 +62,12 @@ def read(data: Buffer) -> Rwar:
         entry_offset = first_entry_offset + index * size_of(_WaveEntry)
         wave_offset = entry.wave_file_ref.resolve(data_block.offset, source_offset=entry_offset)
         if wave_offset is None:
-            raise FormatError("a wave archive entry is a null reference", offset=entry_offset)
+            raise FormatError("a wave archive entry is a null reference", offset=entry_offset, code="bad-offset")
 
         if wave_offset < payload_start or wave_offset + entry.wave_file_size > payload_end:
-            raise FormatError("a wave archive entry extends outside the DATA payload", offset=entry_offset)
+            raise FormatError(
+                "a wave archive entry extends outside the DATA payload", offset=entry_offset, code="bad-offset"
+            )
 
         waves.append(reader.view_at(wave_offset, entry.wave_file_size))
 

@@ -85,7 +85,7 @@ def renders_alike(before: Audio, after: Audio, *, until: float | None = None) ->
 
 def _rendered(archive: SoundArchive, sound: Sound, where: ExternalFiles | StrPath | None) -> tuple[Audio, float | None]:
     renderer = renderer_for(archive, sound, directory=where)
-    rendering = Rendering(renderer, loops=1, max_seconds=COMPARED_SECONDS)
+    rendering = Rendering(renderer, loops=1, max_seconds=COMPARED_SECONDS, unhurried=True)
     samples = array("h")
     for piece in rendering:
         samples += piece

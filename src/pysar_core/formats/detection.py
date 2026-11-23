@@ -28,14 +28,23 @@ _JAUDIO_SIGNATURES: dict[bytes, tuple[FileKind, int | None]] = {
 _JAUDIO_SIZE_OFFSET = 4
 
 
-def detect(data: Buffer) -> Detected:
+def detect(data: Buffer, *, header_only: bool = False) -> Detected:
+    """Identify a sound file.
+
+    Args:
+        header_only: Check a BWAV recording like bwav.checked_metadata() instead of reading it whole. Other files are
+            only read up to their headers either way.
+    """
     if len(data) < MIN_HEADER_SIZE:
-        raise FormatError("the data is too short to be a sound file")
+        raise FormatError("the data is too short to be a sound file", code="truncated", where="the file header")
 
     if bytes(data[:4]) == b"BWAV":
-        return Detected(
-            "BWAV", FileKind.STREAM, Family.ALTO, Platform.SWITCH, Version(1, 0).of(Family.ALTO), bwav.byte_size(data)
-        )
+        if header_only:
+            bwav.checked_metadata(data)
+            size = len(data)
+        else:
+            size = bwav.byte_size(data)
+        return Detected("BWAV", FileKind.STREAM, Family.ALTO, Platform.SWITCH, Version(1, 0).of(Family.ALTO), size)
 
     jaudio = _jaudio_detected(data)
     if jaudio is not None:
@@ -47,12 +56,16 @@ def detect(data: Buffer) -> Detected:
         kind = _NITRO_KINDS[magic[1:]] if family is Family.NITRO else FileKind(magic[1:])
         byte_order = ByteOrder.from_bom(bytes(data[4:6]))
     except (KeyError, ValueError) as error:
-        raise FormatError(f"not a sound file, it starts with {bytes(data[:6])!r}", offset=0) from error
+        raise FormatError(
+            f"not a sound file, it starts with {bytes(data[:6])!r}", offset=0, code="bad-magic", where="the file header"
+        ) from error
 
     try:
         platform = Platform.from_family(family, byte_order)
     except ValueError as error:
-        raise FormatError(f"cannot read byte order or version for {magic!r}", offset=4) from error
+        raise FormatError(
+            f"cannot read byte order or version for {magic!r}", offset=4, code="bad-magic", where="the file header"
+        ) from error
 
     if family in (Family.NITRO, Family.NW4R):
         raw_version, file_size = struct.unpack_from(byte_order.value + "HI", data, 6)

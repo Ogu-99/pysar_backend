@@ -4,6 +4,7 @@ read() loads embedded files or links to archive-owned files. embedded_files() re
 constructing editable models. write_parts() retains borrowed payload views to avoid copying large archives.
 
 INFX records request archive items on versions that support them. Padding may be supplied by a containing archive.
+A group without INFX reads as one that requests nothing, like the game reads it. Its load_list_missing flag says so.
 """
 
 import enum
@@ -30,12 +31,13 @@ from pysar_core.formats.nw.common import (
 )
 from pysar_core.formats.nw.fields import RefTable
 from pysar_core.platform import Family, Platform
-from pysar_core.versions import Feature, Version, VersionRange, by_family
+from pysar_core.versions import Feature, Version, VersionRange, by_platform, family_versions
 
 KIND = "GRP"
-VERSIONS = by_family(
+PLATFORM_VERSIONS = by_platform(
     {Family.CTR: VersionRange(Version(1, 0), Version(1, 1)), Family.CAFE: VersionRange(Version(0, 1), Version(0, 1))}
 )
+VERSIONS = family_versions(PLATFORM_VERSIONS)
 
 INFX_BLOCK = Feature("the items a group was made from", since={Family.CTR: Version(1, 1), Family.CAFE: Version(0, 1)})
 
@@ -106,6 +108,8 @@ class Group:
     end_padding: EndPadding = EndPadding.NONE
     platform: Platform = Platform.THREE_DS
     version: Version = VERSIONS[Family.CTR].newest
+    # The version has INFX but the file left it out. Writing adds the block back.
+    load_list_missing: bool = False
 
 
 def read(data: Buffer) -> Group:
@@ -113,7 +117,7 @@ def read(data: Buffer) -> Group:
     reader = BinaryReader(data)
     # The declared size can include 0x20 alignment bytes supplied by the containing archive.
     header = FileHeader.read(reader, KIND, unstored=BLOCK_ALIGNMENT - 1)
-    header.require_version(VERSIONS)
+    header.require_version(PLATFORM_VERSIONS)
     check_block_types(header, BLOCK_TYPES)
     items = []
     for file_id, location in _item_locations(reader, header):
@@ -122,7 +126,8 @@ def read(data: Buffer) -> Group:
 
     archive_items = _read_archive_items(reader, header)
     end_padding = _end_padding(reader, header.file_size)
-    return Group(items, archive_items, end_padding, header.platform, header.version)
+    missing = archive_items is None
+    return Group(items, archive_items or [], end_padding, header.platform, header.version, missing)
 
 
 def embedded_files(data: Buffer) -> list[tuple[int, int] | None]:
@@ -133,7 +138,7 @@ def embedded_files(data: Buffer) -> list[tuple[int, int] | None]:
     """
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND, unstored=BLOCK_ALIGNMENT - 1)
-    header.require_version(VERSIONS)
+    header.require_version(PLATFORM_VERSIONS)
     check_block_types(header, BLOCK_TYPES)
     return [location for _, location in _item_locations(reader, header)]
 
@@ -157,17 +162,19 @@ def _item_locations(reader: BinaryReader, header: FileHeader) -> list[tuple[int,
     return locations
 
 
-def _read_archive_items(reader: BinaryReader, header: FileHeader) -> list[GroupItemInfoEx]:
-    """Read INFX requests when the file version includes that block."""
+def _read_archive_items(reader: BinaryReader, header: FileHeader) -> list[GroupItemInfoEx] | None:
+    """Read INFX requests when the file version includes that block.
+
+    Returns:
+        None when the version has INFX but the file leaves it out. The game then loads nothing extra.
+    """
     block = header.find_block(ElementType.GRP_INFX_BLOCK)
     expected = INFX_BLOCK.available_in(header.version)
-    if (block is not None) != expected:
-        if expected:
-            raise UnsupportedError(f"missing INFX block for {header.magic!r} version {header.version}")
+    if block is not None and not expected:
         raise UnsupportedError(f"unexpected INFX block for {header.magic!r} version {header.version}")
 
     if block is None:
-        return []
+        return None if expected else []
 
     contents = block_body(reader, block, "INFX", unstored=BLOCK_ALIGNMENT - 1)
     body = _InfoExBlockBody.read(contents, 0)

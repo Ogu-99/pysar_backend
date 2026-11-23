@@ -25,15 +25,16 @@ from pysar_core.formats.nw.common import (
 )
 from pysar_core.formats.nw.fields import OptionalRef, RefTable
 from pysar_core.platform import Family, Platform
-from pysar_core.versions import Feature, Version, VersionRange, by_family
+from pysar_core.versions import Feature, Version, VersionRange, by_platform, family_versions
 
 KIND = "WAV"
-VERSIONS = by_family(
+PLATFORM_VERSIONS = by_platform(
     {
         Family.CTR: VersionRange(Version(2, 0), Version(2, 1, 1)),
         Family.CAFE: VersionRange(Version(0, 1), Version(0, 1, 2)),
     }
 )
+VERSIONS = family_versions(PLATFORM_VERSIONS)
 
 ORIGINAL_LOOP_START = Feature(
     "the original loop start", since={Family.CTR: Version(2, 1, 1), Family.CAFE: Version(0, 1, 2)}
@@ -54,9 +55,9 @@ DSP_ADPCM_FRAME_SIZE = 8
 PCM16_SAMPLE_SIZE = 2
 IMA_ADPCM_SAMPLES_PER_BYTE = 2
 
-LOOP_TAIL_SAMPLES = {Platform.THREE_DS: 128, Platform.WII_U: 0}
+LOOP_TAIL_SAMPLES = {Platform.THREE_DS: 128, Platform.WII_U: 0, Platform.SWITCH: 0}
 
-EXACT_CHANNELS = {Platform.THREE_DS: True, Platform.WII_U: False}
+EXACT_CHANNELS = {Platform.THREE_DS: True, Platform.WII_U: False, Platform.SWITCH: False}
 
 
 class ChannelInfo(Struct):
@@ -126,7 +127,7 @@ def stored_sample_count(info: WaveInfo, platform: Platform) -> int:
 def read(data: Buffer) -> Wave:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND)
-    header.require_version(VERSIONS)
+    header.require_version(PLATFORM_VERSIONS)
     check_block_types(header, BLOCK_TYPES)
     info_block = header.require_block(ElementType.WAV_INFO_BLOCK)
     data_block = header.require_block(ElementType.WAV_DATA_BLOCK)
@@ -135,14 +136,14 @@ def read(data: Buffer) -> Wave:
     check_encoding(info.encoding)
 
     if not info.channels:
-        raise FormatError("the wave has no channels", offset=info_block.offset)
+        raise FormatError("the wave has no channels", offset=info_block.offset, code="bad-count")
 
     samples = block_body(reader, data_block, "DATA")
     starts = []
     for channel in info.channels:
         start = channel.samples.resolve(0)
         if start is None:
-            raise FormatError("a channel has no samples")
+            raise FormatError("a channel has no samples", code="bad-offset")
 
         starts.append(start)
 

@@ -4,7 +4,8 @@ Only version 5 records are understood. They start with section offsets, then the
 layout. A data section holds loudness statistics and an amplitude envelope. Optional marker records name sample
 positions, like interactive music transitions. The name string comes last.
 
-read() parses the fields Pysar knows. renamed() and with_recording() return updated copies and keep every other byte.
+read() parses the fields Pysar knows. renamed(), with_recording() and with_markers() return updated copies and keep
+every other byte.
 
 The data section starts with a field mask. Retail masks always set the low four bits, so four floats follow at fixed
 offsets: the sample peak as a fraction of full scale, an unidentified level, the highest momentary loudness and the
@@ -14,6 +15,7 @@ end padded with silence, or with the loop again for looping recordings. They wer
 
 import struct
 import zlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from pysar_core.binary import Buffer
@@ -56,13 +58,23 @@ class Marker:
 
 @dataclass(frozen=True, slots=True)
 class Amta:
+    """A record's known fields.
+
+    Attributes:
+        layout: Bytes between the flags and the data section. Their meaning depends on the channel and track counts.
+        peak: Highest absolute sample as a fraction of full scale. None if the record doesn't store it.
+        momentary: Highest momentary loudness in LUFS. None if the record doesn't store it.
+        integrated: Integrated loudness in LUFS. None if the record doesn't store it.
+    """
+
     name: str
     name_hash: int
     flags: int
-    # Bytes between the flags and the data section. Their meaning depends on the channel and track counts.
     layout: bytes
     peak: float | None
     markers: tuple[Marker, ...]
+    momentary: float | None = None
+    integrated: float | None = None
 
     @property
     def streamed(self) -> bool:
@@ -82,9 +94,7 @@ def read(data: Buffer) -> Amta:
     name_at = _name_at(data)
     data_at = _u32(data, DATA_OFFSET)
     layout_end = data_at if data_at else min(name_at, len(data))
-    peak = None
-    if data_at and data_at + PEAK + 4 <= name_at:
-        peak = struct.unpack_from("<f", data, data_at + PEAK)[0]
+    peak, momentary, integrated = (_stored(data, data_at, name_at, bit, at) for bit, at in _STATISTICS)
 
     return Amta(
         _cstring(data, name_at),
@@ -93,7 +103,21 @@ def read(data: Buffer) -> Amta:
         bytes(data[LAYOUT:layout_end]) if layout_end > LAYOUT else b"",
         peak,
         _markers(data),
+        momentary,
+        integrated,
     )
+
+
+_STATISTICS = ((PEAK_BIT, PEAK), (MOMENTARY_BIT, MOMENTARY), (INTEGRATED_BIT, INTEGRATED))
+
+
+def _stored(data: Buffer, data_at: int, end: int, bit: int, at: int) -> float | None:
+    """Read a float of the data section, None unless the field mask stores it and every field before it."""
+    lower = (bit << 1) - 1
+    if not data_at or data_at + at + 4 > end or (_u32(data, data_at) & lower) != lower:
+        return None
+    value: float = struct.unpack_from("<f", data, data_at + at)[0]
+    return value
 
 
 def renamed(data: Buffer, name: str) -> bytes:
@@ -154,21 +178,48 @@ def with_recording(
     return bytes(updated)
 
 
+def with_markers(data: Buffer, markers: Sequence[Marker]) -> bytes:
+    """Return a copy with markers at new sample positions.
+
+    Raises:
+        ValueError: If markers don't list the stored markers' IDs and names in their stored order.
+    """
+    _check(data)
+    stored = _markers(data)
+    if [(marker.id, marker.name) for marker in markers] != [(marker.id, marker.name) for marker in stored]:
+        raise ValueError(f"markers must be the record's {len(stored)} markers in order, got {markers!r}")
+    updated = bytearray(data)
+    at = _u32(data, MARKER_OFFSET)
+    for index, marker in enumerate(markers):
+        if marker.start < 0 or marker.length < 0:
+            raise ValueError(f"marker {marker.name!r} must start and last 0 or more samples, got {marker!r}")
+        struct.pack_into("<II", updated, at + 4 + index * _MARKER.size + 8, marker.start, marker.length)
+    return bytes(updated)
+
+
 def _check(data: Buffer) -> None:
     if bytes(data[:4]) != MAGIC:
-        raise FormatError("amta record is missing its AMTA signature")
+        raise FormatError("amta record is missing its AMTA signature", code="bad-magic", where="the file header")
     if bytes(data[4:6]) != b"\xff\xfe":
-        raise UnsupportedError("big-endian AMTA records aren't supported")
+        raise UnsupportedError("big-endian AMTA records aren't supported", where="the file header")
     if _u16(data, 6) != VERSION_5:
-        raise UnsupportedError(f"amta version 0x{_u16(data, 6):04X} isn't supported, expected 0x0500")
+        raise UnsupportedError(
+            f"amta version 0x{_u16(data, 6):04X} isn't supported, expected 0x0500",
+            code="unknown-version",
+            where="the file header",
+        )
     if len(data) < LAYOUT or _u32(data, SIZE_OFFSET) != len(data):
-        raise FormatError(f"amta record declares {_u32(data, SIZE_OFFSET)} bytes but has {len(data)}")
+        raise FormatError(
+            f"amta record declares {_u32(data, SIZE_OFFSET)} bytes but has {len(data)}",
+            code="truncated" if _u32(data, SIZE_OFFSET) > len(data) else "bad-layout",
+            where="the file header",
+        )
 
 
 def _name_at(data: Buffer) -> int:
     at = NAME_REFERENCE + _u32(data, NAME_REFERENCE)
     if not NAME_REFERENCE + 4 <= at < len(data):
-        raise FormatError(f"amta name offset 0x{at:X} is outside its {len(data)}-byte record")
+        raise FormatError(f"amta name offset 0x{at:X} is outside its {len(data)}-byte record", code="bad-offset")
     return at
 
 
@@ -177,11 +228,19 @@ def _markers(data: Buffer) -> tuple[Marker, ...]:
     if not at:
         return ()
     if at + 4 > len(data):
-        raise FormatError(f"amta marker table at 0x{at:X} is outside its {len(data)}-byte record")
+        raise FormatError(
+            f"amta marker table at 0x{at:X} is outside its {len(data)}-byte record",
+            code="bad-offset",
+            where="the marker table",
+        )
 
     count = _u32(data, at)
     if at + 4 + count * _MARKER.size > len(data):
-        raise FormatError(f"amta marker table at 0x{at:X} has {count} markers but the record ends first")
+        raise FormatError(
+            f"amta marker table at 0x{at:X} has {count} markers but the record ends first",
+            code="bad-count",
+            where="the marker table",
+        )
 
     markers = []
     for index in range(count):
@@ -196,7 +255,7 @@ def _cstring(data: Buffer, at: int) -> str:
     view = bytes(data[at:])
     end = view.find(b"\0")
     if end < 0:
-        raise FormatError(f"amta string at 0x{at:X} has no terminator")
+        raise FormatError(f"amta string at 0x{at:X} has no terminator", code="bad-string")
     return view[:end].decode(NAME_ENCODING)
 
 

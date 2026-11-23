@@ -228,12 +228,17 @@ Record = TypeVar("Record", bound=Struct)
 def read_sf2(data: Buffer) -> SoundFont:
     """Parse uncompressed SoundFont 2 sample data and preset tables."""
     if riff.form_type(data) != b"sfbk":
-        raise FormatError(f"expected RIFF form b'sfbk', got {riff.form_type(data)!r}", offset=0)
+        raise FormatError(
+            f"expected RIFF form b'sfbk', got {riff.form_type(data)!r}",
+            offset=0,
+            code="bad-magic",
+            where="the file header",
+        )
 
     lists = dict(riff.list_chunks(contents) for chunk_id, contents in riff.riff_chunks(data) if chunk_id == b"LIST")
     for form in (b"INFO", b"sdta", b"pdta"):
         if form not in lists:
-            raise FormatError(f"soundfont has no {form!r} list")
+            raise FormatError(f"soundfont has no {form!r} list", code="missing-section")
 
     info = lists[b"INFO"]
     version = _Version()
@@ -241,7 +246,9 @@ def read_sf2(data: Buffer) -> SoundFont:
         version = _Version.from_bytes(info[b"ifil"], byte_order=ByteOrder.LITTLE)
 
     if version.major >= COMPRESSED_VERSION:
-        raise UnsupportedError(f"unsupported SoundFont version {version.major}.{version.minor}, expected version 2")
+        raise UnsupportedError(
+            f"unsupported SoundFont version {version.major}.{version.minor}, expected version 2", code="unknown-version"
+        )
 
     name = riff.text(info[b"INAM"]) if b"INAM" in info else DEFAULT_NAME
     comment = riff.text(info[b"ICMT"]) if b"ICMT" in info else None
@@ -276,10 +283,11 @@ def _records(tables: Tables, chunk_id: bytes, record: type[Record]) -> list[Reco
     table = tables.get(chunk_id)
     size = size_of(record)
     if table is None:
-        raise FormatError(f"soundfont has no {chunk_id!r} table")
+        raise FormatError(f"soundfont has no {chunk_id!r} table", code="missing-section")
     if not table or len(table) % size:
         raise FormatError(
-            f"soundfont table {chunk_id!r} has {len(table)} bytes, expected a positive multiple of {size}"
+            f"soundfont table {chunk_id!r} has {len(table)} bytes, expected a positive multiple of {size}",
+            code="bad-layout",
         )
 
     reader = BinaryReader(table, ByteOrder.LITTLE)
@@ -295,17 +303,21 @@ def _zones(tables: Tables, prefix: bytes, first_bags: list[int]) -> list[list[Zo
     items = []
     for first, following in pairwise(first_bags):
         if not 0 <= first <= following < len(bags):
-            raise FormatError(f"soundfont {prefix!r} bag range {first}..{following} exceeds {len(bags)} records")
+            raise FormatError(
+                f"soundfont {prefix!r} bag range {first}..{following} exceeds {len(bags)} records", code="bad-reference"
+            )
 
         zones = []
         for bag, end in pairwise(bags[first : following + 1]):
             if not bag.gen_ndx <= end.gen_ndx < len(generators):
                 raise FormatError(
-                    f"soundfont generator range {bag.gen_ndx}..{end.gen_ndx} exceeds {len(generators)} records"
+                    f"soundfont generator range {bag.gen_ndx}..{end.gen_ndx} exceeds {len(generators)} records",
+                    code="bad-reference",
                 )
             if not bag.mod_ndx <= end.mod_ndx < len(modulators):
                 raise FormatError(
-                    f"soundfont modulator range {bag.mod_ndx}..{end.mod_ndx} exceeds {len(modulators)} records"
+                    f"soundfont modulator range {bag.mod_ndx}..{end.mod_ndx} exceeds {len(modulators)} records",
+                    code="bad-reference",
                 )
 
             zone_generators = generators[bag.gen_ndx : end.gen_ndx]

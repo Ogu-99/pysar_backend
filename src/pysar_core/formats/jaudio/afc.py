@@ -124,11 +124,11 @@ def read(data: Buffer) -> AfcStream:
     _check_header(header)
     end = HEADER_SIZE + header.data_size
     if end > reader.size:
-        raise FormatError(f"the stream says it's 0x{end:X} bytes, but has 0x{reader.size:X}")
+        raise FormatError(f"the stream says it's 0x{end:X} bytes, but has 0x{reader.size:X}", code="truncated")
 
     padding = reader.view_at(end, reader.size - end)
     if reader.size != align_up(end, ALIGNMENT) or any(padding):
-        raise UnsupportedError("streams with data after their frames aren't supported", offset=end)
+        raise UnsupportedError("streams with data after their frames aren't supported", offset=end, code="bad-layout")
 
     return AfcStream(header, reader.view_at(HEADER_SIZE, header.data_size))
 
@@ -138,18 +138,23 @@ def _check_header(header: AfcHeader) -> None:
         raise UnsupportedError(f"afc streams of the format {header.audio_format} aren't supported")
 
     if header.frame_samples != FRAME_SAMPLES:
-        raise UnsupportedError("afc ADPCM frames must contain 16 samples")
+        raise UnsupportedError("afc ADPCM frames must contain 16 samples", code="bad-value")
 
     if header.sample_rate == 0:
-        raise FormatError("the AFC sample rate must be greater than zero")
+        raise FormatError("the AFC sample rate must be greater than zero", code="bad-value")
 
     if header.data_size != data_size(header.sample_count):
         raise UnsupportedError(
-            f"streams whose frames take 0x{header.data_size:X} bytes for {header.sample_count} samples aren't supported"
+            f"streams whose frames take 0x{header.data_size:X} bytes for {header.sample_count} samples "
+            "aren't supported",
+            code="bad-count",
         )
 
     if header.loops and not 0 <= header.loop_start < header.sample_count:
-        raise FormatError(f"the stream's loop starts at {header.loop_start}, outside its {header.sample_count} samples")
+        raise FormatError(
+            f"the stream's loop starts at {header.loop_start}, outside its {header.sample_count} samples",
+            code="bad-value",
+        )
 
 
 def write(stream: AfcStream) -> bytes:

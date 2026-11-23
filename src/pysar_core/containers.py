@@ -97,12 +97,14 @@ class Container:
                 inner = compression.decompress(data)
                 kind = _container_kind(inner)
                 if kind is None:
-                    raise FormatError(f"decompressed signature {bytes(inner[:SIGNATURE_SIZE])!r} is not a container")
+                    raise FormatError(
+                        f"decompressed signature {bytes(inner[:SIGNATURE_SIZE])!r} is not a container", code="bad-magic"
+                    )
 
                 contents = _READERS[kind](inner)
                 return cls(contents, path, compressed=data, compress=compression.compress)
 
-        raise FormatError(f"unrecognized container signature {bytes(data[:SIGNATURE_SIZE])!r}")
+        raise FormatError(f"unrecognized container signature {bytes(data[:SIGNATURE_SIZE])!r}", code="bad-magic")
 
     @classmethod
     def read_if_container(cls, data: bytes) -> Self | None:

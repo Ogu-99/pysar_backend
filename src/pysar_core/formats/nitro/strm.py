@@ -57,7 +57,7 @@ def channel_blocks(strm: Strm) -> list[list[memoryview]]:
     info = strm.info
     problem = _missing_samples(info, len(strm.sample_data))
     if problem is not None:
-        raise FormatError(problem)
+        raise FormatError(problem, code="truncated")
 
     data = memoryview(strm.sample_data)
     channels = info.num_channels
@@ -134,7 +134,7 @@ def read(data: Buffer) -> Strm:
     sample_size = data_block.size - BLOCK_HEADER_SIZE
     problem = _missing_samples(info, sample_size)
     if problem is not None:
-        raise FormatError(problem, offset=data_block.offset)
+        raise FormatError(problem, offset=data_block.offset, code="truncated", where="the DATA block")
 
     sample_data = reader.view_at(data_block.body, sample_size)
     return Strm(info, sample_data, header.version)

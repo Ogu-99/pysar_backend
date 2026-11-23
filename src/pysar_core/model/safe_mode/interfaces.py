@@ -1,7 +1,8 @@
 """Describe playback features that game code can access.
 
-Safe mode snapshots sequence labels and variables together with playable tracks and bank notes. Wave and entry
-indices also remain stable because external files may reference them. lost() reports a contract removed by an edit.
+Safe mode snapshots sequence labels and variables together with playable tracks and bank notes. A stream keeps its
+number of regions and the names of named ones, which Switch games look them up by. Wave and entry indices also remain
+stable because external files may reference them. lost() reports a contract removed by an edit.
 """
 
 from dataclasses import dataclass, replace
@@ -14,8 +15,9 @@ from pysar_core.model.capabilities import capabilities_of
 from pysar_core.model.edit_checks import contains
 from pysar_core.model.families import language_of_archive
 from pysar_core.model.files import SoundFile, StoredFile, WaveArchive
-from pysar_core.model.items import Bank, SequenceSound, Sound, StreamSound, describe
+from pysar_core.model.items import Bank, SequenceSound, Sound, StreamFileType, StreamSound, describe
 from pysar_core.sequence.game_interface import GameInterface, listed
+from pysar_core.sounds import stream_regions
 
 if TYPE_CHECKING:
     from pysar_core.model.archive import SoundArchive
@@ -47,12 +49,21 @@ class _SequenceSoundUse:
 
 
 @dataclass(frozen=True, slots=True)
+class RegionUse:
+    """How many regions a stream has and the names of the named ones."""
+
+    count: int
+    names: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
 class _StreamSoundUse:
     subject: StreamSound
     tracks: int
+    regions: RegionUse | None
 
     def lost(self, archive: "SoundArchive") -> str | None:
-        return _stream_lost(archive, self.subject, self.tracks)
+        return _stream_lost(archive, self.subject, self.tracks, self.regions)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +117,7 @@ def use_of(archive: "SoundArchive", subject: Subject) -> Use:
 
         if isinstance(subject, StreamSound):
             tracks = stream_use(archive, subject)
-            return None if tracks is None else _StreamSoundUse(subject, tracks)
+            return None if tracks is None else _StreamSoundUse(subject, tracks, regions_used(archive, subject))
 
         if isinstance(subject, Bank):
             return _BankUse(subject, bank_edits.game_notes(archive, subject))
@@ -155,6 +166,26 @@ def stream_use(archive: "SoundArchive", sound: StreamSound) -> int | None:
         return None
 
 
+def region_use(archive: "SoundArchive", sound: StreamSound) -> int | None:
+    """Return how many regions the sound's stream has. None when they can't be read."""
+    used = regions_used(archive, sound)
+    return None if used is None else used.count
+
+
+def regions_used(archive: "SoundArchive", sound: StreamSound) -> RegionUse | None:
+    """Return the regions of the sound's stream that game code can reach. None when they can't be read."""
+    plays_stream = sound.file is not None and sound.file_type is StreamFileType.STREAM
+    if archive.family not in stream_regions.REGION_FAMILIES or not plays_stream:
+        return RegionUse(0, frozenset())
+
+    try:
+        regions = stream_regions.stream_regions(sources.file_data(archive, sound, None))
+    except (PysarCoreError, OSError):
+        return None
+
+    return RegionUse(len(regions), frozenset(region.name for region in regions if region.name))
+
+
 def kind_change_refusal(archive: "SoundArchive", sound: Sound) -> str | None:
     """Explain why the game needs this sound kind or return None.
 
@@ -172,6 +203,9 @@ def kind_change_refusal(archive: "SoundArchive", sound: Sound) -> str | None:
         count = stream_use(archive, sound)
         if count is not None and count > 1:
             uses = [f"its {count} tracks"]
+        regions = region_use(archive, sound)
+        if regions:
+            uses.append(f"its {regions} regions" if regions > 1 else "its region")
 
     if not uses:
         return None
@@ -221,13 +255,26 @@ def _sequence_lost(archive: "SoundArchive", sound: SequenceSound, before: Sequen
     return f"can't change {what} so that it stops {listed(taken)}"
 
 
-def _stream_lost(archive: "SoundArchive", sound: StreamSound, before: int) -> str | None:
+def _stream_lost(archive: "SoundArchive", sound: StreamSound, before: int, regions: RegionUse | None) -> str | None:
+    what = describe(sound)
     after = stream_use(archive, sound)
-    if after is None or after >= before:
+    if after is not None and after < before:
+        return f"can't make {what} play {after} tracks instead of {before}"
+
+    now = regions_used(archive, sound)
+    if regions is None or now is None:
         return None
 
-    what = describe(sound)
-    return f"can't make {what} play {after} tracks instead of {before}"
+    # The game picks regions by number. Moving their starts and ends keeps what each number plays.
+    if now.count != regions.count:
+        counted = f"{now.count} region" if now.count == 1 else f"{now.count} regions"
+        return f"can't give {what} {counted} instead of {regions.count}. The game picks them by number"
+
+    gone = sorted(regions.names - now.names)
+    if gone:
+        return f"can't rename or remove region {gone[0]!r} of {what}. The game finds regions by name"
+
+    return None
 
 
 def _parts_lost(archive: "SoundArchive", subject: WaveArchive | SoundFile, before: frozenset[int]) -> str | None:

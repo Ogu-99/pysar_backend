@@ -2,13 +2,17 @@
 
 load() builds the editable model and records layout details needed for saving. Missing group bytes remain unresolved
 until companion attachment can supply them.
+
+Quirks that read without loss, like an unusual location type, become findings on the archive. Damage raises unless the
+caller asks for a tolerant load, which skips what it can't read and records a finding for each loss.
 """
 
 from collections import Counter
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from pysar_core.binary import BinaryReader, Buffer, view_of
-from pysar_core.errors import FormatError, UnsupportedError
+from pysar_core.errors import FormatError, PysarCoreError, UnsupportedError, reading
 from pysar_core.formats import FileKind
 from pysar_core.formats.detection import detect
 from pysar_core.formats.nw import grp, sar
@@ -16,6 +20,7 @@ from pysar_core.formats.nw.common import INVALID_ID, NULL_TYPE, ElementType, Fil
 from pysar_core.formats.nw.grp import GroupItemInfoEx, LoadFlag
 from pysar_core.formats.nw.sar import (
     OPTION_STRING_ID,
+    WAVE_ARCHIVE_OPTION_WAVE_COUNT,
     ExternalFileInfo,
     FileInfo,
     GroupInfo,
@@ -25,7 +30,8 @@ from pysar_core.formats.nw.sar import (
     WaveArchiveInfo,
 )
 from pysar_core.model.files import SoundFile, WaveArchive
-from pysar_core.model.items import DEFAULT_STREAM_BUFFER_TIMES, Group, GroupItem, GroupLoad, PlayerLimits
+from pysar_core.model.findings import Report, Severity, explain, record_findings
+from pysar_core.model.items import DEFAULT_STREAM_BUFFER_TIMES, Group, GroupItem, GroupLoad, PlayerLimits, called
 from pysar_core.model.loaders import loaded_target, lookup
 from pysar_core.model.nw.common import (
     EMPTY_LOAD_IDS,
@@ -37,26 +43,32 @@ from pysar_core.model.nw.common import (
 )
 from pysar_core.model.nw.layout import CutGroup, FileGroups, Layout, record_layout
 from pysar_core.model.nw.loading_items import NAME_ONLY, WAVE_ARCHIVE_OPTIONS, ItemLoader, check_options
-from pysar_core.model.nw.versions import file_versions
+from pysar_core.model.nw.versions import platform_file_versions
 from pysar_core.versions import Version
 
 if TYPE_CHECKING:
     from pysar_core.model.archive import SoundArchive
 
+T = TypeVar("T")
 
-def load(archive: "SoundArchive", data: Buffer) -> None:
+
+def load(archive: "SoundArchive", data: Buffer, *, tolerant: bool = False) -> None:
     """Populate an archive from encoded NintendoWare data.
 
     The archive receives borrowed file views and the trailer after the declared archive size. Input buffers must remain
     unchanged while those views are used.
+
+    Args:
+        tolerant: Read past damage to files, groups and item references. Each loss becomes a finding.
     """
     data = view_of(data).cast("B")
     loaded = sar.read(data)
-    loader = _Loader(loaded)
+    report = Report(tolerant=tolerant)
+    loader = _Loader(loaded, report)
     loader.fill(archive)
     record_layout(archive, loader.layout)
 
-    readable = file_versions(loaded.version)
+    readable = platform_file_versions(archive.platform)
     target = loaded_target(archive, loaded.version, readable)
     if loader.group_versions:
         version = loader.group_versions.most_common(1)[0][0]
@@ -65,11 +77,20 @@ def load(archive: "SoundArchive", data: Buffer) -> None:
     archive.target = target
     header = FileHeader.read(BinaryReader(data), sar.KIND, unstored=sar.ANY_CUT)
     archive.trailer = bytes(data[header.file_size :])
+    # Archives cut before a group that ships separately are shorter on purpose.
+    if header.file_size > len(data) and not loader.layout.cut_groups:
+        report.note(
+            "archive-truncated",
+            f"The archive ends {header.file_size - len(data)} bytes before the size its header gives.",
+        )
+
+    record_findings(archive, report.findings)
 
 
 class _Loader:
-    def __init__(self, loaded: sar.SoundArchive) -> None:
+    def __init__(self, loaded: sar.SoundArchive, report: Report) -> None:
         self.loaded = loaded
+        self.report = report
         self.info = loaded.info
         self.file_data = view_of(loaded.file_data)
 
@@ -88,7 +109,10 @@ class _Loader:
         self.embedded_located: dict[int, bool] = {}
         self.null_located: set[int] = set()
         self.empty_loads = False
-        self.items = ItemLoader(loaded, self.files)
+        # Group files and files whose bytes a tolerant load could not read.
+        self.lost_groups: dict[int, PysarCoreError] = {}
+        self.lost_files: dict[int, FormatError] = {}
+        self.items = ItemLoader(loaded, self.files, report)
 
     def fill(self, archive: "SoundArchive") -> None:
         info, items = self.info, self.items
@@ -99,8 +123,12 @@ class _Loader:
         archive.wave_archives = [
             items.stored(item.file_id, WaveArchive, "wave archive") for item in info.wave_archives.items
         ]
-        archive.banks = [items.bank(bank, archive) for bank in info.banks.items]
-        archive.sounds = [items.sound(sound, archive) for sound in info.sounds.items]
+        archive.banks = [
+            _read(f"bank {number}", items.bank, bank, archive) for number, bank in enumerate(info.banks.items)
+        ]
+        archive.sounds = [
+            _read(f"sound {number}", items.sound, sound, archive) for number, sound in enumerate(info.sounds.items)
+        ]
         archive.sound_sets = [items.sound_set(sound_set, archive) for sound_set in info.sound_groups.items]
         self.read_groups(archive)
 
@@ -120,6 +148,8 @@ class _Loader:
             buffer_times = info.stream_buffer_times
         elif info.stream_buffer_times != unread_buffer_times(version):
             self.layout.unread_buffer_times = info.stream_buffer_times
+
+        self.layout.advanced_wave_sounds = info.advanced_wave_sounds
 
         return PlayerLimits(
             sequence_sounds=info.sequence_sound_count,
@@ -170,8 +200,10 @@ class _Loader:
         cut_groups = self.layout.cut_groups
         placed = {id(file) for cut in cut_groups for file, _, _ in cut.files}
         for file_id in self.cut_off:
-            if id(self.files[file_id]) not in placed:
-                raise UnsupportedError(f"file {file_id!r} lies after the archive, outside any group")
+            file = self.files[file_id]
+            if id(file) not in placed:
+                error = UnsupportedError(f"file {file_id!r} lies after the archive, outside any group")
+                self.lose(file_id, file, error)
 
     def record_files(self, archive: "SoundArchive") -> None:
         layout = self.layout
@@ -196,9 +228,18 @@ class _Loader:
             if file is None or not isinstance(location, InternalFileInfo):
                 continue
 
+            if location.groups is None:
+                # Without a stored list, saving lists the groups that hold the file.
+                self.report.note(
+                    "file-groups-table-missing",
+                    f"File {file_id} has no list of the groups that hold it.",
+                    (file,),
+                    file_id=file_id,
+                )
+                continue
+
             groups = archive.groups
-            ids = location.groups.ids
-            listed = [item_of(groups, item_id, ItemType.GROUP) for item_id in ids]
+            listed = [item_of(groups, item_id, ItemType.GROUP) for item_id in location.groups.ids]
             found = users.get(id(file), [])
             layout.file_groups[file] = FileGroups(listed, found)
 
@@ -282,55 +323,128 @@ class _Loader:
         elif isinstance(location, InternalFileInfo) and location.location.is_null:
             self.null_located.add(file_id)
         elif isinstance(location, InternalFileInfo):
-            stored = self.internal_data(location.location, ElementType.BYTE_STREAM)
+            stored = self.internal_data(file_id, location.location)
             if stored is None:
                 self.cut_off[file_id] = location.location
-            else:
+            elif file_id not in self.lost_files:
                 data = stored
                 place = location.location
                 self.places[file_id] = (place.offset, place.size)
 
         if wave_archive is None:
-            return SoundFile(data, external_path=external_path)
+            return self.checked(file_id, SoundFile(data, external_path=external_path))
 
         check_options(wave_archive.options, WAVE_ARCHIVE_OPTIONS, "a wave archive")
-        return WaveArchive(
+        loaded = WaveArchive(
             data,
             name=self.loaded.name(wave_archive.options),
             external_path=external_path,
             load_individually=wave_archive.load_individually,
         )
+        count = wave_archive.options.get(WAVE_ARCHIVE_OPTION_WAVE_COUNT)
+        if loaded.is_empty and count is not None:
+            self.layout.wave_counts[loaded] = count
 
-    def internal_data(self, location: SizedReference, type_id: int) -> memoryview | None:
+        return self.checked(file_id, loaded)
+
+    def checked(self, file_id: int, file: SoundFile | WaveArchive) -> SoundFile | WaveArchive:
+        """Report the location quirks and losses of a file that file() read."""
+        location = self.file_location(file_id)
+        if isinstance(location, InternalFileInfo) and not location.location.is_null:
+            self.check_type(file_id, location.location, ElementType.BYTE_STREAM, file)
+
+        error = self.lost_files.get(file_id)
+        if error is None:
+            return file
+
+        if file.is_empty:
+            self.lose(file_id, file, error)
+        else:
+            # A group embeds the same file ID, which names the same file. Its copy stands in.
+            self.report.note(
+                "file-location-outside",
+                f"File {file_id} points past the end of the archive's file data. The copy a group holds is used "
+                "instead.",
+                (file,),
+                file_id=file_id,
+            )
+
+        return file
+
+    def check_type(self, file_id: int, location: SizedReference, type_id: int, item: object) -> None:
+        # The game reads only the offset and size of a location. Saving writes the usual type.
+        if location.type_id != type_id:
+            self.report.note(
+                "file-location-type",
+                f"File {file_id} is stored with reference type 0x{location.type_id:04X} instead of "
+                f"0x{int(type_id):04X}.",
+                (item,),
+                file_id=file_id,
+            )
+
+    def lose(self, file_id: int, file: SoundFile | WaveArchive | None, error: PysarCoreError) -> None:
+        """Record a file whose data lies outside the archive. A strict load raises error."""
+        self.report.damage(
+            error,
+            "file-outside-archive",
+            f"File {file_id} points past the end of the archive's file data. Its data is lost.",
+            () if file is None else (file,),
+            file_id=file_id,
+        )
+        self.null_located.add(file_id)
+
+    def internal_data(self, file_id: int, location: SizedReference) -> memoryview | None:
+        """Return a file's bytes, or None for a file after the end of a cut archive.
+
+        A tolerant load returns empty bytes for a location outside the FILE body and remembers the file as lost.
+
+        Raises:
+            FormatError: If the location leaves the FILE body.
+        """
         if location.is_null:
             raise UnsupportedError("cannot read file data from a null FILE location")
-
-        if location.type_id != type_id:
-            raise UnsupportedError(
-                f"file at offset {location.offset!r} has reference type {location.type_id!r}, expected {int(type_id)!r}"
-            )
 
         if self.cut and location.offset >= len(self.file_data):
             return None
 
         end = location.offset + location.size
         if location.offset < 0 or end > len(self.file_data):
-            raise FormatError(
+            error = FormatError(
                 f"file range {location.offset!r}..{end!r} exceeds the {len(self.file_data)!r}-byte FILE body"
             )
+            if not self.report.tolerant:
+                raise error
+
+            self.lost_files[file_id] = error
+            return self.file_data[0:0]
 
         return self.file_data[location.offset : end]
 
     def read_group_file(self, file_id: int) -> None:
         location = self.group_location(file_id)
-        data = self.internal_data(location, NULL_TYPE)
-        if data is not None:
+        try:
+            data = self.internal_data(file_id, location)
+            if data is None:
+                return
+
+            error = self.lost_files.pop(file_id, None)
+            if error is not None:
+                raise error
+
             contents = grp.read(data)
-            self.group_files[file_id] = contents
-            self.group_versions[contents.version] += 1
-            self.item_places[file_id] = [
-                None if place is None else (location.offset + place[0], place[1]) for place in grp.embedded_files(data)
-            ]
+            places = grp.embedded_files(data)
+        except PysarCoreError as error:
+            if not self.report.tolerant:
+                raise
+
+            self.lost_groups[file_id] = error
+            return
+
+        self.group_files[file_id] = contents
+        self.group_versions[contents.version] += 1
+        self.item_places[file_id] = [
+            None if place is None else (location.offset + place[0], place[1]) for place in places
+        ]
 
     def file_location(self, file_id: int) -> InternalFileInfo | ExternalFileInfo | None:
         return lookup(self.info.files.items, file_id, "file").location
@@ -346,6 +460,19 @@ class _Loader:
         check_options(info.options, NAME_ONLY, "a group")
         if info.file_id == INVALID_ID:
             group.stored = False
+            return
+
+        self.check_type(info.file_id, self.group_location(info.file_id), NULL_TYPE, group)
+        error = self.lost_groups.get(info.file_id)
+        if error is not None:
+            self.report.note(
+                "group-file-unreadable",
+                f"{explain(error, f'The file of {called(group)}')} Its contents are lost.",
+                (group,),
+                severity=Severity.ERROR,
+                file_id=info.file_id,
+                detail=str(error),
+            )
             return
 
         contents = self.group_files.get(info.file_id)
@@ -366,6 +493,15 @@ class _Loader:
 
         loads = contents.archive_items
         group.loads = [self.group_load(load, archive) for load in loads]
+        if contents.load_list_missing:
+            # The game reads a missing list as empty. Embedded groups then don't set up their wave archive tables.
+            self.report.note(
+                "group-load-list-missing",
+                f"{called(group, start=True)} lost the list of items it loads. The game loads only its files.",
+                (group,),
+                severity=Severity.ERROR,
+                file_id=info.file_id,
+            )
 
     def group_file_of(self, file_id: int) -> SoundFile | WaveArchive:
         file = lookup(self.files, file_id, "file")
@@ -422,3 +558,8 @@ def _kind_of(data: Buffer) -> FileKind | None:
         return detect(data).kind
     except FormatError:
         return None
+
+
+def _read(where: str, load: Callable[..., T], *args: Any) -> T:
+    with reading(where):
+        return load(*args)

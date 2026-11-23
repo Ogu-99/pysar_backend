@@ -1,7 +1,7 @@
 """Describe decoded streams and their channel routing.
 
-Stream combines Audio with track settings. StreamLayout and StreamTiming expose metadata without decoding samples. Loop
-indices and sample counts refer to frames per channel.
+Stream combines Audio with track settings. StreamLayout, StreamTiming and StreamSummary expose metadata without decoding
+samples. Loop indices and sample counts refer to frames per channel.
 """
 
 from dataclasses import dataclass
@@ -44,6 +44,19 @@ class StreamTiming:
     sample_rate: int
     sample_count: int
     loop: tuple[int, int] | None
+
+
+@dataclass(frozen=True, slots=True)
+class StreamSummary:
+    """What a stream file's header tells: the stream's timing and how many tracks it has.
+
+    region_count counts the regions of 3DS, Wii U and Switch streams. A game can jump between them, like from one part
+    of the music to the next. Other formats have none.
+    """
+
+    timing: StreamTiming
+    track_count: int
+    region_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)

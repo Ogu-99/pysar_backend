@@ -1,10 +1,14 @@
 """Find sequence settings that select different waves.
 
 sequence_variations() explores a bounded set of SEQ random draws and shared-variable states.
+A sound that plays nothing heard on its own also gets the variables the game sets tried.
 JaiSeq sounds use the game's music states and port presets instead.
 """
 
+from collections.abc import Iterable
 from dataclasses import replace
+from itertools import groupby
+from operator import attrgetter
 
 from pysar_core.errors import UnsupportedError
 from pysar_core.game_audio.jaudio.info import game_variations
@@ -15,7 +19,8 @@ from pysar_core.playback.options import Variation
 from pysar_core.playback.sequences import banks_of, sequence_player
 from pysar_core.rendering.engine import file_values
 from pysar_core.rendering.instruments import Banks
-from pysar_core.sequence.events import NoteOn
+from pysar_core.sequence.commands import FULL_VOLUME
+from pysar_core.sequence.events import Event, NoteOn, PlayerChange, PlayerParameter, TrackChange, TrackParameter
 from pysar_core.sequence.languages import SeqLanguage, language_of
 from pysar_core.sequence.player import Player
 from pysar_core.sequence.playing import perform
@@ -33,6 +38,13 @@ MAX_VARIABLE_STATES = 8
 
 # Partners in Time uses program choices to select among 188 voice clips.
 MAX_PROGRAM_TRIES = 256
+
+# The value tried for a variable the game sets, when nothing is heard without
+# it. NSMBWii's moving lifts take their volume from one. 127 is the loudest.
+GAME_VALUE = FULL_VOLUME
+
+# A note isn't heard while one of these volumes of its track is 0.
+TRACK_VOLUMES = (TrackParameter.VOLUME, TrackParameter.VOLUME2)
 
 
 Waves = frozenset[tuple[int, int]]
@@ -60,7 +72,8 @@ def sequence_variations(source: Source, name: Sound | str | int) -> list[Variati
     search.run()
     found = list(search.found.values())
 
-    # Keep one variation if the default state is silent until the game chooses a program.
+    # Keep one variation if the default state is silent until the game chooses
+    # a program or sets a variable.
     if len(found) == 1 and search.own_waves:
         return []
 
@@ -104,6 +117,14 @@ class _VariationSearch:
         for number in player.program_variables:
             if number not in state:
                 self._try_programs(state, number)
+
+        # Nothing heard can mean the sequence waits for a value from the game.
+        # Program variables got every program above.
+        if not waves:
+            for number in player.input_variables:
+                if number not in state and number not in player.program_variables:
+                    variation = Variation(variables={**state, number: GAME_VALUE})
+                    self._add(variation, self._play(variation)[1])
 
     def _try_programs(self, state: State, number: int) -> None:
         for program in _programs_of(self.banks):
@@ -154,10 +175,7 @@ def _waves_played(player: Player, banks: Banks) -> Waves:
         events = perform(player, max_ticks=SEARCH_TICKS).events
 
     waves = set()
-    for event in events:
-        if not isinstance(event, NoteOn) or event.continues:
-            continue
-
+    for event in _heard_notes(events):
         bank = banks.bank(event.bank)
         instrument = None
         if bank is not None:
@@ -167,6 +185,39 @@ def _waves_played(player: Player, banks: Banks) -> Waves:
             waves.add((event.bank, instrument.wave))
 
     return frozenset(waves)
+
+
+def _heard_notes(events: Iterable[Event]) -> list[NoteOn]:
+    """Return the notes that start a voice and are heard at some point.
+
+    A note is heard while its velocity, its track's volumes and the main volume
+    are all above 0. A note that starts unheard counts once its track gets
+    louder, even if the note has ended by then.
+    """
+    heard: list[NoteOn] = []
+    unheard: dict[int, list[NoteOn]] = {}
+    volumes: dict[tuple[int, TrackParameter], int] = {}
+    main_volume = FULL_VOLUME
+
+    # The player reports a track's settings after the notes of the same tick.
+    # So the notes of a tick are judged once all of its events are in.
+    for _, at_tick in groupby(events, key=attrgetter("tick")):
+        for event in at_tick:
+            if isinstance(event, NoteOn) and not event.continues and event.velocity > 0:
+                unheard.setdefault(event.track, []).append(event)
+            elif isinstance(event, TrackChange) and event.parameter in TRACK_VOLUMES:
+                volumes[event.track, event.parameter] = event.value
+            elif isinstance(event, PlayerChange) and event.parameter is PlayerParameter.MAIN_VOLUME:
+                main_volume = event.value
+
+        if main_volume <= 0:
+            continue
+
+        for track in list(unheard):
+            if all(volumes.get((track, volume), FULL_VOLUME) > 0 for volume in TRACK_VOLUMES):
+                heard.extend(unheard.pop(track))
+
+    return heard
 
 
 def _description(waves: Waves) -> str:

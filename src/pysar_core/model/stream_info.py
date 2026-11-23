@@ -21,7 +21,7 @@ def update_stream_info(archive: SoundArchive, sound: StreamSound, stream: bytes)
     """Update stored channel and track metadata in one history edit.
 
     Fields omitted by the archive version remain unchanged. Streams without track records retain compatible sound tracks
-    or receive stereo pairs.
+    or receive stereo pairs. The sound loses its prefetch file, which was made from the stream it played before.
     """
     file = sound.file
     if file is None:
@@ -33,6 +33,11 @@ def update_stream_info(archive: SoundArchive, sound: StreamSound, stream: bytes)
     sound_values = _stream_values(archive, sound, stream)
     with archive.history.edit("Update stream info"):
         archive.set(sound, **_stored(archive, StreamSound, sound_values))
+        # A prefetch file copies the start of its stream. The game would play the old start and then read the new
+        # stream with the old layout. Without a prefetch it streams the whole file.
+        if sound.prefetch is not None:
+            archive.set(sound, prefetch=None)
+
         if file.is_external:
             file_values = {"external_size": len(stream)}
             archive.set(file, **_stored(archive, SoundFile, file_values))

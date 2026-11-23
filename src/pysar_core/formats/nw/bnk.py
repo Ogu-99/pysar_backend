@@ -45,12 +45,13 @@ from pysar_core.formats.nw.notes import (
     write_note_start,
 )
 from pysar_core.platform import Family, Platform
-from pysar_core.versions import Version, VersionRange, by_family
+from pysar_core.versions import Version, VersionRange, by_platform, family_versions
 
 KIND = "BNK"
-VERSIONS = by_family(
+PLATFORM_VERSIONS = by_platform(
     {Family.CTR: VersionRange(Version(1, 0), Version(1, 0, 1)), Family.CAFE: VersionRange(Version(0, 1), Version(0, 1))}
 )
+VERSIONS = family_versions(PLATFORM_VERSIONS)
 
 BLOCK_TYPES = (ElementType.BNK_INFO_BLOCK,)
 
@@ -208,6 +209,8 @@ class Instrument:
 class Layout:
     instrument_order: list[int] = field(default_factory=list)
     wave_ids: list[WaveId] = field(default_factory=list)
+    # Empty slots stored as a null offset with a type other than the null type. Writing uses the null type.
+    untyped_nulls: int = 0
 
 
 @dataclass(slots=True)
@@ -280,7 +283,7 @@ def table_parts(table: RegionTable[R]) -> list[Part[R]]:
 def read(data: Buffer) -> Bank:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND)
-    header.require_version(VERSIONS)
+    header.require_version(PLATFORM_VERSIONS)
     check_block_types(header, BLOCK_TYPES)
     block = header.require_block(ElementType.BNK_INFO_BLOCK)
 
@@ -289,8 +292,10 @@ def read(data: Buffer) -> Bank:
     info = _InfoBlockBody.read(reader, body)
     wave_ids = WaveIdTable.read(reader, info.wave_id_table.target(body))
     table = info.instrument_reference_table.target(body)
-    instruments, starts = _Reader(reader, wave_ids).instruments(table)
+    bank_reader = _Reader(reader, wave_ids)
+    instruments, starts = bank_reader.instruments(table)
     bank = Bank(instruments, header.platform, header.version)
+    bank.layout.untyped_nulls = bank_reader.untyped_nulls
 
     stored_order = sorted(starts, key=starts.__getitem__)
     if stored_order != list(starts):
@@ -306,12 +311,24 @@ class _Reader:
     def __init__(self, reader: BinaryReader, wave_ids: WaveIdTable) -> None:
         self.reader = reader
         self.wave_ids = wave_ids
+        self.untyped_nulls = 0
+
+    def is_empty(self, reference: Reference) -> bool:
+        # The game can't follow a null offset whatever its type, so such a slot is empty.
+        if reference.type_id == ElementType.BNK_NULL:
+            return True
+
+        if reference.is_null:
+            self.untyped_nulls += 1
+            return True
+
+        return False
 
     def instruments(self, table: int) -> tuple[list[Instrument | None], dict[int, int]]:
         instruments: list[Instrument | None] = []
         starts: dict[int, int] = {}
         for program, reference in enumerate(read_reference_table(self.reader, table)):
-            if reference.type_id == ElementType.BNK_NULL:
+            if self.is_empty(reference):
                 instruments.append(None)
                 continue
 
@@ -331,7 +348,7 @@ class _Reader:
             direct = _DirectTable.read(self.reader, start)
             (region,) = self._regions([direct.region], start, read_region)
             if region is None:
-                raise FormatError("a direct table has no region", offset=start)
+                raise FormatError("a direct table has no region", offset=start, code="bad-offset")
 
             return DirectTable(region)
 
@@ -345,13 +362,13 @@ class _Reader:
             regions = self._regions(index.region_table, start, read_region)
             return IndexTable(index.min, regions)
 
-        raise FormatError(f"unknown type of region table 0x{reference.type_id:04X}", offset=owner)
+        raise FormatError(f"unknown type of region table 0x{reference.type_id:04X}", offset=owner, code="bad-value")
 
     def _regions(self, references: list[Reference], table: int, read_region: Callable[[int], R]) -> list[R | None]:
         regions: list[R | None] = []
         found: dict[int, R] = {}
         for reference in references:
-            if reference.type_id == ElementType.BNK_NULL:
+            if self.is_empty(reference):
                 regions.append(None)
                 continue
 

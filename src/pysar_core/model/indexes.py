@@ -6,6 +6,7 @@ Active edits bypass the index. Direct mutations outside History do not invalidat
 SoundArchive resolves wave archive users separately because those lookups may need to parse files.
 """
 
+import weakref
 from typing import TYPE_CHECKING, Any
 
 from pysar_core.model.files import SoundFile, WaveArchive
@@ -23,7 +24,9 @@ class ItemIndex:
     """Retain lookup tables for a single committed archive state."""
 
     def __init__(self, archive: "SoundArchive") -> None:
-        self._archive = archive
+        # The archive keeps its index. A strong reference back would leave a
+        # closed archive and its file bytes waiting for a full collection.
+        self._archive = weakref.ref(archive)
         self._history = archive.history
         self._revision = archive.history.revision
         self._names: dict[str, dict[str, Any]] | None = None
@@ -33,12 +36,13 @@ class ItemIndex:
         """Reject pending edits and any change of archive or history state."""
         history = archive.history
         same_edits = history is self._history and history.revision == self._revision
-        return archive is self._archive and same_edits and not history.editing
+        return archive is self._archive() and same_edits and not history.editing
 
     def named(self, items: str, name: str) -> Any:
         """Keep the first item if names are duplicated. Missing names return None."""
         if self._names is None:
-            archive = self._archive
+            archive = self._archive()
+            assert archive is not None
             lists = {each: getattr(archive, each) for each in NAMED_LISTS}
             self._names = {each: _by_name(listed) for each, listed in lists.items()}
 
@@ -50,7 +54,9 @@ class ItemIndex:
         The returned list is a copy. Wave archive references are handled by SoundArchive instead.
         """
         if self._users is None:
-            self._users = _users_of_items(self._archive)
+            archive = self._archive()
+            assert archive is not None
+            self._users = _users_of_items(archive)
 
         found = self._users.get(id(item))
         if found is None or found[0] is not item:

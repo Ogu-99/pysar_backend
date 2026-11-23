@@ -87,28 +87,38 @@ def is_darc(data: Buffer) -> bool:
 
 def read(data: Buffer) -> Darc:
     if not is_darc(data):
-        raise FormatError("not a darc file")
+        raise FormatError("not a darc file", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data)
     reader.byte_order = reader.byte_order_at(BOM_OFFSET)
     header = _Header.read(reader, 0)
     if header.version != VERSION:
-        raise UnsupportedError(f"darcs of version 0x{header.version:08X} aren't supported")
+        raise UnsupportedError(
+            f"darcs of version 0x{header.version:08X} aren't supported", code="unknown-version", where="the file header"
+        )
 
     if header.header_size != HEADER_SIZE or header.entries_offset != HEADER_SIZE:
-        raise UnsupportedError("darcs with entries that don't follow the 0x1C-byte header aren't supported")
+        raise UnsupportedError(
+            "darcs with entries that don't follow the 0x1C-byte header aren't supported",
+            code="bad-layout",
+            where="the file header",
+        )
 
     if header.file_size != reader.size:
-        raise FormatError(f"the darc says it's {header.file_size} bytes, but has {reader.size}")
+        raise FormatError(
+            f"the darc says it's {header.file_size} bytes, but has {reader.size}",
+            code="truncated" if header.file_size > reader.size else "bad-layout",
+            where="the file header",
+        )
 
     reader.check(header.entries_offset, header.table_size)
     table_end = header.entries_offset + header.table_size
 
     if table_end > header.data_offset:
-        raise FormatError("the darc's entry and name table overlaps its file data")
+        raise FormatError("the darc's entry and name table overlaps its file data", code="bad-layout")
 
     if header.table_size < ENTRY_SIZE:
-        raise FormatError("the darc has no root folder entry")
+        raise FormatError("the darc has no root folder entry", code="missing-section")
 
     entries, starts = _read_entries(reader, header)
 
@@ -129,12 +139,12 @@ def _read_entries(reader: BinaryReader, header: _Header) -> tuple[list[DarcEntry
     root = _FolderEntry.read(reader, table)
 
     if root.name_and_kind >> FOLDER_SHIFT != FOLDER or root.parent_index != 0:
-        raise FormatError("the darc's first entry must be its root folder", offset=table)
+        raise FormatError("the darc's first entry must be its root folder", offset=table, code="bad-layout")
 
     count = root.end_index
     names_start = table + count * ENTRY_SIZE
     if count == 0 or names_start > table_end:
-        raise FormatError("the darc's entries don't fit their table", offset=table)
+        raise FormatError("the darc's entries don't fit their table", offset=table, code="bad-count")
 
     entries = []
     starts = {}
@@ -156,14 +166,14 @@ def _read_entries(reader: BinaryReader, header: _Header) -> tuple[list[DarcEntry
             parent_end = folders[-1][1] if folders else count
 
             if folder.parent_index != parent or not index < folder.end_index <= parent_end:
-                raise FormatError("a folder of the darc is out of order", offset=offset)
+                raise FormatError("a folder of the darc is out of order", offset=offset, code="bad-reference")
 
             entries.append(DarcEntry(name, parent))
             folders.append((index, folder.end_index))
         elif kind == 0:
             file = _FileEntry.read(reader, offset)
             if file.data_offset < header.data_offset:
-                raise FormatError("a darc file points into its metadata", offset=offset)
+                raise FormatError("a darc file points into its metadata", offset=offset, code="bad-offset")
 
             payload = reader.view_at(file.data_offset, file.data_size)
             alignment = largest_alignment(file.data_offset, MAX_FILE_ALIGNMENT)
@@ -171,7 +181,7 @@ def _read_entries(reader: BinaryReader, header: _Header) -> tuple[list[DarcEntry
 
             starts[index] = file.data_offset
         else:
-            raise UnsupportedError(f"darc entry kind 0x{kind:02X} isn't supported", offset=offset)
+            raise UnsupportedError(f"darc entry kind 0x{kind:02X} isn't supported", offset=offset, code="bad-value")
 
     return entries, starts
 
@@ -188,14 +198,14 @@ def _check_layout(reader: BinaryReader, darc: Darc) -> None:
     end = len(head)
     for file in files:
         if any(reader.view_at(end, file.start - end)):
-            raise UnsupportedError("nonzero padding between file payloads in DARC", offset=end)
+            raise UnsupportedError("nonzero padding between file payloads in DARC", offset=end, code="bad-value")
 
         end = file.start + len(file.data)
 
 
 def _read_name(reader: BinaryReader, start: int, table_end: int) -> str:
     if start % CHARACTER_SIZE:
-        raise FormatError("a darc name isn't aligned to a UTF-16 character", offset=start)
+        raise FormatError("a darc name isn't aligned to a UTF-16 character", offset=start, code="bad-string")
 
     end = start
     while end + CHARACTER_SIZE <= table_end:
@@ -203,13 +213,13 @@ def _read_name(reader: BinaryReader, start: int, table_end: int) -> str:
             break
         end += CHARACTER_SIZE
     else:
-        raise FormatError("a darc name isn't terminated within its name table", offset=start)
+        raise FormatError("a darc name isn't terminated within its name table", offset=start, code="bad-string")
 
     encoding = NAME_ENCODINGS[reader.byte_order]
     try:
         return reader.bytes_at(start, end - start).decode(encoding)
     except UnicodeDecodeError as error:
-        raise FormatError("a name in the darc isn't UTF-16", offset=start) from error
+        raise FormatError("a name in the darc isn't UTF-16", offset=start, code="bad-string") from error
 
 
 def write(darc: Darc) -> bytes:

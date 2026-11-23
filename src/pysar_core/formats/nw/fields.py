@@ -40,7 +40,7 @@ class _References:
 
         kind = self.targets.get(type_id)
         if kind is None:
-            raise FormatError(f"a reference has the unknown type 0x{type_id:04X}")
+            raise FormatError(f"a reference has the unknown type 0x{type_id:04X}", code="bad-value")
 
         return context.read(kind, base + offset)
 
@@ -84,7 +84,7 @@ class _RefKind(Kind):
     def decode(self, context: ReadContext, values: tuple[Any, ...], offset: int) -> Any:
         value = self.references.read(context, values, context.struct_start)
         if value is None and not self.optional:
-            raise FormatError("a required reference is null", offset=offset)
+            raise FormatError("a required reference is null", offset=offset, code="bad-offset")
 
         return value
 
@@ -130,7 +130,7 @@ class _RefTableKind(Kind):
                 item = self.references.read(context, values, offset)
                 if item is None and not self.optional:
                     position = first + index * REFERENCE_SIZE
-                    raise FormatError("a table holds a null reference", offset=position)
+                    raise FormatError("a table holds a null reference", offset=position, code="bad-offset")
             except PysarCoreError as error:
                 add_to_path(error, index)
                 raise

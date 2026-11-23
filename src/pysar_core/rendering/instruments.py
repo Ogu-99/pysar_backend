@@ -11,7 +11,7 @@ from pysar_core.errors import RenderError
 from pysar_core.rendering import table_voices
 from pysar_core.sequence.events import NoteOn
 from pysar_core.sequence.voices import VoiceInfo
-from pysar_core.sounds import Bank, Instrument, Zone, envelope
+from pysar_core.sounds import Bank, Instrument, WaveSummary, Zone, envelope
 
 SEMITONES_PER_OCTAVE = 12
 
@@ -28,6 +28,9 @@ class Instruments:
 
     def wave(self, index: int) -> Audio:
         return self.bank.waves.audio(index)
+
+    def summary(self, index: int) -> WaveSummary:
+        return self.bank.waves.summary(index)
 
     def load(self) -> None:
         for wave in {zone.instrument.wave for zone in self.zones()}:

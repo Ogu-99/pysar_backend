@@ -6,6 +6,9 @@ report callback before their results do. Exiting the context terminates workers 
 
 Setup and task functions must be importable and their arguments must support pickling. Scripts that create pools need
 an if __name__ == "__main__" guard. WorkerError includes a remote traceback as an exception note.
+
+Each worker has a pipe of its own and gets one task at a time, when it says it's free. A queue holding the whole batch
+would need a feeder thread in this process. That thread blocks for good on a full pipe once the workers are gone.
 """
 
 import multiprocessing
@@ -13,6 +16,7 @@ import queue
 import traceback
 from collections.abc import Callable, Iterator, Sequence
 from functools import partial
+from multiprocessing.connection import Connection
 from multiprocessing.queues import Queue
 from types import TracebackType
 from typing import Any, Generic, Self, TypeVar
@@ -22,12 +26,16 @@ Task = TypeVar("Task")
 Result = TypeVar("Result")
 
 POLL_SECONDS = 0.1
-SETUP_FAILED = -1
-# What a worker sends back about a task
-DONE, FAILED, REPORTED = range(3)
+# The task index of messages that aren't about a task
+NO_TASK = -1
+# What a worker sends back: it finished a task, it failed, a task reported a
+# value, or its setup is done and it waits for its first task
+DONE, FAILED, REPORTED, READY = range(4)
 
 # Passed to each task. Its values must support pickling.
 Report = Callable[[Any], None]
+# Worker number, task index, what happened and its value
+_Message = tuple[int, int, int, Any]
 
 
 class WorkerError(RuntimeError):
@@ -49,10 +57,20 @@ class WorkerPool(Generic[State, Task, Result]):
 
         context = multiprocessing.get_context("spawn")
         self._has_run = False
-        self._tasks: Queue[tuple[int, Task] | None] = context.Queue()
-        self._results: Queue[tuple[int, int, Any]] = context.Queue()
-        args = (setup, setup_args, run, self._tasks, self._results)
-        self._processes = [context.Process(target=_serve, args=args, daemon=True) for _ in range(count)]
+        self._results: Queue[_Message] = context.Queue()
+        self._processes = []
+        self._task_ends: list[Connection] = []
+        self._worker_ends: list[Connection] = []
+        for number in range(count):
+            worker_end, task_end = context.Pipe(duplex=False)
+            args = (setup, setup_args, run, number, worker_end, self._results)
+            self._processes.append(context.Process(target=_serve, args=args, daemon=True))
+            self._task_ends.append(task_end)
+            self._worker_ends.append(worker_end)
+
+        self._waiting: Iterator[tuple[int, Task]] = iter(())
+        # Workers that were told there are no more tasks
+        self._dismissed: set[int] = set()
 
     def __enter__(self) -> Self:
         try:
@@ -62,6 +80,9 @@ class WorkerPool(Generic[State, Task, Result]):
             self.close()
             raise
 
+        # Each worker has its end now. With this process's copies closed, a
+        # worker that dies breaks its pipe instead of leaving it open.
+        self._close(self._worker_ends)
         return self
 
     def __exit__(
@@ -87,14 +108,13 @@ class WorkerPool(Generic[State, Task, Result]):
             raise RuntimeError("worker pool has not started. Enter its context before running tasks")
 
         self._has_run = True
-        for index, task in enumerate(tasks):
-            self._tasks.put((index, task))
-
-        for _ in self._processes:
-            self._tasks.put(None)
-
+        self._waiting = iter(enumerate(tasks))
         for _ in tasks:
             yield self._next(check, report)
+
+        # Workers still setting up never asked for a task. They wait for one.
+        for number in range(len(self._processes)):
+            self._dismiss(number)
 
     @property
     def size(self) -> int:
@@ -104,7 +124,7 @@ class WorkerPool(Generic[State, Task, Result]):
         return any(process.is_alive() for process in self._processes)
 
     def close(self) -> None:
-        """Terminate started workers and discard queued tasks without waiting for them."""
+        """Terminate started workers and discard pending tasks without waiting for them."""
         started = [process for process in self._processes if process.pid is not None]
         for process in started:
             if process.is_alive():
@@ -113,16 +133,21 @@ class WorkerPool(Generic[State, Task, Result]):
         for process in started:
             process.join()
 
-        # No consumer remains to drain queued tasks. Joining their feeder thread would block.
-        self._tasks.cancel_join_thread()
-        self._tasks.close()
+        self._close(self._task_ends)
+        self._close(self._worker_ends)
         self._results.close()
+
+    def _close(self, ends: list[Connection]) -> None:
+        for end in ends:
+            end.close()
+
+        ends.clear()
 
     def _next(self, check: Callable[[], None], report: Callable[[int, Any], None] | None) -> tuple[int, Result]:
         while True:
             check()
             try:
-                index, outcome, value = self._results.get(timeout=POLL_SECONDS)
+                number, index, outcome, value = self._results.get(timeout=POLL_SECONDS)
             except queue.Empty:
                 self._check_exit_codes()
                 if any(process.exitcode is None for process in self._processes):
@@ -130,7 +155,7 @@ class WorkerPool(Generic[State, Task, Result]):
 
                 # A final result can arrive between the timeout and the exit-code check.
                 try:
-                    index, outcome, value = self._results.get_nowait()
+                    number, index, outcome, value = self._results.get_nowait()
                 except queue.Empty:
                     raise WorkerError("all workers exited before returning the remaining results") from None
 
@@ -140,12 +165,39 @@ class WorkerPool(Generic[State, Task, Result]):
                 continue
 
             if outcome == FAILED:
-                error = WorkerError("worker setup failed" if index == SETUP_FAILED else f"worker task {index} failed")
+                error = WorkerError("worker setup failed" if index == NO_TASK else f"worker task {index} failed")
                 error.add_note(value)
                 raise error
 
+            self._give_next(number)
+            if outcome == READY:
+                continue
+
             result: Result = value
             return index, result
+
+    def _give_next(self, number: int) -> None:
+        task = next(self._waiting, None)
+        if task is None:
+            self._dismiss(number)
+            return
+
+        try:
+            self._task_ends[number].send(task)
+        except OSError:
+            pid = self._processes[number].pid
+            raise WorkerError(f"worker {pid} exited before taking its next task") from None
+
+    def _dismiss(self, number: int) -> None:
+        if number in self._dismissed:
+            return
+
+        self._dismissed.add(number)
+        try:
+            self._task_ends[number].send(None)
+        except OSError:
+            # The worker is gone already.
+            pass
 
     def _check_exit_codes(self) -> None:
         for process in self._processes:
@@ -157,28 +209,40 @@ def _serve(
     setup: Callable[..., State],
     setup_args: tuple[Any, ...],
     run: Callable[[State, Task, Report], Result],
-    tasks: "Queue[tuple[int, Task] | None]",
-    results: "Queue[tuple[int, int, Any]]",
+    number: int,
+    tasks: Connection,
+    results: "Queue[_Message]",
 ) -> None:
     try:
         state = setup(*setup_args)
     except Exception:
-        results.put((SETUP_FAILED, FAILED, traceback.format_exc()))
+        results.put((number, NO_TASK, FAILED, traceback.format_exc()))
         return
 
-    while (task := tasks.get()) is not None:
-        index, value = task
+    results.put((number, NO_TASK, READY, None))
+    while True:
         try:
-            result = run(state, value, partial(_report, results, index))
-        except Exception:
-            results.put((index, FAILED, traceback.format_exc()))
+            task = tasks.recv()
+        except EOFError:
+            # The pool closed its end without a last word, like when its
+            # process died.
             return
 
-        results.put((index, DONE, result))
+        if task is None:
+            return
+
+        index, value = task
+        try:
+            result = run(state, value, partial(_report, results, number, index))
+        except Exception:
+            results.put((number, index, FAILED, traceback.format_exc()))
+            return
+
+        results.put((number, index, DONE, result))
 
 
-def _report(results: "Queue[tuple[int, int, Any]]", index: int, value: Any) -> None:
-    results.put((index, REPORTED, value))
+def _report(results: "Queue[_Message]", number: int, index: int, value: Any) -> None:
+    results.put((number, index, REPORTED, value))
 
 
 __all__ = ["POLL_SECONDS", "Report", "WorkerError", "WorkerPool"]

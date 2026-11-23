@@ -9,7 +9,7 @@ from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING
 
 from pysar_core.codec.audio import Audio
-from pysar_core.errors import UnsupportedError
+from pysar_core.errors import ArgumentError, UnsupportedError
 from pysar_core.filesystem import StrPath
 from pysar_core.game_audio.jaudio import music as game_music
 from pysar_core.game_audio.jaudio.music import MultiParts, multi_parts
@@ -30,6 +30,7 @@ from pysar_core.rendering.mixing import MixRenderer
 from pysar_core.rendering.systems import SOUND_SYSTEMS, WII, SoundSystem
 from pysar_core.sequence.commands import FULL_VOLUME
 from pysar_core.sequence.heard_ahead import Ahead
+from pysar_core.sounds.streams import Stream
 
 if TYPE_CHECKING:
     from pysar_core.sounds.timing import Duration
@@ -78,6 +79,7 @@ def renderer_for(
     system: SoundSystem | None = None,
     heard_loop: bool | None = None,
     timed: "Duration | None" = None,
+    part: tuple[int, int] | None = None,
 ) -> Renderer:
     """Build a renderer using a sound's effective archive settings.
 
@@ -90,6 +92,8 @@ def renderer_for(
         system: Replacement sound system. None uses the archive's console.
         heard_loop: False disables audible-loop lookahead when no timing is supplied.
         timed: Known loop timing to reuse instead of recomputing it.
+        part: A stream sound's (start, end) samples to play alone, like one of its regions. The part loops over
+            itself, so loop passes repeat it.
     """
     sound = sources.find_sound(archive, sound)
     if tracks is not None and not isinstance(sound, StreamSound | SequenceSound):
@@ -98,11 +102,14 @@ def renderer_for(
     if variation is not None and not isinstance(sound, SequenceSound):
         raise UnsupportedError(f"variations require a sequence sound, got {describe(sound)}")
 
+    if part is not None and not isinstance(sound, StreamSound):
+        raise UnsupportedError(f"playing a part requires a stream sound, got {describe(sound)}")
+
     if system is None:
         system = sound_system(archive)
 
     variation = OWN_WAY if variation is None else variation
-    parts = multi_parts(archive, sound)
+    parts = None if part is not None else multi_parts(archive, sound)
     if parts is not None:
         return _multi_renderer(archive, parts, system, volume, directory, tracks, variation)
 
@@ -133,7 +140,7 @@ def renderer_for(
         )
 
     if isinstance(sound, StreamSound):
-        return _stream_renderer(archive, sound, system, volume, directory, tracks)
+        return _stream_renderer(archive, sound, system, volume, directory, tracks, part=part)
 
     raise UnsupportedError(f"cannot render {describe(sound)}")
 
@@ -186,6 +193,15 @@ def _sequence_renderer(
     )
 
 
+def _stream_part(stream: Stream, start: int, end: int) -> Stream:
+    audio = stream.audio
+    if not 0 <= start < end <= audio.sample_count:
+        raise ArgumentError(f"part {start}-{end} is outside the stream's {audio.sample_count} samples")
+
+    channels = [channel[start:end] for channel in audio.channels]
+    return Stream(Audio(channels, audio.sample_rate, (0, end - start)), stream.tracks)
+
+
 def _multi_renderer(
     archive: SoundArchive,
     parts: MultiParts,
@@ -227,8 +243,12 @@ def _stream_renderer(
     directory: ExternalFiles | StrPath | None,
     tracks: Collection[int] | None,
     track_volumes: Sequence[float] | None = None,
+    *,
+    part: tuple[int, int] | None = None,
 ) -> StreamRenderer:
     stream = sources.stream_of(archive, sound, directory)
+    if part is not None:
+        stream = _stream_part(stream, *part)
     track_flags = sound.track_flags
     if tracks is not None:
         track_flags = track_mask(stream.tracks, tracks)

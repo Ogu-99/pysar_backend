@@ -7,6 +7,8 @@ COMPILER_FLAGS = {
     "msvc": ["/std:c11", "/O2", "/fp:precise", "/W4"],
     "other": ["-std=c11", "-O3", "-ffp-contract=off", "-Wall", "-Wextra", "-Wpedantic"],
 }
+# Modules of vendored libraries, whose symbols stay inside them.
+VENDORED = {"pysar_core.codec._opus", "pysar_core.codec._audio_files", "pysar_core.codec._aac"}
 
 
 class BuildExtension(build_ext):
@@ -16,7 +18,7 @@ class BuildExtension(build_ext):
             extension.extra_compile_args = list(COMPILER_FLAGS["msvc" if is_msvc else "other"])
             if not is_msvc:
                 extension.libraries = ["m"]
-                if extension.name == "pysar_core.codec._opus":
+                if extension.name in VENDORED:
                     extension.extra_compile_args.append("-fvisibility=hidden")
 
         super().build_extensions()
@@ -48,9 +50,45 @@ def opus_extension() -> Extension:
     )
 
 
+def audio_files_extension() -> Extension:
+    return Extension(
+        "pysar_core.codec._audio_files",
+        sources=native("modules/codec_audio_files.c", "codec/dr_libs.c", "third_party/stb_vorbis/stb_vorbis.c"),
+        depends=native("third_party/dr_libs/dr_flac.h", "third_party/dr_libs/dr_mp3.h"),
+        include_dirs=["native"],
+        define_macros=[
+            ("DR_FLAC_NO_STDIO", "1"),
+            ("DR_MP3_NO_STDIO", "1"),
+            ("STB_VORBIS_NO_STDIO", "1"),
+            ("STB_VORBIS_NO_PUSHDATA_API", "1"),
+        ],
+        py_limited_api=True,
+    )
+
+
+def aac_extension() -> Extension:
+    vendor = Path("native/third_party/faad2")
+    return Extension(
+        "pysar_core.codec._aac",
+        sources=["native/modules/codec_aac.c", *sorted(str(path) for path in (vendor / "libfaad").glob("*.c"))],
+        depends=sorted(str(path) for path in vendor.rglob("*.h")),
+        include_dirs=[str(vendor / "include"), str(vendor / "libfaad")],
+        define_macros=[
+            ("PACKAGE_VERSION", '"2.11.4"'),
+            ("HAVE_STDINT_H", "1"),
+            ("HAVE_STRING_H", "1"),
+            ("HAVE_MEMCPY", "1"),
+            ("HAVE_LRINTF", "1"),
+        ],
+        py_limited_api=True,
+    )
+
+
 setup(
     ext_modules=[
         opus_extension(),
+        audio_files_extension(),
+        aac_extension(),
         extension(
             "pysar_core.codec._kernels",
             sources=[

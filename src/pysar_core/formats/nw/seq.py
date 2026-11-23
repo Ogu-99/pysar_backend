@@ -23,12 +23,13 @@ from pysar_core.formats.nw.common import (
     write_file_header,
 )
 from pysar_core.platform import Family, Platform
-from pysar_core.versions import Version, VersionRange, by_family
+from pysar_core.versions import Version, VersionRange, by_platform, family_versions
 
 KIND = "SEQ"
-VERSIONS = by_family(
+PLATFORM_VERSIONS = by_platform(
     {Family.CTR: VersionRange(Version(1, 0), Version(1, 1)), Family.CAFE: VersionRange(Version(0, 1), Version(0, 2))}
 )
+VERSIONS = family_versions(PLATFORM_VERSIONS)
 
 BLOCK_TYPES = (ElementType.SEQ_DATA_BLOCK, ElementType.SEQ_LABEL_BLOCK)
 LABEL_ALIGNMENT = 4
@@ -51,7 +52,7 @@ class Sequence:
 def read(data: Buffer) -> Sequence:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND)
-    header.require_version(VERSIONS)
+    header.require_version(PLATFORM_VERSIONS)
     check_block_types(header, BLOCK_TYPES)
     data_block = header.require_block(ElementType.SEQ_DATA_BLOCK)
     label_block = header.require_block(ElementType.SEQ_LABEL_BLOCK)
@@ -63,7 +64,7 @@ def read(data: Buffer) -> Sequence:
     for reference in read_reference_table(labels_reader, 0):
         info = reference.resolve(0)
         if info is None or reference.type_id != ElementType.SEQ_LABEL_INFO:
-            raise FormatError("a sequence label is missing")
+            raise FormatError("a sequence label is missing", code="bad-offset")
 
         labels.append(_read_label(labels_reader, info))
 
@@ -78,7 +79,7 @@ def _read_label(reader: BinaryReader, offset: int) -> Label:
     name_data = reader.view_at(length_field + U32_SIZE, length + 1)
     name = BinaryReader(name_data).cstring()
     if len(name) != length:
-        raise FormatError("a label's name doesn't have its length", offset=offset)
+        raise FormatError("a label's name doesn't have its length", offset=offset, code="bad-string")
 
     return Label(name, position)
 

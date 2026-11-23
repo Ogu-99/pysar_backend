@@ -225,15 +225,23 @@ class _Tables:
 
 def read(data: Buffer) -> Rarc:
     if not is_rarc(data):
-        raise FormatError("not a RARC: it doesn't start with RARC")
+        raise FormatError("not a RARC: it doesn't start with RARC", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     header = _Header.read(reader, 0)
     if header.header_size != HEADER_SIZE:
-        raise UnsupportedError(f"rarcs with a header of 0x{header.header_size:X} bytes aren't supported")
+        raise UnsupportedError(
+            f"rarcs with a header of 0x{header.header_size:X} bytes aren't supported",
+            code="bad-layout",
+            where="the file header",
+        )
 
     if header.file_size != reader.size:
-        raise FormatError(f"the RARC says it's {header.file_size} bytes, but has {reader.size}")
+        raise FormatError(
+            f"the RARC says it's {header.file_size} bytes, but has {reader.size}",
+            code="truncated" if header.file_size > reader.size else "bad-layout",
+            where="the file header",
+        )
 
     info = _Info.read(reader, HEADER_SIZE)
     node_start = HEADER_SIZE + info.node_offset
@@ -266,7 +274,7 @@ def read(data: Buffer) -> Rarc:
 
 def _read_folders(tables: _Tables) -> RarcFolder:
     if not tables.nodes:
-        raise FormatError("the RARC has no root folder")
+        raise FormatError("the RARC has no root folder", code="missing-section")
 
     root = _read_folder(tables, 0)
     pending = [(0, NO_PARENT, root)]
@@ -289,9 +297,11 @@ def _read_folders(tables: _Tables) -> RarcFolder:
 
             target = entry.data_offset
             if target >= len(tables.nodes):
-                raise FormatError(f"rarc node index {target} is outside its table of {len(tables.nodes)} nodes")
+                raise FormatError(
+                    f"rarc node index {target} is outside its table of {len(tables.nodes)} nodes", code="bad-reference"
+                )
             if target in visited:
-                raise FormatError(f"rarc node {target} is referenced more than once")
+                raise FormatError(f"rarc node {target} is referenced more than once", code="bad-reference")
 
             child = _read_child_folder(tables, entry, name)
             visited.add(target)
@@ -302,7 +312,7 @@ def _read_folders(tables: _Tables) -> RarcFolder:
         _check_dot_entry(tables, end + 1, PARENT, parent)
 
     if len(visited) != len(tables.nodes):
-        raise FormatError("the RARC has nodes that no folder leads to")
+        raise FormatError("the RARC has nodes that no folder leads to", code="bad-reference")
     return root
 
 
@@ -314,7 +324,7 @@ def _read_child_folder(tables: _Tables, entry: _EntryRecord, name: str) -> RarcF
 
     child = _read_folder(tables, entry.data_offset)
     if child.name != name or entry.data_size != FOLDER_SIZE:
-        raise UnsupportedError(f"rarc folder {name!r} disagrees with node {entry.data_offset}")
+        raise UnsupportedError(f"rarc folder {name!r} disagrees with node {entry.data_offset}", code="bad-reference")
     return child
 
 
@@ -327,7 +337,8 @@ def _read_folder(tables: _Tables, index: int) -> RarcFolder:
 
     if node.entry_count < DOT_ENTRIES or node.first_entry + node.entry_count > len(tables.entries):
         raise FormatError(
-            f"rarc folder {name!r} entries {node.first_entry}..{node.first_entry + node.entry_count} are out of bounds"
+            f"rarc folder {name!r} entries {node.first_entry}..{node.first_entry + node.entry_count} are out of bounds",
+            code="bad-reference",
         )
 
     return RarcFolder(name)
@@ -345,7 +356,8 @@ def _read_file(tables: _Tables, position: int, name: str) -> RarcFile:
 
     if entry.data_offset + entry.data_size > tables.data_size:
         raise FormatError(
-            f"rarc file {name!r} ends at {entry.data_offset + entry.data_size}, data size is {tables.data_size}"
+            f"rarc file {name!r} ends at {entry.data_offset + entry.data_size}, data size is {tables.data_size}",
+            code="bad-offset",
         )
 
     data = tables.reader.view_at(tables.data_start + entry.data_offset, entry.data_size)
@@ -358,12 +370,14 @@ def _check_dot_entry(tables: _Tables, position: int, name: str, target: int) -> 
         raise UnsupportedError('rarc folders that don\'t end with "." and ".." aren\'t supported')
 
     if entry.data_offset != target:
-        raise FormatError(f"rarc entry {name!r} references node {entry.data_offset}, expected {target}")
+        raise FormatError(
+            f"rarc entry {name!r} references node {entry.data_offset}, expected {target}", code="bad-reference"
+        )
 
 
 def _string(tables: _Tables, offset: int) -> str:
     if not 0 <= offset < tables.string_size:
-        raise FormatError("a name of the RARC is outside its strings", offset=offset)
+        raise FormatError("a name of the RARC is outside its strings", offset=offset, code="bad-offset")
 
     return tables.string_reader.cstring_at(tables.string_start + offset, NAME_ENCODING)
 
@@ -380,7 +394,7 @@ def _check_layout(reader: BinaryReader, rarc: Rarc) -> None:
     end = len(metadata)
     for start, data in files:
         if any(reader.view_at(end, start - end)):
-            raise UnsupportedError("nonzero padding between file payloads in RARC", offset=end)
+            raise UnsupportedError("nonzero padding between file payloads in RARC", offset=end, code="bad-value")
 
         end = start + len(data)
 

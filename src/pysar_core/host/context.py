@@ -162,7 +162,14 @@ class Context:
             raise UnsupportedError("preview playback requires sounddevice and a working PortAudio installation")
 
         handle = self.keep(sound, owner, position)
-        self.playing[handle] = speakers.play(sound)
+        try:
+            self.playing[handle] = speakers.play(sound)
+        except BaseException:
+            # An output that fails to open would leave the handle and its
+            # audio registered for good.
+            self.forget_sound(handle)
+            raise
+
         return {"playing": handle}
 
     def keep(self, sound: Preview | Playback, owner: object, position: float) -> int:

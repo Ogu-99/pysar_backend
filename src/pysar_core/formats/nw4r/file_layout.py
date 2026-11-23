@@ -41,23 +41,36 @@ class FileHeader:
         reader.seek(0)
         found = reader.magic()
         if found != magic:
-            raise FormatError(f"expected a {magic} file, got {found!r}", offset=0)
+            raise FormatError(
+                f"expected a {magic} file, got {found!r}", offset=0, code="bad-magic", where="the file header"
+            )
 
         if reader.bytes(2) != ByteOrder.BIG.bom:
-            raise FormatError(f"expected big-endian {magic!r} data", offset=4)
+            raise FormatError(
+                f"expected big-endian {magic!r} data", offset=4, code="bad-magic", where="the file header"
+            )
 
         reader.byte_order = ByteOrder.BIG
         raw_version, file_size, header_size, block_count = reader.unpack("HIHH")
         version = Version.from_u16(raw_version)
         if version not in versions:
-            raise UnsupportedError(f"unsupported {magic!r} version {version}, expected {versions}")
+            raise UnsupportedError(
+                f"unsupported {magic!r} version {version}, expected {versions}",
+                code="unknown-version",
+                where="the file header",
+            )
 
         if file_size > reader.size:
-            raise FormatError(f"the {magic} file is cut off: expected 0x{file_size:X} bytes, got 0x{reader.size:X}")
+            raise FormatError(
+                f"the {magic} file is cut off: expected 0x{file_size:X} bytes, got 0x{reader.size:X}", code="truncated"
+            )
 
         if header_size < FILE_HEADER_SIZE or header_size > file_size:
             raise FormatError(
-                f"the {magic} header size 0x{header_size:X} doesn't fit its file", offset=HEADER_SIZE_OFFSET
+                f"the {magic} header size 0x{header_size:X} doesn't fit its file",
+                offset=HEADER_SIZE_OFFSET,
+                code="bad-layout",
+                where="the file header",
             )
 
         return cls(magic, version, file_size, header_size, block_count)
@@ -93,10 +106,17 @@ class BlockLocation(Struct):
 def read_block(reader: BinaryReader, offset: int, magic: str) -> BlockLocation:
     found, size = reader.unpack_at(offset, BLOCK_HEADER_FORMAT)
     if found != magic.encode("ascii"):
-        raise FormatError(f"expected a {magic} block, got {found!r}", offset=offset)
+        raise FormatError(
+            f"expected a {magic} block, got {found!r}", offset=offset, code="bad-magic", where=f"the {magic} block"
+        )
 
     if size < BLOCK_HEADER_SIZE:
-        raise FormatError(f"the {magic} block is shorter than its header", offset=offset)
+        raise FormatError(
+            f"the {magic} block is shorter than its header",
+            offset=offset,
+            code="bad-layout",
+            where=f"the {magic} block",
+        )
 
     reader.check(offset, size)
     return BlockLocation(offset, size)
@@ -106,7 +126,10 @@ def check_block(reader: BinaryReader, block: BlockLocation, magic: str) -> None:
     stored = read_block(reader, block.offset, magic)
     if block.size != stored.size:
         raise FormatError(
-            f"the {magic} block entry lists {block.size} bytes but stores {stored.size}", offset=block.offset
+            f"the {magic} block entry lists {block.size} bytes but stores {stored.size}",
+            offset=block.offset,
+            code="bad-layout",
+            where=f"the {magic} block",
         )
 
 
@@ -116,13 +139,21 @@ def read_block_directory(
     expected_count = entry_count if header_block_count is None else header_block_count
     if header.block_count != expected_count:
         raise UnsupportedError(
-            f"expected {expected_count} {header.magic} blocks, got {header.block_count}", offset=BLOCK_COUNT_OFFSET
+            f"expected {expected_count} {header.magic} blocks, got {header.block_count}",
+            offset=BLOCK_COUNT_OFFSET,
+            code="bad-count",
+            where="the file header",
         )
 
     entry_size = size_of(BlockLocation)
     directory_size = entry_size * entry_count
     if FILE_HEADER_SIZE + directory_size > header.header_size:
-        raise FormatError(f"the {header.magic} block directory doesn't fit its header", offset=HEADER_SIZE_OFFSET)
+        raise FormatError(
+            f"the {header.magic} block directory doesn't fit its header",
+            offset=HEADER_SIZE_OFFSET,
+            code="bad-layout",
+            where="the file header",
+        )
 
     blocks = [BlockLocation.read(reader, FILE_HEADER_SIZE + index * entry_size) for index in range(entry_count)]
     reader.seek(FILE_HEADER_SIZE + directory_size)
@@ -161,14 +192,20 @@ def check_block_layout(header: FileHeader, blocks: Sequence[BlockLocation]) -> N
     end = header.header_size
     for block in sorted(blocks, key=lambda block: block.offset):
         if block.offset < end:
-            raise FormatError("a block overlaps the file header or another block", offset=block.offset)
+            raise FormatError(
+                "a block overlaps the file header or another block", offset=block.offset, code="bad-layout"
+            )
 
         end = block.offset + block.size
         if end > header.file_size:
-            raise FormatError(f"a block extends past the declared {header.magic} file size", offset=block.offset)
+            raise FormatError(
+                f"a block extends past the declared {header.magic} file size", offset=block.offset, code="bad-offset"
+            )
 
     if header.file_size > end:
-        raise UnsupportedError(f"unsupported trailing data after the last {header.magic!r} block", offset=end)
+        raise UnsupportedError(
+            f"unsupported trailing data after the last {header.magic!r} block", offset=end, code="bad-layout"
+        )
 
 
 def check_header_without_directory(header: FileHeader, magics: Sequence[str]) -> None:
@@ -176,6 +213,8 @@ def check_header_without_directory(header: FileHeader, magics: Sequence[str]) ->
         raise UnsupportedError(
             f"unsupported {header.magic!r} header size 0x{header.header_size:X} without a block directory",
             offset=HEADER_SIZE_OFFSET,
+            code="bad-layout",
+            where="the file header",
         )
 
     if header.block_count != len(magics):
@@ -183,6 +222,8 @@ def check_header_without_directory(header: FileHeader, magics: Sequence[str]) ->
         raise UnsupportedError(
             f"unsupported {header.magic!r} block count {header.block_count}, expected {names}",
             offset=BLOCK_COUNT_OFFSET,
+            code="bad-count",
+            where="the file header",
         )
 
 

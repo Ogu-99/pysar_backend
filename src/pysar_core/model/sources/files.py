@@ -3,6 +3,10 @@
 File data may be embedded or stored in companion folders. Missing embedded data can come from external group files.
 Mario Kart 7 ships separate groups and Super Mario 3D World packs groups in SARCs.
 
+Streams and raw file reads accept an explicit search. Parsed resources such as banks and wave archives read external
+files through the archive's own lookup, which includes picked files and search folders. An external file is read once
+per state of the file on disk.
+
 Parsed raw-file contents are shared read-only snapshots. Files with editable parsed contents bypass this cache.
 """
 
@@ -31,9 +35,15 @@ from ._cache import _put, _take
 
 _GroupFileData = tuple[Path | None, dict[int, bytes | memoryview]]
 _group_files: "WeakKeyDictionary[SoundArchive, _GroupFileData]" = WeakKeyDictionary()
-_ParsedFile = tuple[StoredFile, tuple[object, Path | None], Any]
+_ParsedFile = tuple[StoredFile, tuple[object, ...], Any]
 _parsed_files: "WeakKeyDictionary[SoundArchive, dict[int, _ParsedFile]]" = WeakKeyDictionary()
 CACHED_FILES = 16
+# Path, modification time and size of the file read.
+_Source = tuple[Path, int, int]
+_ExternalFile = tuple[StoredFile, _Source, bytes]
+_external_files: "WeakKeyDictionary[SoundArchive, dict[int, _ExternalFile]]" = WeakKeyDictionary()
+# Few archives have more than a wave archive and some streams outside. A wave archive can be large.
+CACHED_EXTERNAL_FILES = 4
 
 
 def file_data(archive: "SoundArchive", item: Sound | Bank, directory: ExternalFiles | StrPath | None) -> bytes:
@@ -66,24 +76,30 @@ def stored_file_data(
     if not file.is_empty:
         return file.data
 
-    where = external_files(directory)
+    return _external_path(archive, stored, external_files(directory), user).read_bytes()
+
+
+def _external_path(archive: "SoundArchive", stored: str, where: ExternalFiles | None, user: object) -> Path:
+    """Find an external file. None searches the archive's own lookup."""
     if where is None:
-        if archive.directory is None and not archive.external_folders:
-            raise RenderError(f"cannot locate {stored!r} for {describe(user)}: archive folder is unknown")
         where = archive.external_files
+        if not where.folders and stored not in where.picked:
+            raise RenderError(
+                f"cannot locate {stored!r} for {describe(user)}: archive folder is unknown", stored_path=stored
+            )
 
     path = where.find(stored)
     if path is None:
-        raise RenderError(f"cannot find companion {stored!r} for {describe(user)}")
+        raise RenderError(f"cannot find companion {stored!r} for {describe(user)}", stored_path=stored)
 
-    return path.read_bytes()
+    return path
 
 
 def _contents(
     archive: "SoundArchive", file: SoundFile | None, kinds: Collection[FileKind], item: object
 ) -> tuple[Any, SoundFormats]:
 
-    if file is None or (file.is_external and file.is_empty):
+    if file is None:
         raise RenderError(f"cannot read {describe(item)}: embedded file data is missing")
 
     data = None if file.is_loaded else _stored_data(archive, file, item)
@@ -105,8 +121,29 @@ def _contents(
     return contents, sound_formats(detected.family, detected.platform)
 
 
+def stored_contents(archive: "SoundArchive", file: StoredFile, item: object) -> Any:
+    """Parse a file that holds no data of its own through the shared read-only cache.
+
+    Args:
+        item: Item to identify in errors.
+
+    Raises:
+        RenderError: If the data is missing or has an unknown format.
+    """
+    data = _stored_data(archive, file, item)
+    detected = file.declared or _detected(data)
+    if detected is None:
+        raise RenderError(f"cannot read {describe(item)}: unknown file format")
+
+    return _parsed(archive, file, detected, data)
+
+
 def _parsed(archive: "SoundArchive", file: StoredFile, detected: Detected, data: Buffer) -> Any:
-    read_from = (file.snapshot(), archive.path)
+    read_from: tuple[object, ...] = (file.snapshot(), archive.path)
+    if file.is_external and file.is_empty:
+        # The bytes read stand for the state of the file on disk. Equal bytes compare by identity first.
+        read_from += (data,)
+
     cached = _parsed_files.setdefault(archive, {})
     found = _take(cached, id(file))
     if found is not None and found[0] is file and found[1] == read_from:
@@ -128,10 +165,27 @@ def _stored_data(archive: "SoundArchive", file: StoredFile, item: object) -> byt
     if not file.is_empty:
         return Serialized().data(file)
 
+    if file.external_path is not None:
+        return _external_data(archive, file, file.external_path, item)
+
     data = _group_file_data(archive).get(id(file))
     if data is None:
         raise RenderError(f"cannot read {describe(item)}: no data in the archive or its group files")
 
+    return data
+
+
+def _external_data(archive: "SoundArchive", file: StoredFile, stored: str, item: object) -> bytes:
+    path = _external_path(archive, stored, None, item)
+    status = path.stat()
+    source = (path, status.st_mtime_ns, status.st_size)
+    cached = _external_files.setdefault(archive, {})
+    found = _take(cached, id(file))
+    if found is not None and found[0] is file and found[1] == source:
+        return found[2]
+
+    data = path.read_bytes()
+    _put(cached, id(file), (file, source, data), CACHED_EXTERNAL_FILES)
     return data
 
 

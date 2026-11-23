@@ -1,14 +1,15 @@
 """Load BAA commands and sound tables into a JAudio2 archive.
 
 The loader assigns banks to the wave-system slots active at each command. External sequence and wave files are attached
-separately by companions.
+separately by companions. A tolerant load reads past wave systems it can't parse and banks whose wave-system slot is
+empty, and records a finding for each.
 """
 
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from pysar_core.binary import Buffer, view_of
-from pysar_core.errors import FormatError, UnsupportedError
+from pysar_core.errors import FormatError, PysarCoreError, UnsupportedError
 from pysar_core.formats import Detected, FileKind, yaz0
 from pysar_core.formats.jaudio import baa, bsc, bsft, bst, bstn, ibnk, ibnk0, wsys
 from pysar_core.formats.jaudio.baa import Baa, BaaCommand
@@ -17,7 +18,8 @@ from pysar_core.formats.pysar_trailer import Kind
 from pysar_core.formats.support import Target
 from pysar_core.model.external_files import path_parts
 from pysar_core.model.files import SoundFile, StoredFile, WaveArchive
-from pysar_core.model.items import Bank
+from pysar_core.model.findings import Report, explain, record_findings
+from pysar_core.model.items import Bank, called
 from pysar_core.model.jaudio2.layout import SEQUENCE_ARCHIVE, WAVE_FOLDER, Layout, Root, record_layout
 from pysar_core.model.jaudio2.tables import MADE_UP_GROUP, MADE_UP_SECTION, TableFiles, load_table
 from pysar_core.model.jaudio2.trailer import provenance_of, split
@@ -42,8 +44,12 @@ def declared(kind: FileKind, platform: Platform = DEFAULT_PLATFORM) -> Detected:
     return Detected(magic, kind, family, platform, VERSION.of(family), 0)
 
 
-def load(archive: "SoundArchive", data: Buffer) -> None:
-    """Populate an archive from BAA bytes and an optional provenance trailer."""
+def load(archive: "SoundArchive", data: Buffer, *, tolerant: bool = False) -> None:
+    """Populate an archive from BAA bytes and an optional provenance trailer.
+
+    Args:
+        tolerant: Read past wave systems and banks that can't be read. Each becomes a finding.
+    """
     root, trailer = split(view_of(data).cast("B"))
     compressed = yaz0.is_yaz0(root)
     held = yaz0.decompress(root) if compressed else bytes(root)
@@ -53,13 +59,15 @@ def load(archive: "SoundArchive", data: Buffer) -> None:
     archive.target = Target.newest(platform, Family.JAUDIO2)
     layout = Layout(compressed, root=Root(bytes(root), held), loaded_baa=len(held))
     layout.game = game
-    _Loader(archive, loaded, layout).fill()
+    report = Report(tolerant=tolerant)
+    _Loader(archive, loaded, layout, report).fill()
     record_layout(archive, layout)
     archive.target = loaded_target(archive, VERSION, file_versions(VERSION))
     archive.provenance = provenance_of(archive, trailer)
     layout.pending_file_marks = {
         index - len(archive.files) for (index,) in trailer.marks.get(Kind.FILE, ()) if index >= len(archive.files)
     }
+    record_findings(archive, report.findings)
 
 
 def platform_of(loaded: Baa) -> Platform:
@@ -123,10 +131,11 @@ def stream_path_of(record: bst.Sound, index: int, stream_table: bsft.Bsft | None
 
 
 class _Loader:
-    def __init__(self, archive: "SoundArchive", loaded: Baa, layout: Layout) -> None:
+    def __init__(self, archive: "SoundArchive", loaded: Baa, layout: Layout, report: Report) -> None:
         self.archive = archive
         self.loaded = loaded
         self.layout = layout
+        self.report = report
         self.platform = archive.platform
         self.wave_systems: dict[int, tuple[SoundFile, wsys.Wsys]] = {}
         self.wave_archives: dict[str, WaveArchive] = {}
@@ -226,7 +235,19 @@ class _Loader:
         self.archive.files.append(file)
         if tag == b"ws  ":
             slot = command.values[0]
-            self.wave_systems[slot] = (file, wsys.read(data))
+            try:
+                system = wsys.read(data)
+            except PysarCoreError as error:
+                self.report.damage(
+                    error,
+                    "file-unreadable",
+                    f"{explain(error, f'Wave system {slot}')} Banks that use it can't play.",
+                    (file,),
+                    detail=str(error),
+                )
+                system = wsys.Wsys()
+
+            self.wave_systems[slot] = (file, system)
             groups = self.wave_systems[slot][1].groups
             self.layout.filled_groups[file] = filled_groups(groups)
             for group in groups:
@@ -238,7 +259,16 @@ class _Loader:
         slot = command.values[0]
         found = self.wave_systems.get(slot)
         if found is None:
-            raise FormatError(f"cannot load bank from missing wave-system slot {slot!r}")
+            bank_id = ibnk.bank_number(command.data or b"")
+            bank = Bank(MADE_UP_BANK.format(bank_id), file)
+            self.report.damage(
+                FormatError(f"cannot load bank from missing wave-system slot {slot!r}", code="bad-reference"),
+                "dangling-wave-system",
+                f"{called(bank, start=True)} uses wave system {slot} but the archive has none in that slot. It can't "
+                "play.",
+                (bank,),
+            )
+            return bank
 
         system_file, system = found
         bank_id = ibnk.bank_number(command.data or b"")

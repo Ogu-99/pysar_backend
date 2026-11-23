@@ -50,14 +50,16 @@ def read(data: Buffer) -> Bsft:
     for offset in sorted(stored):
         path = stored[offset]
         if offset != position or path in table.pool:
-            raise UnsupportedError("tables of stream files laid out otherwise aren't supported", offset=offset)
+            raise UnsupportedError(
+                "tables of stream files laid out otherwise aren't supported", offset=offset, code="bad-layout"
+            )
 
         table.pool.append(path)
         position += len(path.encode(PATH_ENCODING)) + 1
 
     padding = reader.view_at(position, reader.size - position)
     if reader.size not in (position, align_up(position, ALIGNMENT)) or any(padding):
-        raise UnsupportedError("the stream path table has data after its names")
+        raise UnsupportedError("the stream path table has data after its names", code="bad-layout")
 
     return table
 
@@ -85,7 +87,9 @@ def write(table: Bsft) -> bytes:
 
 def _reader(data: Buffer) -> BinaryReader:
     if not is_bsft(data):
-        raise FormatError("not a table of stream files: it doesn't start with bsft")
+        raise FormatError(
+            "not a table of stream files: it doesn't start with bsft", code="bad-magic", where="the file header"
+        )
 
     return BinaryReader(data, ByteOrder.BIG)
 

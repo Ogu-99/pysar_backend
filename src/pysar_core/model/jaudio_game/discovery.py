@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 from pysar_core.errors import PysarCoreError
+from pysar_core.filesystem import is_system_file
 from pysar_core.formats import rarc, yaz0
 from pysar_core.formats.jaudio import aaf, baa
 from pysar_core.model.external_files import path_parts
@@ -141,7 +142,7 @@ def _roots_among(files: list[Path]) -> list[tuple[Path, Family]]:
 
 def _entries(folder: Path) -> list[Path]:
     try:
-        return sorted(folder.iterdir())
+        return sorted(entry for entry in folder.iterdir() if not is_system_file(entry.name))
     except OSError:
         return []
 
@@ -179,6 +180,9 @@ class FolderIndex:
             return []
 
         for entry in entries:
+            if is_system_file(entry.name):
+                continue
+
             path = f"{prefix}{entry.name}"
             try:
                 if entry.is_dir():

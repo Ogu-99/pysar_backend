@@ -114,14 +114,16 @@ def padded(data: Buffer) -> bytes:
 def wave_system_data(entry: AafEntry) -> memoryview:
     data = memoryview(entry.data)
     if not wsys.is_wsys(data) or len(data) < WSYS_SIZE_OFFSET + OFFSET_SIZE:
-        raise FormatError("the entry of a wave system doesn't hold a WSYS")
+        raise FormatError("the entry of a wave system doesn't hold a WSYS", code="bad-magic")
 
     size = int.from_bytes(data[WSYS_SIZE_OFFSET : WSYS_SIZE_OFFSET + 4], "big")
     if size > len(data):
-        raise FormatError(f"the WSYS says it's {size} bytes, but its entry has {len(data)}")
+        raise FormatError(f"the WSYS says it's {size} bytes, but its entry has {len(data)}", code="truncated")
 
     if any(data[size:]):
-        raise UnsupportedError("wave systems with data after their end aren't supported", offset=size)
+        raise UnsupportedError(
+            "wave systems with data after their end aren't supported", offset=size, code="bad-layout"
+        )
 
     return data[:size]
 
@@ -200,15 +202,17 @@ def _check_layout(reader: BinaryReader, list_end: int, stored: list[tuple[int, i
     for offset, size, _ in stored:
         start = align_up(end, alignment)
         if offset < end:
-            raise UnsupportedError("aafs whose entries overlap aren't supported", offset=offset)
+            raise UnsupportedError("aafs whose entries overlap aren't supported", offset=offset, code="bad-layout")
 
         if offset != start or any(reader.view_at(end, start - end)):
-            raise UnsupportedError("aafs with data between their entries aren't supported", offset=end)
+            raise UnsupportedError(
+                "aafs with data between their entries aren't supported", offset=end, code="bad-layout"
+            )
 
         end = offset + size
 
     if reader.size != align_up(end, ALIGNMENT) or any(reader.view_at(end, reader.size - end)):
-        raise UnsupportedError("aafs with data after their entries aren't supported", offset=end)
+        raise UnsupportedError("aafs with data after their entries aren't supported", offset=end, code="bad-layout")
 
 
 def write(aaf: Aaf) -> bytes:

@@ -62,7 +62,7 @@ from pysar_core.sounds.banks import (
     overlap,
 )
 from pysar_core.sounds.programs import check_bank_programs, stored_at, with_instruments
-from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamSummary, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData, WaveSoundEntry
 from pysar_core.sounds.waves import DSP_ADPCM, DecodedCache, FileWaves, WaveReference, Waves, WaveSummary, check_loop
 from pysar_core.versions import Feature, Version
@@ -145,8 +145,9 @@ def _params(region: Region | None) -> Iterator[InstParam]:
 
 def _summary(info: WaveInfo) -> WaveSummary:
     sample_count = wave_sample_count(info)
-    loops = bool(info.loop_flag)
-    return WaveSummary(info.sample_rate, sample_count, len(info.channels), loops)
+    loop = wave_loop(info)
+    loop_start = None if loop is None else loop[0]
+    return WaveSummary(info.sample_rate, sample_count, len(info.channels), loop_start=loop_start)
 
 
 def bank_instruments(contents: object) -> list[Region | None] | None:
@@ -715,3 +716,9 @@ def stream_timing(stream: Rstm) -> StreamTiming:
     sample_count = stream_sample_count(stream)
     loop = (info.loop_start, sample_count) if info.loop_flag else None
     return StreamTiming(info.sample_rate, sample_count, loop)
+
+
+def stream_summary(data: Buffer) -> StreamSummary:
+    # rstm.read() reads the headers and only takes views of the samples
+    stream = rstm.read(data)
+    return StreamSummary(stream_timing(stream), len(stream_tracks(stream)))

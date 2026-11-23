@@ -25,7 +25,7 @@ def is_yaz0(data: Buffer) -> bool:
 
 def decompressed_size(data: Buffer) -> int:
     if not is_yaz0(data):
-        raise FormatError("the data isn't compressed with Yaz0")
+        raise FormatError("the data isn't compressed with Yaz0", code="bad-magic")
 
     size = bytes(data[SIZE_OFFSET : SIZE_OFFSET + SIZE_BYTES])
     return int.from_bytes(size, "big")
@@ -69,7 +69,7 @@ def _repeat(view: bytes, position: int, out: bytearray) -> int:
     count = step[0] >> 4
     count, size = (step[2] + 0x12, 3) if count == 0 else (count + 2, 2)
     if distance > len(out):
-        raise FormatError("yaz0 data repeats bytes from before its start")
+        raise FormatError("yaz0 data repeats bytes from before its start", code="bad-offset")
 
     for _ in range(count):
         out.append(out[-distance])

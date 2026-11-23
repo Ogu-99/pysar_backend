@@ -44,16 +44,18 @@ def is_bstn(data: Buffer) -> bool:
 
 def read(data: Buffer, *, check: bool = True) -> Bstn:
     if not is_bstn(data):
-        raise FormatError("not a BSTN: it doesn't start with BSTN")
+        raise FormatError("not a BSTN: it doesn't start with BSTN", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     header = reader.unpack_at(0, HEADER_FORMAT)
     _, reserved, version, reserved_2, root, reserved_3 = header
     if version != VERSION:
-        raise UnsupportedError(f"bstns of version {version} aren't supported")
+        raise UnsupportedError(f"bstns of version {version} aren't supported", code="unknown-version")
 
     if any(reserved + reserved_2 + reserved_3):
-        raise UnsupportedError("bstns with reserved bytes that aren't zero aren't supported")
+        raise UnsupportedError(
+            "bstns with reserved bytes that aren't zero aren't supported", code="bad-value", where="the file header"
+        )
 
     bstn = Bstn()
     for section_offset in _read_offsets(reader, root):

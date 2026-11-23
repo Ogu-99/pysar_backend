@@ -32,7 +32,7 @@ DRUM_PAN_RANGE = 127
 DRUM_OSCILLATOR = Oscillator(target=0, rate=1.0, attack=None, release=None)
 MIDDLE = 0.5
 DEFAULT_DRUM_RELEASE = 1000
-NO_WAVE = WaveSummary(0, 0, 0, False)
+NO_WAVE = WaveSummary(0, 0, 0)
 
 GroupData = Sequence[Buffer | None]
 Region = TypeVar("Region")
@@ -40,14 +40,22 @@ Region = TypeVar("Region")
 
 @dataclass(frozen=True, slots=True)
 class WaveSystemData:
+    """A wave system and the .aw data of its groups.
+
+    Attributes:
+        stored_paths: The paths the archive stores for the groups' .aw files, for errors about missing ones.
+    """
+
     system: wsys.Wsys
     groups: GroupData
+    stored_paths: Sequence[str | None] = ()
 
 
 class WaveSystemWaves:
-    def __init__(self, system: wsys.Wsys, groups: GroupData) -> None:
+    def __init__(self, system: wsys.Wsys, groups: GroupData, stored_paths: Sequence[str | None] = ()) -> None:
         self.system = system
         self._groups = groups
+        self._stored_paths = stored_paths
         self._places = system.wave_ids()
         self._count = max(self._places, default=-1) + 1
         self._decoded = DecodedCache()
@@ -86,7 +94,8 @@ class WaveSystemWaves:
         data = self._groups[group] if group < len(self._groups) else None
         if data is None:
             name = self.system.groups[group].name
-            raise RenderError(f"wave {index!r} refers to missing archive {name!r}")
+            stored = self._stored_paths[group] if group < len(self._stored_paths) else None
+            raise RenderError(f"wave {index!r} refers to missing archive {name!r}", stored_path=stored or name)
 
         try:
             audio = afc.decode_wave(record, aw.wave_data(data, record))
@@ -98,7 +107,8 @@ class WaveSystemWaves:
 
 def wave_summary(record: wsys.Wave) -> WaveSummary:
     rate = round(record.sample_rate)
-    return WaveSummary(rate, played_samples(record), 1, record.loops)
+    loop_start = record.loop_start if record.loops else None
+    return WaveSummary(rate, played_samples(record), 1, loop_start=loop_start)
 
 
 def played_samples(record: wsys.Wave) -> int:

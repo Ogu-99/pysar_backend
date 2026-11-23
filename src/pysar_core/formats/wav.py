@@ -126,11 +126,16 @@ def read_sampler(data: Buffer) -> SamplerInfo | None:
 
 def read_wav(data: Buffer, *, dither: bool = False) -> Audio:
     if riff.form_type(data) != b"WAVE":
-        raise FormatError(f"expected RIFF form b'WAVE', got {riff.form_type(data)!r}", offset=0)
+        raise FormatError(
+            f"expected RIFF form b'WAVE', got {riff.form_type(data)!r}",
+            offset=0,
+            code="bad-magic",
+            where="the file header",
+        )
 
     chunks = riff.by_id(riff.riff_chunks(data))
     if b"fmt " not in chunks or b"data" not in chunks:
-        raise FormatError("wav file requires both b'fmt ' and b'data' chunks")
+        raise FormatError("wav file requires both b'fmt ' and b'data' chunks", code="missing-section")
 
     channels, sample_rate = read_samples(chunks[b"fmt "], chunks[b"data"], dither=dither)
 
@@ -153,16 +158,20 @@ def read_samples(
     channel_count = header.channels
     sample_size = (header.bits_per_sample + 7) // 8
     if not channel_count:
-        raise FormatError(f"wav channel count must be positive, got {channel_count}")
+        raise FormatError(f"wav channel count must be positive, got {channel_count}", code="bad-count")
     if not sample_size:
-        raise FormatError(f"wav bits per sample must be positive, got {header.bits_per_sample}")
+        raise FormatError(f"wav bits per sample must be positive, got {header.bits_per_sample}", code="bad-value")
     if not header.samples_per_sec:
-        raise FormatError(f"wav sample rate must be positive, got {header.samples_per_sec}")
+        raise FormatError(f"wav sample rate must be positive, got {header.samples_per_sec}", code="bad-value")
     if header.block_align != channel_count * sample_size:
-        raise FormatError(f"wav block alignment is {header.block_align}, expected {channel_count * sample_size}")
+        raise FormatError(
+            f"wav block alignment is {header.block_align}, expected {channel_count * sample_size}", code="bad-value"
+        )
 
     if len(data_chunk) % header.block_align:
-        raise FormatError(f"wav data size {len(data_chunk)} is not a multiple of frame size {header.block_align}")
+        raise FormatError(
+            f"wav data size {len(data_chunk)} is not a multiple of frame size {header.block_align}", code="bad-layout"
+        )
 
     bits = header.bits_per_sample
     samples = _to_16_bit(data_chunk, format_tag, bits, sample_size, dither)
@@ -197,7 +206,7 @@ def _read_loop(chunk: memoryview | None, sample_count: int) -> tuple[int, int] |
 
     loop = sampler.sample_loops[0]
     if not loop.start <= loop.end < sample_count:
-        raise FormatError(f"wav loop {loop.start}..{loop.end} is outside {sample_count} samples")
+        raise FormatError(f"wav loop {loop.start}..{loop.end} is outside {sample_count} samples", code="bad-value")
 
     return loop.start, loop.end + 1
 
@@ -391,7 +400,12 @@ def _samples_of(file: BinaryIO) -> _Samples:
     file.seek(0)
     head = file.read(riff.RIFF_HEADER_SIZE)
     if riff.form_type(head) != b"WAVE":
-        raise FormatError(f"expected RIFF form b'WAVE', got {head[riff.CHUNK_HEADER_SIZE :]!r}", offset=0)
+        raise FormatError(
+            f"expected RIFF form b'WAVE', got {head[riff.CHUNK_HEADER_SIZE :]!r}",
+            offset=0,
+            code="bad-magic",
+            where="the file header",
+        )
 
     position = riff.RIFF_HEADER_SIZE
     header = None
@@ -400,7 +414,7 @@ def _samples_of(file: BinaryIO) -> _Samples:
         file.seek(position)
         chunk = file.read(riff.CHUNK_HEADER_SIZE)
         if len(chunk) < riff.CHUNK_HEADER_SIZE:
-            raise FormatError("wav file has no b'data' chunk")
+            raise FormatError("wav file has no b'data' chunk", code="missing-section")
 
         chunk_id, size = chunk[: riff.CHUNK_ID_SIZE], int.from_bytes(chunk[riff.CHUNK_ID_SIZE :], "little")
         contents = position + riff.CHUNK_HEADER_SIZE
@@ -410,7 +424,9 @@ def _samples_of(file: BinaryIO) -> _Samples:
             fact = contents
         elif chunk_id == b"data":
             if header is None or not header.block_align:
-                raise FormatError("wav file has no b'fmt ' chunk before its samples", offset=position)
+                raise FormatError(
+                    "wav file has no b'fmt ' chunk before its samples", offset=position, code="missing-section"
+                )
 
             return _Samples(contents, size, header.block_align, header.bits_per_sample, fact)
 

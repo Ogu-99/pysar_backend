@@ -155,7 +155,9 @@ def _read_variable_length(data: bytes | memoryview, offset: int, base: int) -> t
     value = 0
     for _ in range(MAX_VARIABLE_LENGTH_SIZE):
         if offset >= len(data):
-            raise FormatError(f"missing variable-length byte in {len(data)} bytes of data", offset=base + offset)
+            raise FormatError(
+                f"missing variable-length byte in {len(data)} bytes of data", offset=base + offset, code="truncated"
+            )
 
         byte = data[offset]
         offset += 1
@@ -163,7 +165,7 @@ def _read_variable_length(data: bytes | memoryview, offset: int, base: int) -> t
         if not byte & MORE_BYTES:
             return value, offset
 
-    raise FormatError("variable-length integer exceeds 4 bytes", offset=base + offset)
+    raise FormatError("variable-length integer exceeds 4 bytes", offset=base + offset, code="bad-value")
 
 
 def read_midi(data: Buffer) -> MidiFile:
@@ -177,11 +179,21 @@ def read_midi(data: Buffer) -> MidiFile:
     data = data.cast("B") if data.c_contiguous else memoryview(data.tobytes())
     reader = BinaryReader(data, ByteOrder.BIG)
     if bytes(data[:CHUNK_ID_SIZE]) != b"MThd":
-        raise FormatError(f"expected MIDI signature b'MThd', got {bytes(data[:CHUNK_ID_SIZE])!r}", offset=0)
+        raise FormatError(
+            f"expected MIDI signature b'MThd', got {bytes(data[:CHUNK_ID_SIZE])!r}",
+            offset=0,
+            code="bad-magic",
+            where="the file header",
+        )
 
     header_size = reader.u32_at(CHUNK_ID_SIZE)
     if header_size < HEADER_SIZE:
-        raise FormatError(f"midi header size must be at least {HEADER_SIZE}, got {header_size}", offset=CHUNK_ID_SIZE)
+        raise FormatError(
+            f"midi header size must be at least {HEADER_SIZE}, got {header_size}",
+            offset=CHUNK_ID_SIZE,
+            code="bad-layout",
+            where="the file header",
+        )
 
     reader.view_at(CHUNK_HEADER_SIZE, header_size)
 
@@ -190,16 +202,18 @@ def read_midi(data: Buffer) -> MidiFile:
         raise UnsupportedError("midi format 2 uses independent tracks and is unsupported", offset=CHUNK_HEADER_SIZE)
 
     if file_format not in (FORMAT_SINGLE_TRACK, FORMAT_TRACKS):
-        raise FormatError(f"expected MIDI format 0 or 1, got {file_format}", offset=CHUNK_HEADER_SIZE)
+        raise FormatError(f"expected MIDI format 0 or 1, got {file_format}", offset=CHUNK_HEADER_SIZE, code="bad-value")
 
     if file_format == FORMAT_SINGLE_TRACK and track_count != 1:
-        raise FormatError(f"midi format 0 requires one track, got {track_count}", offset=CHUNK_HEADER_SIZE + 2)
+        raise FormatError(
+            f"midi format 0 requires one track, got {track_count}", offset=CHUNK_HEADER_SIZE + 2, code="bad-count"
+        )
 
     if division > MAX_DIVISION:
         raise UnsupportedError(f"midi division {division:#06x} uses unsupported SMPTE timing")
 
     if division == 0:
-        raise FormatError("midi division is 0 ticks per quarter note")
+        raise FormatError("midi division is 0 ticks per quarter note", code="bad-value")
 
     midi = MidiFile(division, [], file_format)
     offset = CHUNK_HEADER_SIZE + header_size
@@ -213,7 +227,9 @@ def read_midi(data: Buffer) -> MidiFile:
         offset = start + size
 
     if len(midi.tracks) != track_count:
-        raise FormatError(f"midi header declares {track_count} tracks, found {len(midi.tracks)}", offset=offset)
+        raise FormatError(
+            f"midi header declares {track_count} tracks, found {len(midi.tracks)}", offset=offset, code="bad-count"
+        )
 
     return midi
 
@@ -227,13 +243,15 @@ def _read_track(data: bytes, base: int) -> list[Event]:
         delta, offset = _read_variable_length(data, offset, base)
         tick += delta
         if offset >= len(data):
-            raise FormatError("missing MIDI event after delta time", offset=base + offset)
+            raise FormatError("missing MIDI event after delta time", offset=base + offset, code="truncated")
 
         status = data[offset]
         if status & STATUS_BIT:
             offset += 1
         elif running_status is None:
-            raise FormatError(f"midi data byte {status:#04x} has no running status", offset=base + offset)
+            raise FormatError(
+                f"midi data byte {status:#04x} has no running status", offset=base + offset, code="bad-value"
+            )
         else:
             status = running_status
 
@@ -249,15 +267,21 @@ def _read_track(data: bytes, base: int) -> list[Event]:
             offset += 1 if status & MESSAGE_MASK in ONE_DATA_BYTE else 2
             running_status = status
         else:
-            raise FormatError(f"system message {status:#04x} is not valid in a MIDI track", offset=base + start - 1)
+            raise FormatError(
+                f"system message {status:#04x} is not valid in a MIDI track", offset=base + start - 1, code="bad-value"
+            )
 
         if offset > len(data):
-            raise FormatError(f"midi event ends at {offset}, beyond track size {len(data)}", offset=base + start)
+            raise FormatError(
+                f"midi event ends at {offset}, beyond track size {len(data)}", offset=base + start, code="truncated"
+            )
 
         if status < SYSTEM_EXCLUSIVE:
             for index in range(start, offset):
                 if data[index] & STATUS_BIT:
-                    raise FormatError(f"expected MIDI data byte below 128, got {data[index]}", offset=base + index)
+                    raise FormatError(
+                        f"expected MIDI data byte below 128, got {data[index]}", offset=base + index, code="bad-value"
+                    )
 
         event = Event(tick, bytes([status]) + data[start:offset])
         events.append(event)

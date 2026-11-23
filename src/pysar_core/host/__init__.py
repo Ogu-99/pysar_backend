@@ -89,6 +89,8 @@ METHODS: dict[str, Callable[..., Any]] = {
     "sound.notes": sequence_methods.notes,
     "sound.duration": sound_methods.sound_duration,
     "sound.stream_tracks": sound_methods.stream_tracks,
+    "sound.stream_regions": sound_methods.stream_regions,
+    "sound.set_stream_regions": sound_methods.set_stream_regions,
     "sound.sequence_tracks": sound_methods.sequence_tracks,
     "sound.export_tracks": sound_methods.export_tracks,
     "sound.prerender": sound_methods.prerender,

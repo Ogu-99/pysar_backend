@@ -108,7 +108,7 @@ def is_sarc(data: Buffer) -> bool:
 
 def read(data: Buffer) -> Sarc:
     if not is_sarc(data):
-        raise FormatError("not a SARC: it doesn't start with SARC")
+        raise FormatError("not a SARC: it doesn't start with SARC", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data)
     reader.byte_order = reader.byte_order_at(BOM_OFFSET)
@@ -120,10 +120,10 @@ def read(data: Buffer) -> Sarc:
     name_table = _NameTableHeader.read(metadata, sfnt_offset)
 
     if name_table.magic != SFNT_MAGIC or name_table.header_size != SFNT_SIZE:
-        raise FormatError("the SARC lacks its SFNT", offset=sfnt_offset)
+        raise FormatError("the SARC lacks its SFNT", offset=sfnt_offset, code="missing-section", where="the SFNT")
 
     if header.reserved or name_table.reserved:
-        raise UnsupportedError("sarcs with reserved bytes that aren't zero aren't supported")
+        raise UnsupportedError("sarcs with reserved bytes that aren't zero aren't supported", code="bad-value")
 
     names, names_end = _read_names(metadata, sfnt_offset + SFNT_SIZE, nodes)
     files = _read_files(reader, nodes, names, header.data_offset, file_table.hash_key)
@@ -140,13 +140,23 @@ def read(data: Buffer) -> Sarc:
 def _read_header(reader: BinaryReader) -> _ArchiveHeader:
     header = _ArchiveHeader.read(reader, 0)
     if header.version != VERSION:
-        raise UnsupportedError(f"sarcs of version 0x{header.version:04X} aren't supported")
+        raise UnsupportedError(
+            f"sarcs of version 0x{header.version:04X} aren't supported", code="unknown-version", where="the file header"
+        )
 
     if header.header_size != HEADER_SIZE:
-        raise UnsupportedError(f"sarcs with a header of 0x{header.header_size:X} bytes aren't supported")
+        raise UnsupportedError(
+            f"sarcs with a header of 0x{header.header_size:X} bytes aren't supported",
+            code="bad-layout",
+            where="the file header",
+        )
 
     if header.file_size != reader.size:
-        raise FormatError(f"the SARC says it's {header.file_size} bytes, but has {reader.size}")
+        raise FormatError(
+            f"the SARC says it's {header.file_size} bytes, but has {reader.size}",
+            code="truncated" if header.file_size > reader.size else "bad-layout",
+            where="the file header",
+        )
 
     return header
 
@@ -154,7 +164,7 @@ def _read_header(reader: BinaryReader) -> _ArchiveHeader:
 def _read_file_table(reader: BinaryReader) -> _FileTable:
     table = _FileTable.read(reader, HEADER_SIZE)
     if table.magic != SFAT_MAGIC or table.header_size != SFAT_SIZE:
-        raise FormatError("the SARC lacks its SFAT", offset=HEADER_SIZE)
+        raise FormatError("the SARC lacks its SFAT", offset=HEADER_SIZE, code="missing-section", where="the SFAT")
 
     if any(left.name_hash > right.name_hash for left, right in pairwise(table.nodes)):
         raise UnsupportedError("sarc files are not sorted by name hash", offset=HEADER_SIZE + SFAT_SIZE)
@@ -170,7 +180,7 @@ def _read_files(
     for node, name in zip(nodes, names, strict=True):
         position = data_start + node.data_start
         if not end <= position <= data_start + node.data_end <= reader.size:
-            raise FormatError("the files of the SARC overlap or go past its end")
+            raise FormatError("the files of the SARC overlap or go past its end", code="bad-layout", where="the SFAT")
 
         if name is not None and name_hash(name, key) != node.name_hash:
             raise UnsupportedError(
@@ -216,7 +226,7 @@ def _read_names(reader: BinaryReader, names_start: int, nodes: list[_FileNode]) 
 
 def _check_zeros(reader: BinaryReader, start: int, end: int, where: str) -> None:
     if any(reader.view_at(start, end - start)):
-        raise UnsupportedError(f"nonzero SARC padding {where}")
+        raise UnsupportedError(f"nonzero SARC padding {where}", code="bad-value")
 
 
 def write(sarc: Sarc) -> bytes:

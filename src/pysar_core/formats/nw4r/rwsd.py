@@ -151,12 +151,22 @@ def read(data: Buffer) -> Rwsd:
 
     if WAVE_ARCHIVES.available_in(version):
         if header.header_size < HEADER_SIZE:
-            raise FormatError("the RWSD header needs room for DATA and WAVE section entries", offset=HEADER_SIZE_OFFSET)
+            raise FormatError(
+                "the RWSD header needs room for DATA and WAVE section entries",
+                offset=HEADER_SIZE_OFFSET,
+                code="bad-layout",
+                where="the file header",
+            )
 
         wave_entry_offset = FILE_HEADER_SIZE + size_of(BlockLocation)
         wave_location = BlockLocation.read(reader, wave_entry_offset)
         if wave_location.offset or wave_location.size:
-            raise FormatError("an absent WAVE section must have a zero offset and size", offset=wave_entry_offset)
+            raise FormatError(
+                "an absent WAVE section must have a zero offset and size",
+                offset=wave_entry_offset,
+                code="bad-value",
+                where="the file header",
+            )
 
     data_block = blocks[0]
     body = data_block.body

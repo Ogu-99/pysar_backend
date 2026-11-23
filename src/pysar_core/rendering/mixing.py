@@ -27,6 +27,10 @@ class MixRenderer(Renderer):
     def finished(self) -> bool:
         return self.lead.finished and all(part.finished for part in self.parts)
 
+    def take_time(self) -> None:
+        for renderer in (self.lead, *self.parts):
+            renderer.take_time()
+
     def play(self, loops: Loops, last_frame: int | None) -> Generator[bytes, None, LoopPass | None]:
         playing = self.lead.play(loops, last_frame)
         while True:

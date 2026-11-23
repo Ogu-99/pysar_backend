@@ -40,7 +40,9 @@ class WaveIdTable(Struct):
     def wave_id(self, index: int, offset: int) -> WaveId:
         if index >= len(self.wave_ids):
             raise FormatError(
-                f"wave ID index {index} is outside the table of {len(self.wave_ids)} entries", offset=offset
+                f"wave ID index {index} is outside the table of {len(self.wave_ids)} entries",
+                offset=offset,
+                code="bad-reference",
             )
 
         return replace(self.wave_ids[index])

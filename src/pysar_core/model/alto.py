@@ -25,7 +25,7 @@ NO_ARCHIVE_FILE = "alto collections have no archive file. Save them as a mod wit
 UNSUPPORTED = "alto collections don't support this edit"
 
 
-def load(archive: "SoundArchive", data: Buffer) -> None:
+def load(archive: "SoundArchive", data: Buffer, *, tolerant: bool = False) -> None:
     raise UnsupportedError("cannot open Alto resources as sound archives. Use open_audio_collection()")
 
 

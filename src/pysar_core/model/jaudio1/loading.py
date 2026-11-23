@@ -2,17 +2,19 @@
 
 load() builds the sound categories and resolves bank wave systems. Companion paths are declared here and populated
 later by companions.attach_companions(). Unsupported section layouts fail before an editable archive is returned.
+A tolerant load reads past banks and wave systems it can't parse and records a finding for each.
 """
 
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from pysar_core.binary import Buffer, view_of
-from pysar_core.errors import FormatError, UnsupportedError
+from pysar_core.errors import FormatError, PysarCoreError, UnsupportedError
 from pysar_core.formats import Detected, FileKind
 from pysar_core.formats.jaudio import aaf, barc, ibnk0, sound_table, stream_list, wsys
 from pysar_core.formats.jaudio.common import VERSION
 from pysar_core.model.files import SoundFile, WaveArchive
+from pysar_core.model.findings import Report, explain, record_findings
 from pysar_core.model.items import Bank
 from pysar_core.model.jaudio1.ids import engine_number, named_engine
 from pysar_core.model.jaudio1.layout import (
@@ -43,11 +45,12 @@ def declared(kind: FileKind) -> Detected:
     return Detected(magic, kind, family, Platform.GAMECUBE, VERSION.of(family), 0)
 
 
-def load(archive: "SoundArchive", data: Buffer) -> None:
+def load(archive: "SoundArchive", data: Buffer, *, tolerant: bool = False) -> None:
     """Fill a new archive from an AAF without reading companion files.
 
     Args:
         data: Contiguous buffers are borrowed. Keep them unchanged while the archive is open.
+        tolerant: Read past banks, wave systems and table records that can't be read. Each becomes a finding.
     """
     data = view_of(data).cast("B")
     init_data = aaf.read(data)
@@ -75,15 +78,18 @@ def load(archive: "SoundArchive", data: Buffer) -> None:
 
     layout.game = detect_game(Family.JAUDIO1, _clues(layout))
     layout.opened_size = len(data)
-    _Loader(archive, layout).fill()
+    report = Report(tolerant=tolerant)
+    _Loader(archive, layout, report).fill()
     record_layout(archive, layout)
     archive.target = loaded_target(archive, VERSION, file_versions(VERSION))
+    record_findings(archive, report.findings)
 
 
 class _Loader:
-    def __init__(self, archive: "SoundArchive", layout: Layout) -> None:
+    def __init__(self, archive: "SoundArchive", layout: Layout, report: Report) -> None:
         self.archive = archive
         self.layout = layout
+        self.report = report
         self.wave_systems: list[tuple[SoundFile, wsys.Wsys]] = []
         self.wave_archives: dict[str, WaveArchive] = {}
         self.streams: list[SoundFile] = []
@@ -95,7 +101,18 @@ class _Loader:
         for entry in init_data.entries(aaf.WAVE_SYSTEMS):
             system_data = aaf.wave_system_data(entry)
             file = SoundFile(system_data, declared=declared(FileKind.WAVE_SYSTEM))
-            system = wsys.read(system_data)
+            try:
+                system = wsys.read(system_data)
+            except PysarCoreError as error:
+                self.report.damage(
+                    error,
+                    "file-unreadable",
+                    f"{explain(error, 'A wave system')} Banks that use it can't play.",
+                    (file,),
+                    detail=str(error),
+                )
+                system = wsys.Wsys()
+
             self.wave_systems.append((file, system))
             for group in system.groups:
                 self.wave_archive(group.name)
@@ -110,7 +127,7 @@ class _Loader:
         layout = self.layout
         layout.bank_files = [(file, file.snapshot()) for file in banks]
         layout.system_files = [(file, file.snapshot()) for file, _ in self.wave_systems]
-        files = TableFiles(self.engine(), self.sequence, self.stream, named_engine(layout))
+        files = TableFiles(self.engine(), self.sequence, self.stream, named_engine(layout), self.report)
         loaded = load_table(self.layout.table, files, self.layout)
         archive.sounds = loaded.sounds
         archive.sound_sets = loaded.sound_sets
@@ -128,7 +145,15 @@ class _Loader:
         layout.stream_files = list(self.streams)
 
     def bank(self, file: SoundFile) -> Bank:
-        contents = ibnk0.read(file.data)
+        try:
+            contents = ibnk0.read(file.data)
+        except PysarCoreError as error:
+            bank = Bank(BANK_NAME.format(len(self.archive.banks)), file)
+            self.report.damage(
+                error, "file-unreadable", f"{explain(error, 'A bank')} It can't play.", (file, bank), detail=str(error)
+            )
+            return bank
+
         named = _wave_system_ids(contents)
         systems = [(system_file, system) for system_file, system in self.wave_systems if system.wsys_id in named]
         wave_archives = [self.wave_archive(group.name) for _, system in systems for group in system.groups]

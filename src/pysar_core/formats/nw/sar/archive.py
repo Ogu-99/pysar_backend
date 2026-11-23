@@ -24,7 +24,7 @@ from pysar_core.formats.nw.common import (
 )
 from pysar_core.formats.nw.sar.info import OPTION_STRING_ID, InfoBlock, has_prefetch_room, with_pointed_options
 from pysar_core.formats.nw.sar.strg import build_trie, read_strings, write_strings
-from pysar_core.formats.nw.sar.versions import PREFETCH_FILE_IDS, VERSIONS
+from pysar_core.formats.nw.sar.versions import PLATFORM_VERSIONS, PREFETCH_FILE_IDS, VERSIONS
 from pysar_core.formats.string_trie import StringTrie
 from pysar_core.platform import Family, Platform
 from pysar_core.versions import Version
@@ -59,7 +59,7 @@ class SoundArchive:
 
         if not 0 <= string_id < len(self.strings):
             count = len(self.strings)
-            raise FormatError(f"reference to string {string_id}, but there are only {count}")
+            raise FormatError(f"reference to string {string_id}, but there are only {count}", code="bad-reference")
 
         return self.strings[string_id]
 
@@ -70,7 +70,7 @@ ANY_CUT = 0xFFFFFFFF
 def read(data: Buffer) -> SoundArchive:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND, unstored=ANY_CUT)
-    header.require_version(VERSIONS)
+    header.require_version(PLATFORM_VERSIONS)
     check_block_types(header, BLOCK_TYPES)
     archive = SoundArchive(platform=header.platform, version=header.version)
 

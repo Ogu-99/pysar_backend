@@ -1,18 +1,20 @@
 """Adapt 3DS and Wii U sound files to the shared sound API.
 
 The family registry uses this module for newer NintendoWare banks and streams. WaveIdWaves resolves archive references
-lazily and preserves the bank's wave-table numbering.
+lazily and preserves the bank's wave-table numbering. A standalone ADTS file (aac.AdtsFile) plays as a stream without a
+loop, after NintendoWare's encoder delay. A standalone Nintendo Opus file (nxopus.OpusFile) plays as a stream with the
+loop its context chunk gives.
 """
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 
 from pysar_core.binary import Buffer
-from pysar_core.codec import dsp_adpcm
+from pysar_core.codec import aac, dsp_adpcm
 from pysar_core.codec.audio import Audio
 from pysar_core.codec.nw import decode_stream, decode_wave, encode_wave, wave_loop
 from pysar_core.errors import RenderError, UnsupportedError, WriteError
-from pysar_core.formats import FileKind
+from pysar_core.formats import FileKind, nxopus
 from pysar_core.formats.nw import bnk, seq, stm, war, wav, wsd
 from pysar_core.formats.nw.bnk import table_parts
 from pysar_core.formats.nw.common import (
@@ -43,7 +45,7 @@ from pysar_core.sounds.banks import (
     zones_of,
 )
 from pysar_core.sounds.programs import check_bank_programs, stored_at
-from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamSummary, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData, WaveSoundEntry
 from pysar_core.sounds.waves import DSP_ADPCM, FileWaves, WaveReference, Waves, WaveSummary, check_loop
 
@@ -60,7 +62,9 @@ class CwavWaves(FileWaves[wav.Wave]):
 def _summary(wave: wav.Wave) -> WaveSummary:
     info = wave.info
     channels = len(info.channels)
-    return WaveSummary(info.sample_rate, info.loop_end, channels, info.looped)
+    loop = wave_loop(info)
+    loop_start = None if loop is None else loop[0]
+    return WaveSummary(info.sample_rate, info.loop_end, channels, loop_start=loop_start)
 
 
 class WaveIdWaves:
@@ -463,11 +467,29 @@ def write_sequence(sequence: AnySequence, target: Target) -> bytes:
     return seq.write(seq.Sequence(code, labels, platform, version))
 
 
-def stream_of(stream: stm.Stream) -> Stream:
+LooseStream = stm.Stream | aac.AdtsFile | nxopus.OpusFile
+
+
+def stream_of(stream: LooseStream) -> Stream:
+    if isinstance(stream, aac.AdtsFile):
+        audio = aac.decode(stream.data, aac.NINTENDOWARE_ENCODER_DELAY)
+        return Stream(audio, stereo_pairs(audio.channel_count))
+
+    if isinstance(stream, nxopus.OpusFile):
+        opus = nxopus.read(stream.data)
+        audio = nxopus.decode(opus, sample_count=nxopus.sample_count(opus))
+        return Stream(audio, stereo_pairs(audio.channel_count))
+
     return Stream(decode_stream(stream), stream_tracks(stream))
 
 
-def stream_tracks(stream: stm.Stream) -> list[StreamTrack]:
+def stream_tracks(stream: LooseStream) -> list[StreamTrack]:
+    if isinstance(stream, aac.AdtsFile):
+        return stereo_pairs(aac.info(stream.data).channel_count)
+
+    if isinstance(stream, nxopus.OpusFile):
+        return stereo_pairs(nxopus.read_header(stream.data).channels)
+
     if stream.tracks is None:
         return stereo_pairs(len(stream.channels))
 
@@ -494,7 +516,21 @@ def keep_channels(stream: stm.Stream, channels: Sequence[int]) -> stm.Stream:
     return stm.keep_channels(stream, channels)
 
 
-def stream_timing(stream: stm.Stream) -> StreamTiming:
+def stream_timing(stream: LooseStream) -> StreamTiming:
+    if isinstance(stream, aac.AdtsFile):
+        found = aac.info(stream.data, aac.NINTENDOWARE_ENCODER_DELAY)
+        return StreamTiming(found.sample_rate, found.sample_count, None)
+
+    if isinstance(stream, nxopus.OpusFile):
+        opus = nxopus.read(stream.data)
+        return StreamTiming(nxopus.RATE, nxopus.sample_count(opus), opus.loop)
+
     info = stream.info
     loop = (info.loop_start, info.frame_count) if info.is_loop else None
     return StreamTiming(info.sample_rate, info.frame_count, loop)
+
+
+def stream_summary(data: Buffer) -> StreamSummary:
+    # stm.read() reads the headers and only takes views of the samples
+    stream = stm.read(data)
+    return StreamSummary(stream_timing(stream), len(stream_tracks(stream)), len(stream.regions))

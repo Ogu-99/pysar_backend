@@ -5,6 +5,7 @@ companion folders or external group containers. Cached parsed data and decoded c
 """
 
 from .files import file_data as file_data
+from .files import stored_contents as stored_contents
 from .files import stored_file_data as stored_file_data
 from .instruments import bank_of as bank_of
 from .instruments import copy_instruments_of as copy_instruments_of
@@ -25,6 +26,7 @@ from .sequences import own_code_of as own_code_of
 from .sequences import placed_code_of as placed_code_of
 from .sequences import placed_sequence_of as placed_sequence_of
 from .sequences import sequence_of as sequence_of
+from .streams import aac_encoder_delay as aac_encoder_delay
 from .streams import stream_of as stream_of
 from .streams import stream_timing as stream_timing
 from .streams import stream_tracks as stream_tracks

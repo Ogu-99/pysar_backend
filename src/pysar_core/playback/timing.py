@@ -86,11 +86,14 @@ def duration(
         if entry.wave is None:
             return Duration(0.0)
 
-        audio = data.waves.audio(entry.wave)
-        rate = audio.sample_rate * entry.pitch
-        timed = _timed(audio.sample_count, rate, audio.loop)
+        # The header says how long the wave plays. Decoding the wave for that
+        # takes most of the time of timing a game's wave sounds.
+        wave = data.waves.summary(entry.wave)
+        rate = wave.sample_rate * entry.pitch
+        played = None if wave.loop_start is None else (wave.loop_start, wave.sample_count)
+        timed = _timed(wave.sample_count, rate, played)
         clock = SOUND_SYSTEMS[opened_source.family].envelope_seconds
-        loop = note_loop(audio, entry.pitch, entry.envelope, envelope_seconds=clock)
+        loop = note_loop(wave, entry.pitch, entry.envelope, envelope_seconds=clock)
         return _settled(timed, loop)
 
     if isinstance(sound, StreamSound):
@@ -108,6 +111,7 @@ def timed_performance(
     directory: ExternalFiles | StrPath | None = None,
     variation: Variation | None = None,
     voices: Callable[[Banks], VoiceModel] | None = None,
+    performer: Callable[[SequencePlayer], Performance] = perform,
 ) -> tuple[Duration, Performance | None]:
     """Return a duration and the sequence performance used to measure it.
 
@@ -116,6 +120,10 @@ def timed_performance(
     Args:
         voices: Build a voice model from the sound's banks for the initial sequence pass.
             Later timing analysis uses the original banks.
+        performer: Plays the initial sequence pass in place of perform(). It
+            has to return what perform(player) would return. Pass one to watch
+            the player while it plays. A performer may raise to give up the
+            timing. Later timing analysis plays its own players with perform().
     """
     opened_source = opened(source)
     if isinstance(opened_source, SoundArchive):
@@ -125,7 +133,7 @@ def timed_performance(
             and multi_parts(opened_source, sound) is None
             and not is_se_engine(opened_source, sound)
         ):
-            return _sequence_duration(opened_source, sound, variation or OWN_WAY, voices)
+            return _sequence_duration(opened_source, sound, variation or OWN_WAY, voices, performer)
 
     return duration(opened_source, name, directory=directory, variation=variation), None
 
@@ -135,13 +143,14 @@ def _sequence_duration(
     sound: SequenceSound,
     variation: Variation = OWN_WAY,
     voices: Callable[[Banks], VoiceModel] | None = None,
+    performer: Callable[[SequencePlayer], Performance] = perform,
 ) -> tuple[Duration, Performance]:
     banks = sequences.banks_of(archive, sound)
     voice_model = banks if voices is None else voices(banks)
     player = sequences.sequence_player(archive, sound, variation, voices=voice_model)
 
     with file_values():
-        performance = perform(player)
+        performance = performer(player)
 
     timing = _played_duration(archive, sound, variation, banks, player, performance)
 
@@ -189,6 +198,12 @@ def _played_duration(
 
     end = performance.end
     if end is None:
+        return Duration(None)
+
+    # A sequence that waits for the game without a wait command hangs the
+    # player, like Pikmin 2's music that the game conducts. When it played no
+    # note before, the time the player gave up says nothing about its length.
+    if end.reason is EndReason.HUNG and not any(isinstance(event, NoteOn) for event in performance.events):
         return Duration(None)
 
     if end.reason in HOLDING_ENDS and performance.held:
@@ -307,11 +322,16 @@ def _loop_of(banks: Banks, note: NoteOn, events: list[Event], system: SoundSyste
     if system.jaudio_voices and instrument.oscillators is not None:
         settled = settle_of(instrument, note)
 
-    audio = bank.wave(instrument.wave)
+    # Decoded audio of every held note would fill the decoded-wave budget of
+    # a process that only times sounds.
+    wave = bank.summary(instrument.wave)
+    if not wave.channel_count:
+        return None
+
     envelope = note_envelope(note, instrument)
     pitch = note_pitch(instrument, note.key)
     clock = system.envelope_seconds
-    loop = note_loop(audio, pitch, envelope, settled=settled, envelope_seconds=clock)
+    loop = note_loop(wave, pitch, envelope, settled=settled, envelope_seconds=clock)
     since, key = _frame_start(note.time, system), note.key
     for event in events:
         if loop is None:

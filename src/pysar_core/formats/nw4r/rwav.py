@@ -226,7 +226,7 @@ def read(data: Buffer) -> Rwav:
 
     if info_block.body + info.data_location != data_block.offset:
         location = info_block.body + offset_of(WaveInfo, "data_location")
-        raise FormatError("the data location doesn't point at the DATA block", offset=location)
+        raise FormatError("the data location doesn't point at the DATA block", offset=location, code="bad-offset")
 
     sample_size = data_block.size - BLOCK_HEADER_SIZE
     sample_data = reader.view_at(data_block.body, sample_size)

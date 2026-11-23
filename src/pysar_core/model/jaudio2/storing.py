@@ -133,6 +133,9 @@ class _TableBuilder:
         if layout.stream_table is not None:
             self.stream_files = []
 
+        # uses_items() looks through every record. Asked once per sound, Galaxy 2's table took ~5 s to build.
+        self._uses_items: dict[int, bool] = {}
+
         self.music_ids: dict[int, list[int]] = {}
         self.stored_sounds: list[Sound] = []
         self.stored_players: list[Player] = []
@@ -265,7 +268,10 @@ class _TableBuilder:
         priority = self._fitting(sound, "player_priority", BYTE_MAX)
         volume = self._fitting(sound, "volume", BYTE_MAX)
         record: bst.Sound | None = None
-        if table_items.uses_items(self.layout, section):
+        uses_items = self._uses_items.get(id(section))
+        if uses_items is None:
+            uses_items = self._uses_items[id(section)] = table_items.uses_items(self.layout, section)
+        if uses_items:
             switches = self._fitting(sound, "game_switches", table_items.U32_MAX)
             record = self._item(sound, section, sound_set, sound_id)
             if record is not None:

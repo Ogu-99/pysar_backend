@@ -213,13 +213,18 @@ Chunks = list[riff.Chunk]
 
 def read_dls(data: Buffer) -> Collection:
     if riff.form_type(data) != b"DLS ":
-        raise FormatError(f"expected RIFF form b'DLS ', got {riff.form_type(data)!r}", offset=0)
+        raise FormatError(
+            f"expected RIFF form b'DLS ', got {riff.form_type(data)!r}",
+            offset=0,
+            code="bad-magic",
+            where="the file header",
+        )
 
     chunks = list(riff.riff_chunks(data))
     found = riff.by_id(chunks)
     lists = _lists(chunks)
     if b"lins" not in lists or b"wvpl" not in lists or b"ptbl" not in found:
-        raise FormatError("dls file requires b'lins' and b'wvpl' lists plus a b'ptbl' chunk")
+        raise FormatError("dls file requires b'lins' and b'wvpl' lists plus a b'ptbl' chunk", code="missing-section")
 
     waves = _read_waves(found[b"ptbl"], lists[b"wvpl"])
     instruments = [_read_instrument(items) for form, items in _sublists(lists[b"lins"]) if form == b"ins "]
@@ -227,7 +232,8 @@ def read_dls(data: Buffer) -> Collection:
         for region in instrument.regions:
             if region.wave >= len(waves):
                 raise FormatError(
-                    f"instrument {instrument.name!r} references wave {region.wave}, have {len(waves)} waves"
+                    f"instrument {instrument.name!r} references wave {region.wave}, have {len(waves)} waves",
+                    code="bad-reference",
                 )
 
     info = riff.by_id(lists.get(b"INFO", []))
@@ -255,10 +261,11 @@ def _read_waves(pool_table: memoryview, pool: Chunks) -> list[Wave]:
     header = _PoolTable.read(reader, 0)
     if not size_of(_PoolTable) <= header.size <= len(pool_table):
         raise FormatError(
-            f"dls pool table header size {header.size} is outside {size_of(_PoolTable)}..{len(pool_table)}"
+            f"dls pool table header size {header.size} is outside {size_of(_PoolTable)}..{len(pool_table)}",
+            code="bad-layout",
         )
     if header.size + header.cues * CUE_SIZE > len(pool_table):
-        raise FormatError(f"dls pool table has {header.cues} cues beyond its {len(pool_table)} bytes")
+        raise FormatError(f"dls pool table has {header.cues} cues beyond its {len(pool_table)} bytes", code="bad-count")
 
     starts: dict[int, Chunks] = {}
     offset = 0
@@ -275,7 +282,7 @@ def _read_waves(pool_table: memoryview, pool: Chunks) -> list[Wave]:
     for cue in range(header.cues):
         start = reader.u32_at(header.size + cue * CUE_SIZE)
         if start not in starts:
-            raise FormatError(f"dls cue {cue} points to offset {start}, expected a wave boundary")
+            raise FormatError(f"dls cue {cue} points to offset {start}, expected a wave boundary", code="bad-offset")
 
         waves.append(_read_wave(starts[start]))
 
@@ -285,7 +292,7 @@ def _read_waves(pool_table: memoryview, pool: Chunks) -> list[Wave]:
 def _read_wave(items: Chunks) -> Wave:
     found = riff.by_id(items)
     if b"fmt " not in found or b"data" not in found:
-        raise FormatError("dls wave requires both b'fmt ' and b'data' chunks")
+        raise FormatError("dls wave requires both b'fmt ' and b'data' chunks", code="missing-section")
 
     channels, sample_rate = wav.read_samples(found[b"fmt "], found[b"data"])
     sample = _read_sample(found[b"wsmp"]) if b"wsmp" in found else None
@@ -295,7 +302,7 @@ def _read_wave(items: Chunks) -> Wave:
 def _read_instrument(items: Chunks) -> Instrument:
     found = riff.by_id(items)
     if b"insh" not in found:
-        raise FormatError("dls instrument has no b'insh' header")
+        raise FormatError("dls instrument has no b'insh' header", code="missing-section")
 
     header = _InstrumentHeader.read(BinaryReader(found[b"insh"], ByteOrder.LITTLE), 0)
     lists = _lists(items)
@@ -318,7 +325,7 @@ def _read_instrument(items: Chunks) -> Instrument:
 def _read_region(items: Chunks) -> Region:
     found = riff.by_id(items)
     if b"rgnh" not in found or b"wlnk" not in found:
-        raise FormatError("dls region requires a b'rgnh' header and b'wlnk' wave link")
+        raise FormatError("dls region requires a b'rgnh' header and b'wlnk' wave link", code="missing-section")
 
     header = _RegionHeader.read(BinaryReader(found[b"rgnh"], ByteOrder.LITTLE), 0)
     link = _WaveLink.read(BinaryReader(found[b"wlnk"], ByteOrder.LITTLE), 0)
@@ -326,7 +333,9 @@ def _read_region(items: Chunks) -> Region:
     velocities = range(header.velocity_low, header.velocity_high + 1)
     for label, values in (("keys", keys), ("velocities", velocities)):
         if not values or values.stop > MAX_KEY + 1:
-            raise FormatError(f"dls region {label} {values.start}..{values.stop - 1} are outside 0..{MAX_KEY}")
+            raise FormatError(
+                f"dls region {label} {values.start}..{values.stop - 1} are outside 0..{MAX_KEY}", code="bad-value"
+            )
 
     sample = _read_sample(found[b"wsmp"]) if b"wsmp" in found else None
     return Region(
@@ -348,7 +357,8 @@ def _read_sample(contents: memoryview) -> WaveSample:
     header = _WaveSampleHeader.read(reader, 0)
     if not size_of(_WaveSampleHeader) <= header.size <= len(contents):
         raise FormatError(
-            f"dls wsmp header size {header.size} is outside {size_of(_WaveSampleHeader)}..{len(contents)}"
+            f"dls wsmp header size {header.size} is outside {size_of(_WaveSampleHeader)}..{len(contents)}",
+            code="bad-layout",
         )
 
     sample = WaveSample(header.unity_note, header.fine_tune, header.attenuation)
@@ -376,9 +386,14 @@ def _read_articulation(lists: dict[bytes, Chunks]) -> list[Connection] | None:
         header = _ConnectionList.read(reader, 0)
         block_size = size_of(Connection)
         if not size_of(_ConnectionList) <= header.size <= len(contents):
-            raise FormatError(f"dls articulation header size {header.size} is outside 8..{len(contents)}")
+            raise FormatError(
+                f"dls articulation header size {header.size} is outside 8..{len(contents)}", code="bad-layout"
+            )
         if header.size + header.connections * block_size > len(contents):
-            raise FormatError(f"dls articulation has {header.connections} connections beyond its {len(contents)} bytes")
+            raise FormatError(
+                f"dls articulation has {header.connections} connections beyond its {len(contents)} bytes",
+                code="bad-count",
+            )
 
         connections += [
             Connection.read(reader, header.size + index * block_size) for index in range(header.connections)

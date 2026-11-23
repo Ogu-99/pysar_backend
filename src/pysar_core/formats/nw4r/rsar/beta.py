@@ -274,7 +274,7 @@ def _from_beta_file(file: _BetaFileInfo, groups: list[GroupInfo]) -> FileInfo:
     stored = [position for position in file.positions if isinstance(position, FilePos)]
     if paths:
         if stored or len(paths) > 1:
-            raise FormatError("an external file has positions in groups as well")
+            raise FormatError("an external file has positions in groups as well", code="bad-layout")
 
         return FileInfo(ext_file_path=paths[0], file_pos_table=[])
 
@@ -289,11 +289,15 @@ def _from_beta_file(file: _BetaFileInfo, groups: list[GroupInfo]) -> FileInfo:
 
 def _item_at(groups: list[GroupInfo], position: FilePos) -> GroupItemInfo:
     if position.group_id >= len(groups):
-        raise FormatError(f"a file is stored in group {position.group_id}, but there are only {len(groups)}")
+        raise FormatError(
+            f"a file is stored in group {position.group_id}, but there are only {len(groups)}", code="bad-reference"
+        )
 
     items = groups[position.group_id].items
     if position.index >= len(items):
-        raise FormatError(f"file position {position.index} is outside the group of {len(items)} items")
+        raise FormatError(
+            f"file position {position.index} is outside the group of {len(items)} items", code="bad-reference"
+        )
 
     return items[position.index]
 

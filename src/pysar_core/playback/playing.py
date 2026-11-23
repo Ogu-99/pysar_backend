@@ -36,6 +36,7 @@ def render(
     directory: ExternalFiles | StrPath | None = None,
     tracks: Collection[int] | None = None,
     variation: Variation | None = None,
+    part: tuple[int, int] | None = None,
 ) -> Audio:
     """Collect rendered audio or decode a standalone file.
 
@@ -48,17 +49,26 @@ def render(
         tail_seconds: Time allowed for archive sounds to decay after playback stops.
         directory: External-file lookup override. None uses the archive's search paths.
         tracks: Track indexes to retain. None keeps every track.
+        part: An archive stream sound's (start, end) samples to render alone (renderers.renderer_for()).
     """
     opened_source = opened(source)
     if not isinstance(opened_source, SoundArchive):
         if variation is not None:
             raise UnsupportedError("variations require an archive sequence sound")
 
+        if part is not None:
+            raise UnsupportedError("parts require an archive stream sound")
+
         stream = stream_of(opened_source, name)
         return stream.audio if tracks is None else track_audio(stream, tracks)
 
     renderer = renderer_for(
-        opened_source, find_sound(opened_source, name), directory=directory, tracks=tracks, variation=variation
+        opened_source,
+        find_sound(opened_source, name),
+        directory=directory,
+        tracks=tracks,
+        variation=variation,
+        part=part,
     )
     return render_to_end(renderer, loops=loops, max_seconds=max_seconds, tail_seconds=tail_seconds)
 
@@ -81,7 +91,9 @@ def render_to_wav(
     duration limits follow render().
     """
     renderer = renderer_for(archive, sound, directory=directory, tracks=tracks, variation=variation)
-    rendering = Rendering(renderer, loops=loops, max_seconds=max_seconds, tail_seconds=tail_seconds)
+    rendering = Rendering(
+        renderer, loops=loops, max_seconds=max_seconds, tail_seconds=tail_seconds, unhurried=True
+    )
     writer = WavWriter(file, CHANNELS, renderer.system.output_rate)
     for piece in rendering:
         writer.write(piece)

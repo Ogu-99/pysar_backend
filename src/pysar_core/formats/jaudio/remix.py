@@ -63,7 +63,7 @@ class Brs:
 def read(data: Buffer) -> Brs:
     reader = BinaryReader(data, ByteOrder.BIG)
     if reader.size < COUNT_SIZE:
-        raise FormatError("the BRS is shorter than its header")
+        raise FormatError("the BRS is shorter than its header", code="truncated", where="the file header")
 
     count = reader.u32_at(0)
     remix = Brs()
@@ -114,7 +114,7 @@ def _melody_bytes(melody: RemixMelody) -> bytes:
     ]
     for track in melody.tracks:
         if len(track.keys) != melody.note_count:
-            raise FormatError("every track of a remix melody has a key per note")
+            raise FormatError("every track of a remix melody has a key per note", code="bad-count")
 
         parts.append(track.instrument.to_bytes(4, "big"))
         for key in track.keys:

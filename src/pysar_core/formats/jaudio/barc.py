@@ -52,12 +52,12 @@ class Barc:
         seen = set()
         while self.entries[index].is_alias:
             if index in seen:
-                raise FormatError(f"entry {index} of the BARC is an alias of itself")
+                raise FormatError(f"entry {index} of the BARC is an alias of itself", code="bad-reference")
 
             seen.add(index)
             index = self.entries[index].alias
             if index >= len(self.entries):
-                raise FormatError(f"the BARC has no entry {index} to alias")
+                raise FormatError(f"the BARC has no entry {index} to alias", code="bad-reference")
 
         return index
 
@@ -68,7 +68,7 @@ def is_barc(data: Buffer) -> bool:
 
 def read(data: Buffer) -> Barc:
     if not is_barc(data):
-        raise FormatError("not a BARC: it doesn't start with BARC----")
+        raise FormatError("not a BARC: it doesn't start with BARC----", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     header = BarcHeader.read(reader, 0)
@@ -80,7 +80,7 @@ def read(data: Buffer) -> Barc:
 
     padding = reader.view_at(end, reader.size - end)
     if reader.size != align_up(end, ALIGNMENT) or any(padding):
-        raise UnsupportedError("barcs with data after their entries aren't supported", offset=end)
+        raise UnsupportedError("barcs with data after their entries aren't supported", offset=end, code="bad-layout")
 
     for index in range(len(barc.entries)):
         barc.real_index(index)
@@ -99,14 +99,16 @@ def read_archive(barc: Barc, data: Buffer) -> list[memoryview | None]:
             continue
 
         if entry.offset != position or entry.size % ALIGNMENT:
-            raise UnsupportedError(f"entry {index} of the BARC is mispositioned")
+            raise UnsupportedError(f"entry {index} of the BARC is mispositioned", code="bad-layout")
 
         reader.check(entry.offset, entry.size)
         sequences.append(reader.view_at(entry.offset, entry.size))
         position += entry.size
 
     if position != reader.size:
-        raise UnsupportedError("sequence archives with data after their sequences aren't supported", offset=position)
+        raise UnsupportedError(
+            "sequence archives with data after their sequences aren't supported", offset=position, code="bad-layout"
+        )
 
     return sequences
 
@@ -115,7 +117,7 @@ def _check_alias(barc: Barc, index: int) -> None:
     entry = barc.entries[index]
     real = barc.entries[barc.real_index(index)]
     if (entry.name, entry.offset, entry.size) != (real.name, real.offset, real.size):
-        raise UnsupportedError(f"barc alias entry {index} has its own data offset")
+        raise UnsupportedError(f"barc alias entry {index} has its own data offset", code="bad-layout")
 
 
 def sequence_data(barc: Barc, data: Buffer, index: int) -> memoryview:

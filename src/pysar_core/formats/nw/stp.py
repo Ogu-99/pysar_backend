@@ -2,13 +2,20 @@
 
 read() loads the stream metadata and available prefetch blocks. write() serializes those cached blocks.
 The companion STM file supplies the remainder of the audio.
+
+Samples are read where their references point, like the game reads them. Writing places them right after the table.
+
+A prefetch file repeats its stream's StreamSoundInfo with the layout of a stream version. The 3DS and the Wii U use one
+layout each. nn::atk's StreamSoundPrefetchFileReader reads Switch versions 0.1 to 0.5.2. It copies the StreamSoundInfo
+whole, takes regions from a REGN block from version 0.3 and compares the stream's checksum from 0.4. read() tells the
+Switch layout from the size the StreamSoundInfo takes. No Switch prefetch file has been checked against these rules.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, align_up
 from pysar_core.binary.structs import Reserved, Struct, offset_of, size_of, u32
-from pysar_core.errors import UnsupportedError
+from pysar_core.errors import UnsupportedError, WriteError
 from pysar_core.formats.nw.common import (
     BLOCK_HEADER_SIZE,
     NULL_TYPE,
@@ -16,6 +23,7 @@ from pysar_core.formats.nw.common import (
     ElementType,
     FileHeader,
     Reference,
+    SizedReference,
     block_body,
     check_block_types,
     check_padding,
@@ -28,22 +36,40 @@ from pysar_core.formats.nw.fields import Table
 from pysar_core.formats.nw.stm import (
     DetailChannelInfo,
     InfoBlock,
+    RegionInfo,
     StreamSoundInfo,
     TrackInfo,
     read_info_block,
+    read_regions,
+    stored_info_size,
     write_info_block,
+    write_regions,
 )
 from pysar_core.platform import Family, Platform
-from pysar_core.versions import Version, VersionRange, by_family
+from pysar_core.versions import Feature, Version, VersionRange, by_platform, family_versions
 
 KIND = "STP"
-VERSIONS = by_family(
-    {Family.CTR: VersionRange(Version(0, 1), Version(0, 2, 2)), Family.CAFE: VersionRange(Version(0, 1), Version(0, 1))}
+PLATFORM_VERSIONS = by_platform(
+    {
+        Family.CTR: VersionRange(Version(0, 1), Version(0, 2, 2)),
+        Family.CAFE: VersionRange(Version(0, 1), Version(0, 1)),
+    },
+    switch=VersionRange(Version(0, 1), Version(0, 5, 2)),
 )
+VERSIONS = family_versions(PLATFORM_VERSIONS)
 
-STREAM_VERSIONS = {Platform.THREE_DS: Version(2, 3, 1), Platform.WII_U: Version(0, 3)}
+# The stream layout of the StreamSoundInfo, and the one new Switch files get
+STREAM_VERSIONS = {Platform.THREE_DS: Version(2, 3, 1), Platform.WII_U: Version(0, 3), Platform.SWITCH: Version(0, 5)}
 
-BLOCK_TYPES = (ElementType.STM_INFO_BLOCK, ElementType.STM_PREFETCH_DATA_BLOCK)
+# Switch layouts by the bytes the StreamSoundInfo takes: without the original loop, with it and with the checksum too
+SWITCH_STREAM_LAYOUTS = {0x44: Version(0, 3), 0x4C: Version(0, 4), 0x50: Version(0, 5)}
+
+REGIONS = Feature("regions", since={Family.CAFE: Version(0, 3)})
+# The game plays the prefetch file only when its checksum is the stream's (stm.CHECKSUM)
+CHECKSUM = Feature("the checksum of the stream", since={Family.CAFE: Version(0, 4)})
+
+# Where the REGN block goes isn't known from a file. The order of the stream's blocks is the likeliest.
+BLOCK_TYPES = (ElementType.STM_INFO_BLOCK, ElementType.STM_REGION_BLOCK, ElementType.STM_PREFETCH_DATA_BLOCK)
 
 SAMPLE_ALIGNMENT = 0x20
 
@@ -89,6 +115,11 @@ class PrefetchStream:
     sample_headers: bool = False
     platform: Platform = Platform.THREE_DS
     version: Version = VERSIONS[Family.CTR].newest
+    regions: list[RegionInfo] = field(default_factory=list)
+    # The stream layout of info. None takes the platform's (STREAM_VERSIONS).
+    stream_version: Version | None = None
+    # The file stored samples away from the table, where write() doesn't put them.
+    moved_samples: bool = False
 
 
 def _layout(table: int, sizes: list[int], *, headers: bool) -> list[tuple[int, Reference]]:
@@ -117,28 +148,60 @@ def _stream_version(platform: Platform) -> Version:
     return of_platform(STREAM_VERSIONS, platform).of(family_of(platform))
 
 
-def read(data: Buffer) -> PrefetchStream:
+def _stored_stream_version(reader: BinaryReader, block: SizedReference, platform: Platform) -> Version | None:
+    """Return the Switch layout the StreamSoundInfo has, None on other platforms. Each of those has one."""
+    if platform is not Platform.SWITCH:
+        return None
+
+    size = stored_info_size(reader, block)
+    version = SWITCH_STREAM_LAYOUTS.get(size or 0)
+    if version is None:
+        raise UnsupportedError(f"prefetch StreamSoundInfos of {size} bytes aren't supported", offset=block.offset)
+
+    return version.of(Family.CAFE)
+
+
+def read(data: Buffer, *, as_version: Version | None = None) -> PrefetchStream:
+    """Parse a prefetch file.
+
+    Args:
+        as_version: Read with this supported version's layout whatever the header says. The result has this version.
+            None requires a supported version in the header.
+
+    Raises:
+        UnsupportedError: If the version isn't supported.
+    """
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND)
-    header.require_version(VERSIONS)
+    if as_version is not None:
+        header.version = as_version
+
+    header.require_version(PLATFORM_VERSIONS)
     check_block_types(header, BLOCK_TYPES)
     info_block = header.require_block(ElementType.STM_INFO_BLOCK)
     prefetch_block = header.require_block(ElementType.STM_PREFETCH_DATA_BLOCK)
 
-    stream_version = _stream_version(header.platform)
+    stored_version = _stored_stream_version(reader, info_block, header.platform)
+    stream_version = stored_version or _stream_version(header.platform)
     info, tracks, channels = read_info_block(reader, info_block, stream_version)
+    regions = []
+    # Older prefetch files copy the region count of their stream without its regions
+    if REGIONS.available_in(header.version):
+        regions = read_regions(reader, header.find_block(ElementType.STM_REGION_BLOCK), info, stream_version)
     reader = block_body(reader, prefetch_block, "PDAT")
     table = 0
     sample_headers = _has_sample_headers(reader, table)
+    moved = False
     if sample_headers:
-        prefetches = _read_headered_prefetches(reader, table)
-    else:
-        prefetches = _read_prefetches(reader, table)
+        headered = _read_headered_prefetches(reader, table)
+        if headered is None:
+            raise UnsupportedError(
+                "pdat blocks whose samples don't follow the table aren't supported", offset=prefetch_block.offset
+            )
 
-    if prefetches is None:
-        raise UnsupportedError(
-            "pdat blocks whose samples don't follow the table aren't supported", offset=prefetch_block.offset
-        )
+        prefetches = headered
+    else:
+        prefetches, moved = _read_prefetches(reader, table)
 
     return PrefetchStream(
         info=info,
@@ -148,6 +211,9 @@ def read(data: Buffer) -> PrefetchStream:
         sample_headers=sample_headers,
         platform=header.platform,
         version=header.version,
+        moved_samples=moved,
+        regions=regions,
+        stream_version=stored_version,
     )
 
 
@@ -163,23 +229,35 @@ def _has_sample_headers(reader: BinaryReader, table: int) -> bool:
     return reference.resolve(first_entry) == headers
 
 
-def _read_prefetches(reader: BinaryReader, table: int) -> list[Prefetch] | None:
+def _read_prefetches(reader: BinaryReader, table: int) -> tuple[list[Prefetch], bool]:
+    """Read the samples where the table points.
+
+    Returns:
+        The prefetches and whether any samples lie away from where write() places them.
+    """
     entries = _PrefetchDataBlockBody.read(reader, table).prefetch_data_table
     sizes = [entry.prefetch_size for entry in entries]
     layout = _layout(table, sizes, headers=False)
     references = [reference for _, reference in layout]
-    if [entry.prefetch_sample for entry in entries] != references:
-        return None
+    if [entry.prefetch_sample for entry in entries] == references:
+        if layout:
+            first_sample, _ = layout[0]
+            table_end = _table_end(table, len(entries), _PrefetchData)
+            check_padding(reader, table_end, first_sample)
 
-    if layout:
-        first_sample, _ = layout[0]
-        table_end = _table_end(table, len(entries), _PrefetchData)
-        check_padding(reader, table_end, first_sample)
+        starts = [start for start, _ in layout]
+        moved = False
+    else:
+        first_entry = table + TABLE_COUNT_SIZE
+        entry_size = size_of(_PrefetchData)
+        starts = [entry.prefetch_sample.target(first_entry + index * entry_size) for index, entry in enumerate(entries)]
+        moved = True
 
-    return [
+    prefetches = [
         Prefetch(entry.start_frame, reader.view_at(start, entry.prefetch_size))
-        for entry, (start, _) in zip(entries, layout, strict=True)
+        for entry, start in zip(entries, starts, strict=True)
     ]
+    return prefetches, moved
 
 
 def _read_headered_prefetches(reader: BinaryReader, table: int) -> list[Prefetch] | None:
@@ -205,14 +283,29 @@ def _read_headered_prefetches(reader: BinaryReader, table: int) -> list[Prefetch
 
 
 def write(stream: PrefetchStream) -> bytes:
-    version = stream.version.of(family_of(stream.platform))
-    writer = BinaryWriter(stream.platform.byte_order)
-    block_count = len(BLOCK_TYPES)
-    header = write_file_header(writer, stream.platform, KIND, version, block_count)
-    slots = dict(zip(BLOCK_TYPES, header.blocks, strict=True))
+    """Serialize a prefetch file.
 
-    contents = InfoBlock(stream.info, stream.tracks, stream.channels)
-    write_info_block(writer, slots, contents, _stream_version(stream.platform))
+    Raises:
+        WriteError: If its version has no regions but it has some.
+    """
+    version = stream.version.of(family_of(stream.platform))
+    if stream.regions and not REGIONS.available_in(version):
+        raise WriteError(f"{stream.platform.value} prefetch files of version {version} have no regions")
+
+    block_types = [block for block in BLOCK_TYPES if stream.regions or block != ElementType.STM_REGION_BLOCK]
+    writer = BinaryWriter(stream.platform.byte_order)
+    header = write_file_header(writer, stream.platform, KIND, version, len(block_types))
+    slots = dict(zip(block_types, header.blocks, strict=True))
+
+    stream_version = stream.stream_version or _stream_version(stream.platform)
+    info = stream.info
+    if REGIONS.available_in(version):
+        info = replace(info, region_count=len(stream.regions))
+    contents = InfoBlock(info, stream.tracks, stream.channels)
+    write_info_block(writer, slots, contents, stream_version)
+    if stream.regions:
+        with write_block(writer, slots, ElementType.STM_REGION_BLOCK, "REGN"):
+            write_regions(writer, info, stream.regions, stream_version)
 
     block_type = ElementType.STM_PREFETCH_DATA_BLOCK
     padded = not stream.sample_headers

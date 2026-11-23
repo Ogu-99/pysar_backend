@@ -172,14 +172,15 @@ def field_name(hash_value: int, known: Mapping[int, str] = _KNOWN) -> str:
 def read(data: Buffer) -> Bcsv:
     reader = BinaryReader(data, ByteOrder.BIG)
     if reader.size < HEADER_SIZE:
-        raise FormatError(f"bcsv header needs {HEADER_SIZE} bytes, got {reader.size}")
+        raise FormatError(f"bcsv header needs {HEADER_SIZE} bytes, got {reader.size}", code="truncated")
 
     header = BcsvHeader.read(reader, 0)
     fields_end = HEADER_SIZE + header.field_count * FIELD_SIZE
     entries_end = header.entry_data_offset + header.entry_count * header.entry_size
     if header.entry_data_offset < fields_end or entries_end > reader.size:
         raise FormatError(
-            f"bcsv entries {header.entry_data_offset}..{entries_end} exceed their region {fields_end}..{reader.size}"
+            f"bcsv entries {header.entry_data_offset}..{entries_end} exceed their region {fields_end}..{reader.size}",
+            code="bad-layout" if header.entry_data_offset < fields_end else "bad-offset",
         )
 
     fields = [BcsvField.read(reader, HEADER_SIZE + index * FIELD_SIZE) for index in range(header.field_count)]
@@ -194,7 +195,7 @@ def read(data: Buffer) -> Bcsv:
         try:
             values = [_value(each, entry, reader, entries_end) for each in fields]
         except UnicodeDecodeError as error:
-            raise FormatError(f"bcsv entry {index} has invalid text") from error
+            raise FormatError(f"bcsv entry {index} has invalid text", code="bad-string") from error
         table.rows.append(values)
 
     return table
@@ -207,7 +208,9 @@ def _check_field(each: BcsvField, entry_size: int) -> None:
         raise UnsupportedError(f"bcsv fields of type {each.data_type} aren't supported") from error
 
     if each.offset + kind.size > entry_size:
-        raise FormatError(f"bcsv field {each.name!r} ends at {each.offset + kind.size}, entry size is {entry_size}")
+        raise FormatError(
+            f"bcsv field {each.name!r} ends at {each.offset + kind.size}, entry size is {entry_size}", code="bad-layout"
+        )
 
 
 def _value(each: BcsvField, entry: bytes, reader: BinaryReader, pool: int) -> Value:
@@ -240,11 +243,11 @@ def _decoded(each: BcsvField, raw: int) -> int:
 
 def _string(reader: BinaryReader, offset: int) -> str:
     if offset >= reader.size:
-        raise FormatError(f"bcsv string offset {offset} is outside the {reader.size}-byte file")
+        raise FormatError(f"bcsv string offset {offset} is outside the {reader.size}-byte file", code="bad-offset")
 
     end = bytes(reader.view_at(offset, reader.size - offset)).find(b"\0")
     if end < 0:
-        raise FormatError(f"bcsv string at 0x{offset:X} has no null terminator")
+        raise FormatError(f"bcsv string at 0x{offset:X} has no null terminator", code="bad-string")
 
     return reader.bytes_at(offset, end).decode(ENCODING)
 

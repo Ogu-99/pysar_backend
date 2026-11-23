@@ -26,7 +26,18 @@ class Rendering:
         loops: int | None = 0,
         max_seconds: float | None = DEFAULT_MAX_SECONDS,
         tail_seconds: float = DEFAULT_TAIL_SECONDS,
+        unhurried: bool = False,
     ) -> None:
+        """Read a renderer's audio piece by piece.
+
+        Args:
+            unhurried: Let the renderer take the time it needs to look ahead
+                (Renderer.take_time()). Pass True when the audio goes to a
+                file. A live preview leaves it False.
+        """
+        if unhurried:
+            renderer.take_time()
+
         self.renderer = renderer
         self.loops = loops
         self.max_seconds = max_seconds
@@ -184,6 +195,7 @@ def render_to_end(
     max_seconds: float = DEFAULT_MAX_SECONDS,
     tail_seconds: float = DEFAULT_TAIL_SECONDS,
 ) -> Audio:
+    renderer.take_time()
     playback = Playback(renderer, loops=loops, max_seconds=max_seconds, tail_seconds=tail_seconds)
     return playback.read_to_end()
 

@@ -72,7 +72,7 @@ class Dol:
 def read(data: Buffer) -> Dol:
     data = bytes(data)
     if len(data) < HEADER_SIZE:
-        raise FormatError("the DOL is shorter than its header")
+        raise FormatError("the DOL is shorter than its header", code="truncated")
 
     values = struct.unpack_from(HEADER_FORMAT, data)
     offsets = values[:SECTIONS]
@@ -85,7 +85,7 @@ def read(data: Buffer) -> Dol:
             continue
 
         if offset + size > len(data):
-            raise FormatError("a section of the DOL lies past its end")
+            raise FormatError("a section of the DOL lies past its end", code="bad-offset")
 
         sections.append(Section(offset, address, size, index < TEXT_SECTIONS))
 
@@ -94,7 +94,7 @@ def read(data: Buffer) -> Dol:
 
 def dol_size(header: Buffer) -> int:
     if len(header) < HEADER_SIZE:
-        raise FormatError("the DOL header is incomplete")
+        raise FormatError("the DOL header is incomplete", code="truncated")
 
     values: tuple[int, ...] = struct.unpack_from(HEADER_FORMAT, bytes(header))
     offsets, sizes = values[:SECTIONS], values[2 * SECTIONS :]
@@ -111,11 +111,11 @@ class _Disc:
         self.blocks: list[int | None] = []
         if start[: len(CISO_MAGIC)] == CISO_MAGIC:
             if len(start) != CISO_HEADER_SIZE:
-                raise FormatError("the CISO header is incomplete")
+                raise FormatError("the CISO header is incomplete", code="truncated")
 
             self.block_size = int.from_bytes(start[4:8], "little")
             if not self.block_size:
-                raise FormatError("the CISO has no block size")
+                raise FormatError("the CISO has no block size", code="bad-value")
 
             stored = 0
             for flag in start[CISO_MAP_AT:]:
@@ -138,7 +138,7 @@ class _Disc:
                 self.file.seek(CISO_HEADER_SIZE + index * self.block_size + within)
                 data = self.file.read(length)
                 if len(data) != length:
-                    raise FormatError(f"ciso block {block} is incomplete")
+                    raise FormatError(f"ciso block {block} is incomplete", code="truncated")
                 parts.append(data)
 
             offset += length
@@ -161,7 +161,7 @@ def read_disc_dol(path: Path) -> tuple[str, bytes] | None:
             size = dol_size(disc.read(offset, HEADER_SIZE))
             data = disc.read(offset, size)
             if len(data) != size:
-                raise FormatError("the disc's DOL is incomplete")
+                raise FormatError("the disc's DOL is incomplete", code="truncated")
             return game_id, data
     except (OSError, FormatError, struct.error):
         return None

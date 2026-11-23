@@ -17,12 +17,14 @@ from pysar_core.formats.nw4r.file_layout import (
     BLOCK_HEADER_SIZE,
     FILE_HEADER_SIZE,
     HAS_SECTION_TABLE,
+    BlockLocation,
     FileHeader,
+    check_block,
     check_block_layout,
     check_header_without_directory,
     fill_block_directory,
     read_block,
-    read_blocks,
+    read_block_directory,
     reserve_block_directory,
     write_block,
     write_file_header,
@@ -161,9 +163,15 @@ def read(data: Buffer) -> Rstm:
     if not HAS_SECTION_TABLE.available_in(header.version):
         return _read_beta(reader, header)
 
-    head_block, adpc_block, data_block = read_blocks(
-        reader, header, BLOCK_MAGICS, header_block_count=HEADER_BLOCK_COUNT
-    )
+    directory = read_block_directory(reader, header, len(BLOCK_MAGICS), header_block_count=HEADER_BLOCK_COUNT)
+    blocks = dict(zip(BLOCK_MAGICS, directory, strict=True))
+    # PCM streams from Nintendo's tools, like Wii Sports', leave the ADPC entry empty
+    if blocks["ADPC"] == BlockLocation():
+        del blocks["ADPC"]
+    for magic, block in blocks.items():
+        check_block(reader, block, magic)
+    check_block_layout(header, list(blocks.values()))
+    head_block, adpc_block, data_block = blocks["HEAD"], blocks.get("ADPC"), blocks["DATA"]
     body = head_block.body
 
     head_reader = BinaryReader(reader.view_at(0, head_block.offset + head_block.size))
@@ -178,9 +186,21 @@ def read(data: Buffer) -> Rstm:
 
     stored_type = head.track_table.track_data_type
     if any(stored_type != track.DATA_TYPE for track in head.track_table.tracks):
-        raise FormatError("the tracks don't have the type the track table names", offset=head_block.offset)
+        raise FormatError(
+            "the tracks don't have the type the track table names",
+            offset=head_block.offset,
+            code="bad-value",
+            where="the HEAD block",
+        )
 
-    adpc_data = reader.view_at(adpc_block.body, adpc_block.size - BLOCK_HEADER_SIZE)
+    if adpc_block is not None:
+        adpc_data = reader.view_at(adpc_block.body, adpc_block.size - BLOCK_HEADER_SIZE)
+    elif head.info.format == FORMAT_ADPCM:
+        raise FormatError(
+            "the DSP-ADPCM stream has no ADPC block of block histories", offset=FILE_HEADER_SIZE, code="missing-section"
+        )
+    else:
+        adpc_data = memoryview(b"")
     sample_size = data_block.size - SAMPLE_DATA_OFFSET
     sample_data = reader.view_at(data_block.offset + SAMPLE_DATA_OFFSET, sample_size)
     _check_sample_blocks(head.info, sample_size, data_block.offset)
@@ -191,6 +211,8 @@ def read(data: Buffer) -> Rstm:
         raise FormatError(
             f"the stream declares {head.info.num_channels} channels, but its channel table has {len(channels)}",
             offset=body,
+            code="bad-count",
+            where="the HEAD block",
         )
 
     _check_channels(head.info.format, tracks, channels, body)
@@ -241,15 +263,23 @@ def _check_sample_blocks(info: StrmDataInfo, sample_data_size: int, offset: int 
         required_size = (info.num_blocks - 1) * block_stride + last_block_stride
 
     if required_size > sample_data_size:
-        raise FormatError(f"stream blocks need {required_size} bytes of samples, got {sample_data_size}", offset=offset)
+        raise FormatError(
+            f"stream blocks need {required_size} bytes of samples, got {sample_data_size}",
+            offset=offset,
+            code="truncated",
+        )
 
     if info.last_block_size > info.last_block_padded_size:
-        raise FormatError("the last sample block is larger than its padded storage size", offset=offset)
+        raise FormatError(
+            "the last sample block is larger than its padded storage size", offset=offset, code="bad-value"
+        )
 
     block_capacity = _sample_capacity(info.format, info.block_size)
     last_block_capacity = _sample_capacity(info.format, info.last_block_padded_size)
     if info.block_samples > block_capacity or info.last_block_samples > last_block_capacity:
-        raise FormatError("the stream's blocks count more samples than their bytes hold", offset=offset)
+        raise FormatError(
+            "the stream's blocks count more samples than their bytes hold", offset=offset, code="bad-count"
+        )
 
 
 def _sample_capacity(sample_format: int, byte_count: int) -> int:
@@ -272,12 +302,14 @@ def _check_channels(
     offset: int | None = None,
 ) -> None:
     if sample_format == FORMAT_ADPCM and any(params is None for params in channels):
-        raise FormatError("a DSP-ADPCM channel has no ADPCM parameters", offset=offset)
+        raise FormatError("a DSP-ADPCM channel has no ADPCM parameters", offset=offset, code="missing-section")
 
     for track_index, track in enumerate(tracks):
         for channel in track.channel_index_table:
             if not 0 <= channel < len(channels):
-                raise FormatError(f"track {track_index} refers to nonexistent channel {channel}", offset=offset)
+                raise FormatError(
+                    f"track {track_index} refers to nonexistent channel {channel}", offset=offset, code="bad-reference"
+                )
 
 
 def _check_beta_format(info: StrmDataInfo, version: Version) -> None:

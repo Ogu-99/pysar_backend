@@ -51,15 +51,16 @@ from pysar_core.formats.nw.notes import (
     write_note_start,
 )
 from pysar_core.platform import Family, Platform
-from pysar_core.versions import Feature, Version, VersionRange, by_family
+from pysar_core.versions import Feature, Version, VersionRange, by_platform, family_versions
 
 KIND = "WSD"
-VERSIONS = by_family(
+PLATFORM_VERSIONS = by_platform(
     {
         Family.CTR: VersionRange(Version(1, 0), Version(1, 0, 1)),
         Family.CAFE: VersionRange(Version(0, 1), Version(0, 1, 1)),
     }
 )
+VERSIONS = family_versions(PLATFORM_VERSIONS)
 
 
 FILTERS = Feature("the filters of wave sounds", since={Family.CTR: Version(1, 0, 1), Family.CAFE: Version(0, 1, 1)})
@@ -213,7 +214,7 @@ def single_note_wave_sound(wave_id: WaveId, platform: Platform = Platform.THREE_
 def read(data: Buffer) -> WaveSoundSet:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND)
-    header.require_version(VERSIONS)
+    header.require_version(PLATFORM_VERSIONS)
     check_block_types(header, BLOCK_TYPES)
     block = header.require_block(ElementType.WAR_INFO_BLOCK)
 

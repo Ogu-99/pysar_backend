@@ -4,6 +4,7 @@ The wave and stream helpers support 3DS and Wii U containers. They apply platfor
 between file records and Audio.
 """
 
+import zlib
 from array import array
 
 from pysar_core.binary import align_up
@@ -34,7 +35,11 @@ from pysar_core.formats.nw.wav import ChannelInfo, Wave, WaveInfo
 from pysar_core.platform import ByteOrder, Family, Platform
 from pysar_core.versions import Version
 
-LOOP_ALIGNMENTS = {Platform.THREE_DS: 64 * wav.DSP_ADPCM_FRAME_SAMPLES, Platform.WII_U: wav.DSP_ADPCM_FRAME_SAMPLES}
+LOOP_ALIGNMENTS = {
+    Platform.THREE_DS: 64 * wav.DSP_ADPCM_FRAME_SAMPLES,
+    Platform.WII_U: wav.DSP_ADPCM_FRAME_SAMPLES,
+    Platform.SWITCH: wav.DSP_ADPCM_FRAME_SAMPLES,
+}
 
 
 def _decoder(encoding: int, adpcm: DspAdpcmInfo | ImaAdpcmInfo | None, byte_order: ByteOrder) -> ChannelDecoder:
@@ -214,12 +219,17 @@ def encode_stream(
         pairs = stereo_pairs(len(stored))
         tracks = [TrackInfo(global_channel_index_table=pair) for pair in pairs]
 
+    sample_data = _blocks(data, info)
+    if stm.CHECKSUM.available_in(version):
+        # The game only compares it with a prefetch file's. Which bytes Nintendo's tools hash isn't known.
+        info.checksum = zlib.crc32(sample_data)
+
     return Stream(
         info=info,
         tracks=tracks,
         channels=list(channels),
         seek_data=seek_data,
-        sample_data=_blocks(data, info),
+        sample_data=sample_data,
         platform=platform,
         version=version,
     )

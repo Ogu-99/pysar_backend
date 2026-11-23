@@ -25,6 +25,7 @@ from pysar_core.codec.audio import Audio, FloatArray, SampleArray
 from pysar_core.codec.resampling import fitted_loop, resampled_floats
 from pysar_core.errors import PysarCoreError
 from pysar_core.filesystem import StrPath
+from pysar_core.formats import markers
 from pysar_core.formats.wav import WavWriter, write_wav
 from pysar_core.model import SoundArchive, sources
 from pysar_core.model.external_files import ExternalFiles
@@ -32,6 +33,7 @@ from pysar_core.model.families import played_value, sound_system
 from pysar_core.model.items import Sound, StreamSound
 from pysar_core.model.loose_files import LooseFile
 from pysar_core.model.sources import SoundSelector, find_sound
+from pysar_core.model.stream_regions import regions_of
 from pysar_core.playback.options import Variation
 from pysar_core.playback.playing import render
 from pysar_core.playback.renderers import renderer_for
@@ -42,6 +44,7 @@ from pysar_core.rendering import CHANNELS, Renderer, Rendering
 from pysar_core.rendering.audio import PIECE_FRAMES
 from pysar_core.rendering.engine import FLOAT_SIZE, to_pcm16
 from pysar_core.sequence.commands import FULL_VOLUME
+from pysar_core.sounds.stream_regions import region_labels
 from pysar_core.sounds.timing import Duration
 
 MAX_FADE_SECONDS = 60.0
@@ -123,6 +126,7 @@ def write_sound_wav(file: BinaryIO, archive: SoundArchive, name: SoundSelector |
     """Write an archive sound to a seekable file without retaining the full audio."""
     rendered = _render_sound(archive, name, options, apart=options.multichannel)
     as_floats = options.quality is Quality.BEST
+    start = file.tell()
     writer = WavWriter(file, rendered.channels, rendered.sample_rate, floats=as_floats)
     for piece in rendered.pieces:
         if as_floats:
@@ -131,6 +135,20 @@ def write_sound_wav(file: BinaryIO, archive: SoundArchive, name: SoundSelector |
             writer.write(to_pcm16(piece))
 
     writer.finish(rendered.loop)
+    sound = find_sound(archive, name)
+    if isinstance(sound, StreamSound):
+        _write_regions(file, start, archive, sound, rendered.sample_rate)
+
+
+def _write_regions(file: BinaryIO, start: int, archive: SoundArchive, sound: StreamSound, sample_rate: int) -> None:
+    """Mark a stream's regions with cue points, at the times they play in the rendered audio."""
+    regions = regions_of(archive, sound)
+    if not regions:
+        return
+
+    rate = sample_rate / played_value(archive, sound, "pitch")
+    ranges = [(round(each.start_seconds * rate), round(each.end_seconds * rate)) for each in regions]
+    markers.append_wav_chunks(file, markers.wav_marker_chunks(ranges, region_labels(regions)), start=start)
 
 
 def exported_audio(opened: SoundArchive | LooseFile, name: SoundSelector | None, options: ExportOptions) -> Audio:
@@ -252,14 +270,14 @@ def _render_to_end(renderer: Renderer, options: ExportOptions, count: _Count) ->
     if options.fade > 0:
         return _faded_to_end(renderer, options, count)
 
-    rendering = Rendering(renderer, loops=options.loops)
+    rendering = Rendering(renderer, loops=options.loops, unhurried=True)
     rate = renderer.system.output_rate
     return _Rendered(count(rendering.raw()), rate, rendering)
 
 
 def _faded_to_end(renderer: Renderer, options: ExportOptions, count: _Count) -> _Rendered:
     # One more pass plays on under the fade. Where the last pass starts is known only once it ends.
-    rendering = Rendering(renderer, loops=options.loops + 1)
+    rendering = Rendering(renderer, loops=options.loops + 1, unhurried=True)
     samples = array("f")
     for piece in count(rendering.raw()):
         samples.frombytes(piece)

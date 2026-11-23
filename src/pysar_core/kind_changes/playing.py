@@ -231,7 +231,7 @@ def _rendering(
 
 
 def _rendered_by(renderer: Renderer) -> _Rendered:
-    rendering = Rendering(renderer, loops=1)
+    rendering = Rendering(renderer, loops=1, unhurried=True)
     samples = array("h")
     for piece in rendering:
         samples += piece

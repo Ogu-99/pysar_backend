@@ -1,7 +1,8 @@
 """Read and write BWAV recordings and prefetch data.
 
-read_metadata() inspects channel descriptors without decoding samples. read() retains encoded channel payloads for
-write(). DSP-ADPCM and supported Nintendo Opus streams keep their stored loop metadata.
+read_metadata() inspects channel descriptors without decoding samples. checked_metadata() also checks that the samples
+fit the data without reading them. read() retains encoded channel payloads for write(). DSP-ADPCM and supported
+Nintendo Opus streams keep their stored loop metadata.
 """
 
 import struct
@@ -130,19 +131,23 @@ def read_metadata(source: BinaryIO) -> Metadata:
 
 def _read_header(reader: BinaryReader) -> _Header:
     if reader.bytes_at(0, 4) != MAGIC:
-        raise FormatError("not a BWAV recording")
+        raise FormatError("not a BWAV recording", code="bad-magic", where="the file header")
 
     reader.byte_order = reader.byte_order_at(4)
     reader.check(0, HEADER_SIZE)
     header = _Header(*_HEADER_LAYOUTS[reader.byte_order].unpack_from(reader.data, 0))
 
     if header.version != VERSION:
-        raise UnsupportedError(f"bwav version {header.version} isn't supported")
+        raise UnsupportedError(
+            f"bwav version {header.version} isn't supported", code="unknown-version", where="the file header"
+        )
 
     if header.prefetch not in (0, 1):
-        raise FormatError(f"bwav prefetch flag must be 0 or 1, got {header.prefetch}")
+        raise FormatError(
+            f"bwav prefetch flag must be 0 or 1, got {header.prefetch}", code="bad-value", where="the file header"
+        )
     if not header.channel_count:
-        raise FormatError("bwav channel count is 0, expected at least 1")
+        raise FormatError("bwav channel count is 0, expected at least 1", code="bad-count", where="the file header")
 
     return header
 
@@ -163,7 +168,11 @@ def _read_metadata(reader: BinaryReader, header: _Header) -> Metadata:
     _check_channels(channels)
     for index, channel in enumerate(channels):
         if channel.offset < HEADER_SIZE + len(channels) * CHANNEL_SIZE:
-            raise FormatError("bwav samples overlap its channel descriptors", offset=HEADER_SIZE + index * CHANNEL_SIZE)
+            raise FormatError(
+                "bwav samples overlap its channel descriptors",
+                offset=HEADER_SIZE + index * CHANNEL_SIZE,
+                code="bad-layout",
+            )
 
     return Metadata(reader.byte_order, header.version, header.checksum, bool(header.prefetch), tuple(channels))
 
@@ -174,12 +183,15 @@ def _check_channels(channels: Sequence[Channel | ChannelInfo]) -> None:
 
         if channel.sample_rate <= 0:
             raise FormatError(
-                f"bwav channel {index} sample rate must be positive, got {channel.sample_rate}", offset=offset
+                f"bwav channel {index} sample rate must be positive, got {channel.sample_rate}",
+                offset=offset,
+                code="bad-value",
             )
         if not 0 <= channel.sample_count <= channel.original_sample_count:
             raise FormatError(
                 f"bwav channel {index} sample count {channel.sample_count} exceeds 0..{channel.original_sample_count}",
                 offset=offset,
+                code="bad-count",
             )
 
         if channel.codec not in (FORMAT_PCM16, FORMAT_ADPCM, FORMAT_OPUS):
@@ -189,6 +201,7 @@ def _check_channels(channels: Sequence[Channel | ChannelInfo]) -> None:
             raise FormatError(
                 f"bwav channel {index} loop {channel.loop!r} is outside {channel.original_sample_count} samples",
                 offset=offset + 0x3C,
+                code="bad-value",
             )
 
     first = channels[0]
@@ -198,7 +211,7 @@ def _check_channels(channels: Sequence[Channel | ChannelInfo]) -> None:
         (channel.sample_rate, channel.sample_count, channel.original_sample_count, channel.loop) != timing
         for channel in channels[1:]
     ):
-        raise FormatError("bwav channels have different rates, lengths or loops")
+        raise FormatError("bwav channels have different rates, lengths or loops", code="bad-value")
 
 
 def read(data: Buffer) -> Bwav:
@@ -215,10 +228,28 @@ def read(data: Buffer) -> Bwav:
     )
 
 
+def checked_metadata(data: Buffer) -> Metadata:
+    """Read a recording's header and channel descriptors with the checks read() makes, except those of Opus packets.
+
+    The samples are neither read nor copied, so this stays fast for long recordings.
+    """
+    reader = BinaryReader(data)
+    metadata = _read_metadata(reader, _read_header(reader))
+    for index, channel in enumerate(metadata.channels):
+        if channel.sample_count:
+            limit = min(_channel_end(metadata, index, reader.size), reader.size)
+            _stored_size(reader, channel, limit, metadata.prefetch, packets=False)
+    return metadata
+
+
+def _channel_end(metadata: Metadata, index: int, size: int) -> int:
+    return metadata.channels[index + 1].offset if index + 1 < len(metadata.channels) else size
+
+
 def _read_channels(reader: BinaryReader, metadata: Metadata) -> list[Channel]:
     channels = []
     for index, info in enumerate(metadata.channels):
-        limit = metadata.channels[index + 1].offset if index + 1 < len(metadata.channels) else reader.size
+        limit = _channel_end(metadata, index, reader.size)
 
         samples, prefetch_skip = _read_samples(reader, info, limit, metadata.prefetch)
         channels.append(
@@ -255,6 +286,25 @@ def _read_samples(
 
     limit = min(limit, reader.size)
     offset = channel.offset
+    minimum, prefetch_skip = _stored_size(reader, channel, limit, prefetch, packets=True)
+    # The final DSP frame can contain unused nibbles written by the encoder.
+    padded = align_up(minimum, 8) if channel.codec == FORMAT_ADPCM else minimum
+
+    return reader.view_at(offset, min(padded, limit - offset)), prefetch_skip
+
+
+def _stored_size(
+    reader: BinaryReader, channel: ChannelInfo, limit: int, prefetch: bool, *, packets: bool
+) -> tuple[int, int | None]:
+    """Get the bytes a channel's samples take and its Opus prefetch skip.
+
+    Args:
+        packets: Check each Opus packet too. Otherwise only the Opus chunk headers are read.
+
+    Raises:
+        FormatError: If the samples don't fit before limit.
+    """
+    offset = channel.offset
     prefetch_skip = None
 
     if channel.codec == FORMAT_OPUS:
@@ -268,28 +318,32 @@ def _read_samples(
             pcm_size = sample_size(FORMAT_PCM16, channel.sample_count)
             if prefetch_skip % 2:
                 raise FormatError(
-                    f"bwav Opus prefetch skip {prefetch_skip} is not aligned to 16-bit samples", offset=offset
+                    f"bwav Opus prefetch skip {prefetch_skip} is not aligned to 16-bit samples",
+                    offset=offset,
+                    code="bad-value",
                 )
             if pcm_end != offset + pcm_size:
-                raise FormatError(f"bwav Opus prefetch ends at {pcm_end}, expected {offset + pcm_size}", offset=offset)
+                raise FormatError(
+                    f"bwav Opus prefetch ends at {pcm_end}, expected {offset + pcm_size}",
+                    offset=offset,
+                    code="bad-layout",
+                )
 
             minimum = prefetch_skip + pcm_size
         else:
-            stream = nxopus.read(reader.view_at(offset, limit - offset))
+            view = reader.view_at(offset, limit - offset)
+            stream = nxopus.read(view) if packets else nxopus.read_header(view)
             _check_opus_channel(stream, channel.sample_rate)
             minimum = stream.byte_length
     else:
         minimum = sample_size(channel.codec, channel.sample_count)
 
     if limit < offset + minimum:
-        raise FormatError("bwav channel samples are truncated", offset=offset)
-    # The final DSP frame can contain unused nibbles written by the encoder.
-    padded = align_up(minimum, 8) if channel.codec == FORMAT_ADPCM else minimum
-
-    return reader.view_at(offset, min(padded, limit - offset)), prefetch_skip
+        raise FormatError("bwav channel samples are truncated", offset=offset, code="truncated")
+    return minimum, prefetch_skip
 
 
-def _check_opus_channel(stream: nxopus.NxOpus, sample_rate: int) -> None:
+def _check_opus_channel(stream: nxopus.NxOpus | nxopus.Header, sample_rate: int) -> None:
     if stream.channels != 1 or sample_rate != nxopus.RATE:
         raise UnsupportedError("opus BWAV channels need mono 48000 Hz Nintendo streams")
 

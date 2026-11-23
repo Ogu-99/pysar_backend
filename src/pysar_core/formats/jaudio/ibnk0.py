@@ -203,7 +203,7 @@ class Ibnk0:
 
 def version_of(data: Buffer) -> int:
     if not is_ibnk(data) or len(data) < HEADER_SIZE:
-        raise FormatError("not an IBNK")
+        raise FormatError("not an IBNK", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     version: int = reader.unpack_at(0, HEADER_FORMAT)[3]
@@ -256,19 +256,24 @@ def read(data: Buffer) -> Ibnk0:
 def _read_header(reader: BinaryReader) -> int:
     version = version_of(reader.data)
     if version != VERSION:
-        raise UnsupportedError(f"ibnks of version {version} aren't read as version 0")
+        raise UnsupportedError(f"ibnks of version {version} aren't read as version 0", code="unknown-version")
 
     _, size, bank_id, _, reserved = reader.unpack_at(0, HEADER_FORMAT)
     reader.check(0, TABLE_END)
 
     if any(reserved):
-        raise UnsupportedError("ibnks with reserved bytes that aren't zero aren't supported")
+        raise UnsupportedError(
+            "ibnks with reserved bytes that aren't zero aren't supported", code="bad-value", where="the file header"
+        )
 
     if size != reader.size:
-        raise FormatError(f"the IBNK says it's {size} bytes, but has {reader.size}")
+        raise FormatError(
+            f"the IBNK says it's {size} bytes, but has {reader.size}",
+            code="truncated" if size > reader.size else "bad-layout",
+        )
 
     if reader.bytes_at(HEADER_SIZE, len(BANK_TAG)) != BANK_TAG:
-        raise FormatError("the IBNK of version 0 has no BANK", offset=HEADER_SIZE)
+        raise FormatError("the IBNK of version 0 has no BANK", offset=HEADER_SIZE, code="missing-section")
 
     bank_number: int = bank_id
     return bank_number
@@ -288,7 +293,7 @@ def _read_program(reading: _Reading, number: int, offset: int) -> Program | None
     if number in VOICE_PROGRAMS:
         raise UnsupportedError(f"ibnks with a voice as program 0x{number:X} aren't supported", offset=offset)
 
-    raise FormatError(f"program 0x{number:X} of the IBNK is a {tag!r} record", offset=offset)
+    raise FormatError(f"program 0x{number:X} of the IBNK is a {tag!r} record", offset=offset, code="bad-reference")
 
 
 def _read_instrument(reading: _Reading, offset: int) -> Instrument:
@@ -408,7 +413,7 @@ def _read_velocities(reading: _Reading, position: int, count: int) -> list[Veloc
     for offset in _read_offsets(reading.reader, position, count):
         region = _read_fixed(reading, VELOCITY_REGIONS, offset, VelocityRegion)
         if region is None:
-            raise FormatError("a velocity region of the IBNK is missing", offset=position)
+            raise FormatError("a velocity region of the IBNK is missing", offset=position, code="bad-reference")
 
         regions.append(region)
 

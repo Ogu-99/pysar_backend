@@ -47,8 +47,11 @@ class Layer:
 
 
 def romfs_of(path: Path) -> tuple[Path, PurePosixPath] | None:
-    """Split a path into its romfs folder and the path inside it. None outside a romfs."""
-    for parent in path.parents:
+    """Split a path into its romfs folder and the path inside it. None outside a romfs.
+
+    The romfs folder itself is inside at ".", which has no parts.
+    """
+    for parent in (path, *path.parents):
         if parent.name.casefold() == ROMFS:
             return parent, PurePosixPath(path.relative_to(parent).as_posix())
     return None
@@ -159,28 +162,47 @@ class LayeredFiles:
     """The files of several layers by path relative to the layers' folder. Later layers win.
 
     Paths use forward slashes and keep their spelling. Hidden files are left out.
+
+    Without scan, the folders aren't listed. Each file is looked up when asked for, which suits a single opened file
+    in a large folder. Iterating then gives only the files found so far.
     """
 
-    def __init__(self, layers: Iterable[Layer]) -> None:
+    def __init__(self, layers: Iterable[Layer], *, scan: bool = True) -> None:
         self.layers = list(layers)
-        self._files: dict[str, tuple[int, Path]] = {}
-        for index, layer in enumerate(self.layers):
-            for relative, path in _files_in(layer.folder):
-                self._files[relative] = index, path
+        self.scan = scan
+        self._files: dict[str, tuple[int, Path] | None] = {}
+        if scan:
+            for index, layer in enumerate(self.layers):
+                for relative, path in _files_in(layer.folder):
+                    self._files[relative] = index, path
 
     def __iter__(self) -> Iterator[str]:
-        return iter(sorted(self._files, key=lambda relative: relative.split("/")))
+        found = (relative for relative, where in self._files.items() if where is not None)
+        return iter(sorted(found, key=lambda relative: relative.split("/")))
 
     def __contains__(self, relative: str) -> bool:
-        return relative in self._files
+        return self._find(relative) is not None
 
     def path(self, relative: str) -> Path | None:
-        found = self._files.get(relative)
+        found = self._find(relative)
         return None if found is None else found[1]
 
     def layer(self, relative: str) -> Layer | None:
-        found = self._files.get(relative)
+        found = self._find(relative)
         return None if found is None else self.layers[found[0]]
+
+    def _find(self, relative: str) -> tuple[int, Path] | None:
+        if self.scan or relative in self._files:
+            return self._files.get(relative)
+        found = None
+        if not any(part.startswith(".") for part in relative.split("/")):
+            for index in reversed(range(len(self.layers))):
+                path = self.layers[index].folder.joinpath(*relative.split("/"))
+                if path.is_file():
+                    found = index, path
+                    break
+        self._files[relative] = found
+        return found
 
     def below(self, relative: str, kind: LayerKind) -> Path | None:
         """Find the newest copy of a file outside layers of kind, like the game's own copy under a mod."""

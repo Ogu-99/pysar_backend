@@ -49,14 +49,14 @@ class _DataRefKind(Kind):
             if self.optional:
                 return None
 
-            raise FormatError("a required reference is null", offset=offset)
+            raise FormatError("a required reference is null", offset=offset, code="bad-offset")
 
         base = context.struct_start if self.local else context.required_base
         target = ref.resolve(base, source_offset=offset)
         assert target is not None
         kind = self.targets.get(ref.data_type)
         if kind is None:
-            raise FormatError(f"unknown data type {ref.data_type}", offset=offset)
+            raise FormatError(f"unknown data type {ref.data_type}", offset=offset, code="bad-value")
 
         return context.read(kind, target)
 
@@ -110,7 +110,7 @@ class _OffsetKind(Kind):
             if self.optional:
                 return None
 
-            raise FormatError("a required offset is 0", offset=offset)
+            raise FormatError("a required offset is 0", offset=offset, code="bad-offset")
 
         return context.read(self.target, context.required_base + relative)
 
@@ -165,14 +165,16 @@ class _TypedOffsetKind(Kind):
     def decode(self, context: ReadContext, values: tuple[Any, ...], offset: int) -> Any:
         data_type, middle, relative = values
         if middle:
-            raise UnsupportedError(f"a typed offset has {middle} in its second byte, not 0", offset=offset)
+            raise UnsupportedError(
+                f"a typed offset has {middle} in its second byte, not 0", offset=offset, code="bad-value"
+            )
 
         if self.optional and values == NO_TYPED_OFFSET:
             return None
 
         kind = self.targets.get(data_type)
         if kind is None:
-            raise FormatError(f"unknown data type {data_type}", offset=offset)
+            raise FormatError(f"unknown data type {data_type}", offset=offset, code="bad-value")
 
         return context.read(kind, context.required_base + relative)
 
@@ -274,9 +276,18 @@ class _TableKind(Kind):
         return WORD_SIZE
 
     def read(self, context: ReadContext, offset: int) -> tuple[Any, int]:
+        """Read the table. A tolerant context cuts a count that doesn't fit and reads entries that fail as None."""
         reader = context.reader
         count = reader.u32_at(offset)
         first = offset + WORD_SIZE
+        skipped = context.skipped
+        fits = max(0, reader.size - first) // self.item_size
+        if skipped is not None and count > fits:
+            skipped.append(
+                FormatError(f"a table counts {count} entries but only {fits} fit", offset=offset, code="bad-count")
+            )
+            count = fits
+
         records = reader.unpack_records_at(first, self.item_format, count)
 
         items = []
@@ -286,7 +297,11 @@ class _TableKind(Kind):
                 items.append(self.item.decode(context, values, position))
             except PysarCoreError as error:
                 add_to_path(error, index)
-                raise
+                if skipped is None:
+                    raise
+
+                skipped.append(error)
+                items.append(None)
 
         return items, first + count * self.item_size
 

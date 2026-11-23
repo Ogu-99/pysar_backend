@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from pysar_core.formats.bars import Bars, BarsEntry
-from pysar_core.game_audio.alto.layers import Layer, LayeredFiles
+from pysar_core.game_audio.alto.layers import Layer, LayeredFiles, LayerKind, romfs_of
 from pysar_core.model.files import SoundFile
 from pysar_core.model.items import StreamSound
 
@@ -105,6 +105,28 @@ class Collection:
                     return resource, entry
         return None
 
+    def romfs_folders(self) -> list[tuple[Path, LayerKind]]:
+        """List the romfs folder of each layer, oldest first. Empty for a collection outside a game's romfs."""
+        if romfs_of(self.root) is None:
+            return []
+        return [(romfs_folder(layer.folder, self.inside), layer.kind) for layer in self.layers]
+
+    def game_file(self, inside: PurePosixPath) -> Path | None:
+        """Find the newest copy of a file inside the romfs in the game's own layers, not a mod's or add-on content's.
+
+        Files outside the opened folder are found too, like a table the game reads beside it.
+        """
+        for folder, kind in reversed(self.romfs_folders()):
+            path = folder.joinpath(*inside.parts)
+            if kind not in (LayerKind.MOD, LayerKind.ADD_ON) and path.is_file():
+                return path
+        return None
+
+
+def romfs_folder(folder: Path, inside: PurePosixPath) -> Path:
+    """Return the romfs folder that holds folder, whose path inside it is inside."""
+    return folder.parents[len(inside.parts) - 1] if inside.parts else folder
+
 
 _layouts: "weakref.WeakKeyDictionary[SoundArchive, Collection]" = weakref.WeakKeyDictionary()
 
@@ -126,7 +148,14 @@ def signature(resource: Resource) -> tuple[object, ...]:
     parts: list[object] = []
     for entry in resource.entries:
         file = entry.file
-        parts += [entry, entry.sound.name, entry.amta, file.snapshot(), object() if file.is_loaded else None]
+        parts += [
+            entry,
+            entry.sound.name,
+            entry.amta,
+            entry.opened,
+            file.snapshot(),
+            object() if file.is_loaded else None,
+        ]
     return tuple(parts)
 
 

@@ -152,11 +152,11 @@ class _InstRefKind(Kind):
 
         region = REGIONS.get(ref.data_type)
         if region is None:
-            raise FormatError(f"unknown region type {ref.data_type}", offset=offset)
+            raise FormatError(f"unknown region type {ref.data_type}", offset=offset, code="bad-value")
 
         target = ref.resolve(context.required_base, source_offset=offset)
         if target is None:
-            raise FormatError(f"a region of type {ref.data_type} is null", offset=offset)
+            raise FormatError(f"a region of type {ref.data_type} is null", offset=offset, code="bad-offset")
 
         return context.read(StructKind(region), target)
 
@@ -299,11 +299,11 @@ class _BetaRangeCount(ImpliedCount):
         keys: list[int] = context.field("keys")
         start = context.struct_start + offset_of(_BetaRangeTable, "keys")
         if HIGHEST_KEY not in keys:
-            raise FormatError(f"a range table doesn't reach key {HIGHEST_KEY}", offset=start)
+            raise FormatError(f"a range table doesn't reach key {HIGHEST_KEY}", offset=start, code="bad-value")
 
         count = keys.index(HIGHEST_KEY) + 1
         if any(keys[count:]):
-            raise FormatError(f"a range table has keys after key {HIGHEST_KEY}", offset=start + count)
+            raise FormatError(f"a range table has keys after key {HIGHEST_KEY}", offset=start + count, code="bad-value")
 
         return count
 
@@ -359,12 +359,22 @@ def read(data: Buffer) -> Rbnk:
 
     if WAVE_ARCHIVES.available_in(version):
         if header.header_size < HEADER_SIZE:
-            raise FormatError("the RBNK header needs room for DATA and WAVE section entries", offset=HEADER_SIZE_OFFSET)
+            raise FormatError(
+                "the RBNK header needs room for DATA and WAVE section entries",
+                offset=HEADER_SIZE_OFFSET,
+                code="bad-layout",
+                where="the file header",
+            )
 
         wave_entry_offset = FILE_HEADER_SIZE + size_of(BlockLocation)
         wave_location = BlockLocation.read(reader, wave_entry_offset)
         if wave_location.offset or wave_location.size:
-            raise FormatError("an absent WAVE section must have a zero offset and size", offset=wave_entry_offset)
+            raise FormatError(
+                "an absent WAVE section must have a zero offset and size",
+                offset=wave_entry_offset,
+                code="bad-value",
+                where="the file header",
+            )
 
     data_block = blocks[0]
     body = data_block.body

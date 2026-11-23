@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from pysar_core.errors import PysarCoreError
+from pysar_core.filesystem import is_system_file
 from pysar_core.formats import byml, sarc, zstd
 from pysar_core.game_audio.alto.catalog import Catalog, Property
 
@@ -51,6 +52,8 @@ def property_names(sound: Path) -> dict[int, str]:
     """
     names: set[str] = set()
     for path in sorted(sound.glob(f"*{ARCHIVE_SUFFIX}*")):
+        if is_system_file(path.name):
+            continue
         try:
             data = path.read_bytes()
             if zstd.is_zstd(data):

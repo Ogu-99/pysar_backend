@@ -105,7 +105,9 @@ class _KeySplitCount(ImpliedCount):
         keys: tuple[int, ...] = context.field("key")
         count = _used_ranges(keys)
         if any(keys[count:]):
-            raise FormatError("a key split has ranges after an unused one", offset=context.struct_start + count)
+            raise FormatError(
+                "a key split has ranges after an unused one", offset=context.struct_start + count, code="bad-value"
+            )
 
         return count
 
@@ -240,7 +242,7 @@ def _read_instrument(reader: BinaryReader, entry: InstOffset, offset: int) -> In
     if entry.type == INST_KEY_SPLIT:
         return SNDKeySplit.read(reader, entry.offset)
 
-    raise FormatError(f"unknown instrument type {entry.type}", offset=offset)
+    raise FormatError(f"unknown instrument type {entry.type}", offset=offset, code="bad-value")
 
 
 def _layout_of(
@@ -260,7 +262,9 @@ def _layout_of(
         position = offset + _data_size(_stored(instruments[program]))
 
     if position > end:
-        raise FormatError("an instrument's data runs past the DATA block", offset=position)
+        raise FormatError(
+            "an instrument's data runs past the DATA block", offset=position, code="bad-offset", where="the DATA block"
+        )
 
     rest = reader.bytes_at(position, end - position)
     zeros = len(rest) - len(rest.rstrip(b"\0"))

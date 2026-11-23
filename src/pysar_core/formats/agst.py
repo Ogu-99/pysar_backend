@@ -69,19 +69,31 @@ def is_agst(data: Buffer) -> bool:
 def read(data: Buffer) -> GroupSettings:
     reader = BinaryReader(data, ByteOrder.LITTLE)
     if reader.bytes_at(0, 4) != MAGIC:
-        raise FormatError(f"group settings magic must be {MAGIC!r}, got {reader.bytes_at(0, 4)!r}")
+        raise FormatError(
+            f"group settings magic must be {MAGIC!r}, got {reader.bytes_at(0, 4)!r}",
+            code="bad-magic",
+            where="the file header",
+        )
     if reader.byte_order_at(4) is not ByteOrder.LITTLE:
-        raise UnsupportedError("big-endian group settings are not supported")
+        raise UnsupportedError("big-endian group settings are not supported", where="the file header")
 
     version, size = reader.unpack_at(6, "HI")
     if version != VERSION:
-        raise UnsupportedError(f"group settings version {version} is not supported")
+        raise UnsupportedError(
+            f"group settings version {version} is not supported", code="unknown-version", where="the file header"
+        )
     if size != reader.size:
-        raise FormatError(f"group settings declare {size} bytes, supplied data has {reader.size}")
+        raise FormatError(
+            f"group settings declare {size} bytes, supplied data has {reader.size}",
+            code="truncated" if size > reader.size else "bad-layout",
+            where="the file header",
+        )
 
     sections = _sections(reader)
     if b"GRP " not in sections or b"STRG" not in sections:
-        raise FormatError(f"group settings lack a GRP or STRG section, found {sorted(sections)!r}")
+        raise FormatError(
+            f"group settings lack a GRP or STRG section, found {sorted(sections)!r}", code="missing-section"
+        )
 
     strings = sections[b"STRG"]
     records = _records(reader, *sections[b"GRP "])
@@ -131,14 +143,16 @@ def _records(reader: BinaryReader, start: int, end: int) -> list[tuple[int, int]
     reader.check(start + 4, count * 4)
     starts = [reader.u32_at(start + 4 + index * 4) for index in range(count)]
     if starts != sorted(starts) or (starts and (starts[0] < start + 4 + count * 4 or starts[-1] >= end)):
-        raise FormatError(f"group records must be ordered inside their section at 0x{start:X}")
+        raise FormatError(f"group records must be ordered inside their section at 0x{start:X}", code="bad-layout")
     return list(zip(starts, [*starts[1:], end], strict=True))
 
 
 def _string(reader: BinaryReader, strings: tuple[int, int], offset: int) -> str:
     start, end = strings
     if not 0 <= offset < end - start:
-        raise FormatError(f"group name offset {offset} is outside the string table of {end - start} bytes")
+        raise FormatError(
+            f"group name offset {offset} is outside the string table of {end - start} bytes", code="bad-offset"
+        )
     return reader.cstring_at(start + offset, "utf-8")
 
 
@@ -149,10 +163,12 @@ def _read_tree(
     # follow it depth first.
     def node(offset: int, parent: int | None, depth: int) -> int:
         if depth > len(parents):
-            raise FormatError("the group tree is deeper than its group count")
+            raise FormatError("the group tree is deeper than its group count", code="bad-reference")
         _, index, count = reader.unpack_at(offset, "3I")
         if index >= len(parents) or offset + 12 > end:
-            raise FormatError(f"group tree node at 0x{offset:X} names group {index} of {len(parents)}")
+            raise FormatError(
+                f"group tree node at 0x{offset:X} names group {index} of {len(parents)}", code="bad-reference"
+            )
         parents[index] = parent
         if parent is not None:
             children[parent].append(index)

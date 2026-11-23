@@ -36,26 +36,43 @@ class FileHeader:
     block_count: int
 
     @classmethod
-    def read(cls, reader: BinaryReader, magic: str, versions: VersionRange) -> Self:
+    def read(cls, reader: BinaryReader, magic: str, versions: VersionRange, *, tolerant: bool = False) -> Self:
+        """Read and check the file header.
+
+        Args:
+            tolerant: Accept unknown versions and files shorter than their declared size. The caller compares them.
+        """
         reader.seek(0)
         found = reader.magic()
         if found != magic:
-            raise FormatError(f"expected a {magic} file, got {found!r}", offset=0)
+            raise FormatError(
+                f"expected a {magic} file, got {found!r}", offset=0, code="bad-magic", where="the file header"
+            )
 
         if reader.bytes(2) != ByteOrder.LITTLE.bom:
-            raise FormatError(f"expected little-endian {magic!r} data", offset=4)
+            raise FormatError(
+                f"expected little-endian {magic!r} data", offset=4, code="bad-magic", where="the file header"
+            )
 
         reader.byte_order = ByteOrder.LITTLE
         raw_version, file_size, header_size, block_count = reader.unpack("HIHH")
         version = Version.from_u16(raw_version)
-        if version not in versions:
-            raise UnsupportedError(f"unsupported {magic!r} version {version}, expected {versions}")
+        if version not in versions and not tolerant:
+            raise UnsupportedError(
+                f"unsupported {magic!r} version {version}, expected {versions}",
+                code="unknown-version",
+                where="the file header",
+            )
 
-        if file_size > reader.size:
-            raise FormatError(f"the {magic} file is cut off: expected 0x{file_size:X} bytes, got 0x{reader.size:X}")
+        if file_size > reader.size and not tolerant:
+            raise FormatError(
+                f"the {magic} file is cut off: expected 0x{file_size:X} bytes, got 0x{reader.size:X}", code="truncated"
+            )
 
         if file_size < header_size or header_size < HEADER_SIZE:
-            raise FormatError(f"the {magic} file cannot contain its declared header")
+            raise FormatError(
+                f"the {magic} file cannot contain its declared header", code="bad-layout", where="the file header"
+            )
 
         return cls(magic, version, file_size, header_size, block_count)
 
@@ -63,13 +80,20 @@ class FileHeader:
 def read_blocks(reader: BinaryReader, header: FileHeader, magics: Sequence[str]) -> list[BlockLocation]:
     if header.header_size != HEADER_SIZE:
         size = f"0x{header.header_size:X}"
-        raise UnsupportedError(f"unsupported {header.magic!r} header size {size}", offset=HEADER_SIZE_OFFSET)
+        raise UnsupportedError(
+            f"unsupported {header.magic!r} header size {size}",
+            offset=HEADER_SIZE_OFFSET,
+            code="bad-layout",
+            where="the file header",
+        )
 
     if header.block_count != len(magics):
         names = ", ".join(magics)
         raise UnsupportedError(
             f"unsupported {header.magic!r} block count {header.block_count}, expected {names}",
             offset=BLOCK_COUNT_OFFSET,
+            code="bad-count",
+            where="the file header",
         )
 
     blocks = []
@@ -77,16 +101,25 @@ def read_blocks(reader: BinaryReader, header: FileHeader, magics: Sequence[str])
     for magic in magics:
         block = read_block(reader, offset, magic)
         if offset + block.size > header.file_size:
-            raise FormatError(f"the {magic} block exceeds the declared file size")
+            raise FormatError(
+                f"the {magic} block exceeds the declared file size", code="bad-offset", where=f"the {magic} block"
+            )
 
         if block.size % BLOCK_ALIGNMENT:
-            raise UnsupportedError(f"expected {BLOCK_ALIGNMENT}-byte block alignment for {magic!r}", offset=offset)
+            raise UnsupportedError(
+                f"expected {BLOCK_ALIGNMENT}-byte block alignment for {magic!r}",
+                offset=offset,
+                code="bad-layout",
+                where=f"the {magic} block",
+            )
 
         blocks.append(block)
         offset += block.size
 
     if header.file_size > offset:
-        raise UnsupportedError(f"unsupported trailing data after the last {header.magic!r} block", offset=offset)
+        raise UnsupportedError(
+            f"unsupported trailing data after the last {header.magic!r} block", offset=offset, code="bad-layout"
+        )
 
     return blocks
 

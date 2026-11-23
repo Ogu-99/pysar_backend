@@ -10,20 +10,21 @@ import re
 from collections.abc import Collection
 from pathlib import Path
 
+from pysar_core.codec import aac
 from pysar_core.convert.archive import bank_to_dls, bank_to_soundfont
 from pysar_core.convert.encoding import EXTENSIONS, SampleFormat, encode_audio
 from pysar_core.convert.midi import to_midi
-from pysar_core.errors import ArgumentError, NotFoundError, UnsupportedError
+from pysar_core.errors import ArgumentError, NotFoundError, RenderError, UnsupportedError
 from pysar_core.exporting.audio import ExportOptions, exported_audio, wav_file
 from pysar_core.filesystem import StrPath, save_file
-from pysar_core.formats import FileKind
+from pysar_core.formats import FileKind, nxopus
 from pysar_core.formats.detection import detect
 from pysar_core.formats.support import format_of
 from pysar_core.model import SoundArchive, sources, wave_contents
 from pysar_core.model.external_files import ExternalFiles
 from pysar_core.model.files import RawWaveData
 from pysar_core.model.history import History
-from pysar_core.model.items import Bank, SequenceSound, StreamSound, WaveSound, describe
+from pysar_core.model.items import Bank, SequenceSound, StreamFileType, StreamSound, WaveSound, describe
 from pysar_core.model.loose_files import LooseFile
 from pysar_core.model.sources import SoundSelector, find_sound, find_sound_or_bank
 from pysar_core.model.wave_archive_numbers import relayout_wave_ids
@@ -36,6 +37,10 @@ from pysar_core.sequence.languages import AnySequence, language_for
 from pysar_core.sounds import StreamTrack, sound_formats
 
 MIDI_EXTENSIONS = (".mid", ".midi")
+# The file of a stream sound of file type AAC, as the game stores it
+AAC_EXTENSION = ".aac"
+# The Nintendo Opus file of a Switch stream sound of file type Opus, as the game stores it
+OPUS_EXTENSION = ".opus"
 INSTRUMENT_FILES = {".dls": bank_to_dls, ".sf2": bank_to_soundfont}
 UNVARIED_EXTENSIONS = (".mml", *INSTRUMENT_FILES)
 
@@ -301,6 +306,28 @@ def _stored_files(
     if isinstance(item, WaveSound) and extension == FileKind.WAVE.extension(family):
         return {path: _played_wave(opened, item, options)}
 
+    if isinstance(item, StreamSound) and item.file_type is StreamFileType.AAC:
+        # An AAC sound's file is plain ADTS, which detect() doesn't know. .aac keeps it as it is.
+        if extension != AAC_EXTENSION:
+            return None
+        if options.variation is not None or tracks is not None:
+            raise UnsupportedError(f"native export of {describe(item)} keeps its AAC file whole")
+        data = sources.file_data(opened, item, directory)
+        # A damaged file is refused, not copied. Decoding it finds damage the frame headers don't show.
+        try:
+            aac.decode(data)
+        except aac.DamagedAacError as err:
+            stored = item.file.external_path if item.file is not None else None
+            raise RenderError(f"the AAC file {stored!r} of {describe(item)} is damaged from frame {err.frame}") from err
+        return {path: data}
+
+    if isinstance(item, StreamSound) and item.file_type is StreamFileType.OPUS:
+        if extension != OPUS_EXTENSION:
+            return None
+        if options.variation is not None or tracks is not None:
+            raise UnsupportedError(f"native export of {describe(item)} keeps its Opus file whole")
+        return {path: sources.file_data(opened, item, directory)}
+
     data = sources.file_data(opened, item, directory)
     if extension != detect(data).kind.extension(family):
         return None
@@ -351,17 +378,30 @@ def _stored_loose_files(
             data = _with_tracks(data, stream_tracks(opened, name), tracks)
         return {path: data}
 
-    if name is not None or extension != opened.kind.extension(family):
+    whole = isinstance(opened.contents, aac.AdtsFile | nxopus.OpusFile)
+    if name is not None or extension != _loose_extension(opened):
         return None
 
     if options.variation is not None:
         raise UnsupportedError(f"variations require an archive sequence sound, got {opened.magic!r}")
 
     data = opened.to_bytes()
+    if tracks is not None and whole:
+        raise UnsupportedError(f"native export of an {opened.magic!r} file keeps it whole")
     if tracks is not None:
         data = _with_tracks(data, stream_tracks(opened), tracks)
 
     return {path: data}
+
+
+def _loose_extension(opened: LooseFile) -> str:
+    if isinstance(opened.contents, aac.AdtsFile):
+        return AAC_EXTENSION
+
+    if isinstance(opened.contents, nxopus.OpusFile):
+        return OPUS_EXTENSION
+
+    return opened.kind.extension(opened.family)
 
 
 def _played_wave(archive: SoundArchive, sound: WaveSound, options: ExportOptions) -> bytes:

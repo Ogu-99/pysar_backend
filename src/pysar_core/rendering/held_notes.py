@@ -53,6 +53,9 @@ class Holding:
         self._held_since: int | None = None
         self._budget = Budget()
 
+    def take_time(self) -> None:
+        self._budget.unlimit()
+
     def begin(self) -> None:
         self._budget.begin()
 

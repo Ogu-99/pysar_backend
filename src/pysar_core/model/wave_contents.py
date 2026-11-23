@@ -25,6 +25,7 @@ from pysar_core.model.edit_checks import check_references_to, index_of
 from pysar_core.model.files import Peeked, RawWaveData, Serialized, SoundFile, StoredFile, WaveArchive
 from pysar_core.model.history import History
 from pysar_core.model.items import WaveSound, describe, in_use_error
+from pysar_core.model.sources.files import stored_contents
 from pysar_core.model.wave_archive_numbers import relayout_wave_ids, slot_files, slots_of, wave_archives_named_by
 from pysar_core.sounds import SoundFormats, WaveReference, sound_formats
 
@@ -296,7 +297,13 @@ class _ArchiveWaves:
         peeked: Peeked | None,
         users: WaveArchiveUsers | None,
     ) -> None:
-        contents = _contents(wave_archive, editing, peeked)
+        if wave_archive.is_empty and not editing:
+            contents = stored_contents(archive, wave_archive, wave_archive)
+        elif wave_archive.is_empty and wave_archive.is_external:
+            contents = _held_contents(archive, wave_archive)
+        else:
+            contents = _contents(wave_archive, editing, peeked)
+
         self.formats = sound_formats(archive.family, archive.platform)
         files = self.formats.wave_archive_files(contents)
         if files is None:
@@ -573,6 +580,14 @@ def _wave_sound_entry_lists(files: list[SoundFile]) -> list[list[Any]]:
         raise EditError("cannot edit wave sound entries when group copies have different entry counts")
 
     return entry_lists
+
+
+def _held_contents(archive: "SoundArchive", wave_archive: WaveArchive) -> Any:
+    """Load an external wave archive for editing. Saving writes it back to its external path."""
+    if not archive.hold_external_data(wave_archive):
+        raise NotFoundError(f"cannot edit {describe(wave_archive)}: {wave_archive.external_path!r} is missing")
+
+    return wave_archive.contents
 
 
 def _contents(stored: StoredFile, editing: bool, peeked: Peeked | None = None) -> Any:

@@ -6,6 +6,10 @@ Undo and redo restore accepted states without checking the guard again.
 
 Pending edits keep the committed token and revision. Caches must bypass them while editing is true.
 Only changes made through History are recorded.
+
+A step keeps the value it replaced, like the bytes of a file before an import.
+The history drops its oldest edits once there are more than its limit, or once
+the bytes they keep pass its byte budget.
 """
 
 from collections.abc import Iterator
@@ -16,6 +20,9 @@ from typing import Any, Protocol
 from pysar_core.errors import UnsupportedError
 
 DEFAULT_LIMIT = 1000
+# Replaced file data that undo may keep in memory. An imported stream replaces
+# 5 to 30 MB, so this is at least 17 of them. Edits of settings keep nothing.
+DEFAULT_MAX_BYTES = 512 * 1024 * 1024
 
 
 class Step(Protocol):
@@ -100,6 +107,8 @@ class Edit:
     steps: list[Step] = field(default_factory=list)
     revision: int = 0
     state: object = field(default_factory=object, repr=False)
+    # Bytes of replaced data that only undoing this edit needs
+    kept_bytes: int = 0
 
     def undo(self) -> None:
         for step in reversed(self.steps):
@@ -117,13 +126,21 @@ class History:
 
     Args:
         limit: Maximum number of edits to retain. None keeps all edits. Zero disables undo.
+        max_bytes: Bytes of replaced data that the retained edits may keep.
+            The oldest edits are discarded beyond it. The newest edit always
+            stays. None sets no budget.
     """
 
-    def __init__(self, limit: int | None = DEFAULT_LIMIT) -> None:
+    def __init__(self, limit: int | None = DEFAULT_LIMIT, max_bytes: int | None = DEFAULT_MAX_BYTES) -> None:
         if limit is not None and limit < 0:
             raise ValueError(f"history limit must be nonnegative or None, got {limit!r}")
 
+        if max_bytes is not None and max_bytes < 0:
+            raise ValueError(f"history byte budget must be nonnegative or None, got {max_bytes!r}")
+
         self.limit = limit
+        self.max_bytes = max_bytes
+        self._trimmed = False
         self._undo: list[Edit] = []
         self._redo: list[Edit] = []
         self._open: Edit | None = None
@@ -145,6 +162,14 @@ class History:
             raise RuntimeError("cannot change the guard during an active edit")
 
         self._guard = guard
+
+    @property
+    def trimmed(self) -> bool:
+        """Whether edits were discarded since the history began or was cleared.
+
+        The oldest edit that can be undone then isn't the first one made.
+        """
+        return self._trimmed
 
     @property
     def can_undo(self) -> bool:
@@ -212,6 +237,7 @@ class History:
         modified = self.is_modified
         self._undo.clear()
         self._redo.clear()
+        self._trimmed = False
         self._base = object()
         self._base_revision = self._next_revision()
         if not modified:
@@ -286,14 +312,36 @@ class History:
 
     def _push(self, edit: Edit) -> None:
         edit.revision = self._next_revision()
+        edit.kept_bytes = sum(_kept_bytes(step) for step in edit.steps)
         self._undo.append(edit)
         self._redo.clear()
-        if self.limit is not None and len(self._undo) > self.limit:
-            discarded = len(self._undo) - self.limit
-            last_discarded = self._undo[discarded - 1]
-            self._base = last_discarded.state
-            self._base_revision = last_discarded.revision
-            del self._undo[:discarded]
+        discarded = self._too_many()
+        if not discarded:
+            return
+
+        last_discarded = self._undo[discarded - 1]
+        self._base = last_discarded.state
+        self._base_revision = last_discarded.revision
+        self._trimmed = True
+        del self._undo[:discarded]
+
+    def _too_many(self) -> int:
+        """Return how many of the oldest edits are over the limit or the byte budget."""
+        edits = self._undo
+        discarded = 0
+        if self.limit is not None:
+            discarded = max(0, len(edits) - self.limit)
+
+        if self.max_bytes is None:
+            return discarded
+
+        kept = sum(edit.kept_bytes for edit in edits[discarded:])
+        # The newest edit stays undoable however much it keeps.
+        while kept > self.max_bytes and discarded < len(edits) - 1:
+            kept -= edits[discarded].kept_bytes
+            discarded += 1
+
+        return discarded
 
     def undo(self) -> str | None:
         """Undo the latest edit. Return its description or None if history is empty."""
@@ -365,6 +413,20 @@ class History:
 
         self._take(RemoveItem(items, index, item), "Remove item")
         return index
+
+
+def _kept_bytes(step: Step) -> int:
+    # What a step replaced or removed says how many bytes it holds on its own
+    # (StoredFile.kept_bytes). Other values count as nothing.
+    if isinstance(step, SetAttribute | ReplaceItem):
+        replaced = step.old
+    elif isinstance(step, RemoveItem):
+        replaced = step.item
+    else:
+        return 0
+
+    kept: int = getattr(replaced, "kept_bytes", 0)
+    return kept
 
 
 # Model objects must retain their identities even when their fields match. These scalar values can be exchanged.

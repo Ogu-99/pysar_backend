@@ -3,3 +3,6 @@ include native/third_party/opus/COPYING
 include native/third_party/opus/AUTHORS
 include native/third_party/opus/README
 include native/third_party/opus/package_version
+include native/third_party/faad2/COPYING
+include native/third_party/faad2/AUTHORS
+include native/third_party/faad2/README

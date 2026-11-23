@@ -47,12 +47,14 @@ def read(data: Buffer) -> StreamList:
     count = StreamListHeader.read(reader, 0).count
     end = HEADER_SIZE + count * ENTRY_SIZE
     if end > reader.size:
-        raise FormatError(f"the stream list has {count} streams, but room for fewer")
+        raise FormatError(f"the stream list has {count} streams, but room for fewer", code="truncated")
 
     streams = [StreamEntry.read(reader, HEADER_SIZE + index * ENTRY_SIZE) for index in range(count)]
     padding = reader.view_at(end, reader.size - end)
     if reader.size != align_up(end, ALIGNMENT) or any(padding):
-        raise UnsupportedError("stream lists with data after their streams aren't supported", offset=end)
+        raise UnsupportedError(
+            "stream lists with data after their streams aren't supported", offset=end, code="bad-layout"
+        )
 
     return StreamList(streams)
 
@@ -73,7 +75,9 @@ def _read_named(reader: BinaryReader) -> StreamList:
     streams = []
     for (offset,) in offsets:
         if offset != position:
-            raise UnsupportedError("stream lists whose names aren't in order aren't supported", offset=offset)
+            raise UnsupportedError(
+                "stream lists whose names aren't in order aren't supported", offset=offset, code="bad-layout"
+            )
 
         name = reader.cstring_at(offset, NAME_ENCODING)
         streams.append(StreamEntry(name))
@@ -81,7 +85,9 @@ def _read_named(reader: BinaryReader) -> StreamList:
 
     padding = reader.view_at(position, reader.size - position)
     if reader.size != align_up(position, ALIGNMENT) or any(padding):
-        raise UnsupportedError("stream lists with data after their streams aren't supported", offset=position)
+        raise UnsupportedError(
+            "stream lists with data after their streams aren't supported", offset=position, code="bad-layout"
+        )
 
     return StreamList(streams, named=True)
 

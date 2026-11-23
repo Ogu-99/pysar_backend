@@ -8,15 +8,17 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from pysar_core.binary import Buffer, view_of
+from pysar_core.codec import aac
 from pysar_core.codec.audio import Audio
 from pysar_core.errors import FormatError
 from pysar_core.filesystem import FileSource, read_file
-from pysar_core.formats import FileKind, bars, darc, garc, nds, rarc, sarc, yaz0
+from pysar_core.formats import FileKind, bars, darc, garc, nds, nxopus, rarc, sarc, yaz0
 from pysar_core.formats.detection import detect
 from pysar_core.formats.support import format_of
 from pysar_core.model.archive import SoundArchive
 from pysar_core.model.loose_files import LooseFile
 from pysar_core.model.opening import archive_of, is_compressed_archive, root_of
+from pysar_core.platform import Family, Platform
 
 
 @runtime_checkable
@@ -76,6 +78,18 @@ def open_data(data: Buffer, path: Path | None = None) -> SoundArchive | LooseFil
             f"expected a sound file, got container signature {bytes(data[:4])!r}. "
             "Use pysar_core.containers.open_container() to open it"
         )
+
+    if aac.is_adts(data):
+        # A damaged file is refused here, not when it plays. Its frames must fill it.
+        aac.frame_count(data)
+        # ADTS names no console. NintendoWare plays AAC streams on the Wii U.
+        return LooseFile(Family.CAFE, Platform.WII_U, FileKind.STREAM, aac.AdtsFile(bytes(data)), path)
+
+    if nxopus.is_nx_opus(data):
+        # A damaged file is refused here, not when it plays
+        nxopus.read(data)
+        # Switch games of the Wii U's NintendoWare family play these as stream files
+        return LooseFile(Family.CAFE, Platform.SWITCH, FileKind.STREAM, nxopus.OpusFile(bytes(data)), path)
 
     detected = detect(data)
     if detected.kind is FileKind.SOUND_ARCHIVE:

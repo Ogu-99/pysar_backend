@@ -31,12 +31,22 @@ def form_type(data: Buffer) -> bytes | None:
 def riff_chunks(data: Buffer) -> Iterator[Chunk]:
     data = _byte_view(data)
     if len(data) < RIFF_HEADER_SIZE or bytes(data[:CHUNK_ID_SIZE]) != b"RIFF":
-        raise FormatError(f"expected a RIFF header, got {bytes(data[:RIFF_HEADER_SIZE])!r}", offset=0)
+        raise FormatError(
+            f"expected a RIFF header, got {bytes(data[:RIFF_HEADER_SIZE])!r}",
+            offset=0,
+            code="bad-magic",
+            where="the file header",
+        )
 
     reader = BinaryReader(data, ByteOrder.LITTLE)
     end = CHUNK_HEADER_SIZE + reader.u32_at(CHUNK_ID_SIZE)
     if not RIFF_HEADER_SIZE <= end <= len(data):
-        raise FormatError(f"riff size ends at {end}, expected {RIFF_HEADER_SIZE}..{len(data)}", offset=CHUNK_ID_SIZE)
+        raise FormatError(
+            f"riff size ends at {end}, expected {RIFF_HEADER_SIZE}..{len(data)}",
+            offset=CHUNK_ID_SIZE,
+            code="truncated" if end > len(data) else "bad-value",
+            where="the file header",
+        )
 
     return _chunks(reader, RIFF_HEADER_SIZE, end)
 
@@ -49,7 +59,9 @@ def list_chunks(contents: Buffer) -> tuple[bytes, dict[bytes, memoryview]]:
 def list_items(contents: Buffer) -> tuple[bytes, list[Chunk]]:
     contents = _byte_view(contents)
     if len(contents) < FORM_TYPE_SIZE:
-        raise FormatError(f"list payload has {len(contents)} bytes, expected at least {FORM_TYPE_SIZE}")
+        raise FormatError(
+            f"list payload has {len(contents)} bytes, expected at least {FORM_TYPE_SIZE}", code="truncated"
+        )
 
     reader = BinaryReader(contents, ByteOrder.LITTLE)
     form = bytes(contents[:FORM_TYPE_SIZE])
@@ -78,14 +90,18 @@ def _chunks(reader: BinaryReader, offset: int, end: int) -> Iterator[Chunk]:
         chunk_id, size = reader.unpack_at(offset, "4sI")
         start = offset + CHUNK_HEADER_SIZE
         if start + size > end:
-            raise FormatError(f"chunk {chunk_id!r} ends at {start + size}, past container end {end}", offset=offset)
+            raise FormatError(
+                f"chunk {chunk_id!r} ends at {start + size}, past container end {end}", offset=offset, code="truncated"
+            )
 
         yield chunk_id, reader.view_at(start, size)
 
         offset = start + size + size % CHUNK_ALIGNMENT
 
     if offset < end:
-        raise FormatError(f"chunk header has {end - offset} bytes, expected {CHUNK_HEADER_SIZE}", offset=offset)
+        raise FormatError(
+            f"chunk header has {end - offset} bytes, expected {CHUNK_HEADER_SIZE}", offset=offset, code="truncated"
+        )
 
 
 @contextmanager

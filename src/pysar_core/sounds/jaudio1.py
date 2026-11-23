@@ -30,7 +30,7 @@ from pysar_core.sounds.jaudio2 import wave_references as wave_references
 from pysar_core.sounds.jaudio2 import wave_timing as wave_timing
 from pysar_core.sounds.jaudio2 import wave_with_loop as wave_with_loop
 from pysar_core.sounds.jaudio2 import zone_areas as zone_areas
-from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamSummary, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData
 from pysar_core.sounds.waves import DSP_ADPCM, Waves
 
@@ -157,3 +157,9 @@ def stream_timing(stream: afc.AfcStream) -> StreamTiming:
     header = stream.header
     loop = (header.loop_start, header.sample_count) if header.loops else None
     return StreamTiming(header.sample_rate, header.sample_count, loop)
+
+
+def stream_summary(data: Buffer) -> StreamSummary:
+    # afc.read() reads the header and the padding after the frames, and only takes a view of the frames
+    stream = afc.read(data)
+    return StreamSummary(stream_timing(stream), len(stream_tracks(stream)))

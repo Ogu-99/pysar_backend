@@ -29,9 +29,12 @@ OWN_WAVE_SYSTEM = 0xFFFF
 
 @dataclass(frozen=True, slots=True)
 class SystemGroup:
+    """A wave group and its .aw data. stored_path is the path the archive stores for the .aw file."""
+
     system: wsys.Wsys
     group: int
     data: Buffer | None
+    stored_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +49,7 @@ class NumberedWaves(WaveSystemWaves):
         super().__init__(first, [None if group is None else group.data for group in groups])
         self._records: dict[int, wsys.Wave] = {}
         self._names: dict[int, str] = {}
+        self._wave_stored_paths: dict[int, str | None] = {}
         self._places = {}
         self._numbers: dict[tuple[int, int], int] = {}
         self._addresses: dict[int, tuple[int, int]] | None = None
@@ -53,13 +57,15 @@ class NumberedWaves(WaveSystemWaves):
         for system in _systems_of(groups):
             ids = system.wave_ids()
             for wave_id, (group, index) in ids.items():
-                place = _place_of(groups, system, group)
-                if place is not None:
+                found = _place_of(groups, system, group)
+                if found is not None:
+                    place, system_group = found
                     number = base + wave_id
                     self._numbers.setdefault((system.wsys_id, wave_id), number)
                     self._places[number] = place, index
                     self._records[number] = system.groups[group].waves[index]
                     self._names[number] = system.groups[group].name
+                    self._wave_stored_paths[number] = system_group.stored_path
 
             base += max(ids, default=-1) + 1
 
@@ -94,7 +100,8 @@ class NumberedWaves(WaveSystemWaves):
         data = self._groups[place]
         if data is None:
             name = self._names[index]
-            raise RenderError(f"wave {index!r} refers to missing archive {name!r}")
+            stored = self._wave_stored_paths.get(index) or name
+            raise RenderError(f"wave {index!r} refers to missing archive {name!r}", stored_path=stored)
 
         try:
             audio = afc.decode_wave(record, aw.wave_data(data, record))
@@ -113,10 +120,11 @@ def _systems_of(groups: Sequence[SystemGroup | None]) -> list[wsys.Wsys]:
     return systems
 
 
-def _place_of(groups: Sequence[SystemGroup | None], system: wsys.Wsys, group: int) -> int | None:
+def _place_of(groups: Sequence[SystemGroup | None], system: wsys.Wsys, group: int) -> tuple[int, SystemGroup] | None:
+    """Return the place of a wave group in groups and the entry found there."""
     for place, each in enumerate(groups):
         if each is not None and each.system is system and each.group == group:
-            return place
+            return place, each
 
     return None
 

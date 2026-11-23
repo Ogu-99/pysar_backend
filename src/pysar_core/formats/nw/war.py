@@ -21,12 +21,13 @@ from pysar_core.formats.nw.common import (
     write_file_header,
 )
 from pysar_core.platform import Family, Platform
-from pysar_core.versions import Version, VersionRange, by_family
+from pysar_core.versions import Version, VersionRange, by_platform, family_versions
 
 KIND = "WAR"
-VERSIONS = by_family(
+PLATFORM_VERSIONS = by_platform(
     {Family.CTR: VersionRange(Version(1, 0), Version(1, 0)), Family.CAFE: VersionRange(Version(0, 1), Version(0, 1))}
 )
+VERSIONS = family_versions(PLATFORM_VERSIONS)
 
 BLOCK_TYPES = (ElementType.WAR_INFO_BLOCK, ElementType.WAR_FILE_BLOCK)
 WAVE_ALIGNMENT = 0x20
@@ -43,7 +44,7 @@ class WaveArchive:
 def read(data: Buffer) -> WaveArchive:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND)
-    header.require_version(VERSIONS)
+    header.require_version(PLATFORM_VERSIONS)
     check_block_types(header, BLOCK_TYPES)
     info_block = header.require_block(ElementType.WAR_INFO_BLOCK)
     file_block = header.require_block(ElementType.WAR_FILE_BLOCK)
@@ -54,7 +55,7 @@ def read(data: Buffer) -> WaveArchive:
     for reference in table:
         start = reference.resolve(0)
         if start is None:
-            raise FormatError("a wave of the wave archive is missing")
+            raise FormatError("a wave of the wave archive is missing", code="bad-offset")
 
         waves.append(files.view_at(start, reference.size))
 

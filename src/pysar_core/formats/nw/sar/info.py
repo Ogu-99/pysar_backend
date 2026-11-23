@@ -316,7 +316,8 @@ class InternalFileInfo(Struct):
     TYPE: ClassVar[int] = ElementType.SAR_INTERNAL_FILE_INFO
 
     location: SizedReference = field(default_factory=SizedReference)
-    groups: Annotated[Ref[IdTable], FILE_GROUPS] = field(default_factory=IdTable)
+    # None when a file leaves out the table. Saving lists the groups again.
+    groups: Annotated[OptionalRef[IdTable], FILE_GROUPS] = field(default_factory=IdTable)
 
 
 class ExternalFileInfo(Struct):
@@ -343,7 +344,8 @@ class SoundArchivePlayerInfo(Struct):
     wave_sound_count: u16 = 0
     wave_track_count: u16 = 0
     stream_buffer_times: u8 = 0
-    padding = Padding(1)
+    # nn::atk loads wave archives as advanced wave sounds when it's set. Super Mario Odyssey leaves it 0.
+    advanced_wave_sounds: u8 = 0
     options: Options = field(default_factory=dict)
 
 
@@ -422,7 +424,7 @@ def has_prefetch_room(reader: BinaryReader, body: int, version: Version) -> bool
         targets = [Reference.read(reader, info + field_offset).resolve(info) for field_offset in reference_fields]
         following = [target for target in targets if target is not None]
         if not following:
-            raise FormatError("a stream sound refers to nothing", offset=info)
+            raise FormatError("a stream sound refers to nothing", offset=info, code="bad-offset")
 
         return min(following) - info > size_of(StreamSoundInfo, version)
 

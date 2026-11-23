@@ -67,7 +67,9 @@ def read(data: Buffer) -> Ssar:
 
     code_end = data_block.offset + data_block.size
     if code_offset > code_end:
-        raise FormatError("the table of sequences runs past the DATA block", offset=data_block.offset)
+        raise FormatError(
+            "the table of sequences runs past the DATA block", offset=data_block.offset, code="bad-offset"
+        )
 
     sequence_data = reader.view_at(code_offset, code_end - code_offset)
     sequences: list[SNDSeqArcSeqInfo | None] = []
@@ -87,7 +89,9 @@ def _sequence_of(info: SNDSeqArcSeqInfo, code_size: int, offset: int) -> SNDSeqA
         return None
 
     if info.offset >= code_size:
-        raise FormatError(f"a sequence starts at 0x{info.offset:X}, after the bytecode", offset=offset)
+        raise FormatError(
+            f"a sequence starts at 0x{info.offset:X}, after the bytecode", offset=offset, code="bad-offset"
+        )
 
     return info
 

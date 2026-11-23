@@ -187,6 +187,9 @@ JAUDIO1 = replace(
     updates_voices_first=False,
 )
 
+# nn::atk mixes at 48 kHz. The rest is the Wii U's, which no Switch game has been checked against.
+SWITCH = replace(CAFE, name="Switch", sample_rate=48000.0, frame_samples=144)
+
 SOUND_SYSTEMS: Mapping[Family, SoundSystem] = {
     Family.ALTO: replace(CAFE, name="Alto recordings", sample_rate=48000),
     Family.NITRO: NITRO,

@@ -85,6 +85,8 @@ FIELDS: dict[type, dict[str, Rule]] = {
         "prefetch": FREE,
         "file_type": FREE,
         "loop": FREE,
+        "end": FREE,
+        "decode_mode": FREE,
         "force_stereo": FREE,
         "channel_control": FREE,
     },

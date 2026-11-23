@@ -53,7 +53,7 @@ class _Text(Kind):
         try:
             return raw.rstrip(b"\0").decode("ascii")
         except UnicodeDecodeError as error:
-            raise FormatError("the text isn't ASCII", offset=offset) from error
+            raise FormatError("the text isn't ASCII", offset=offset, code="bad-string") from error
 
     def encode(self, context: WriteContext, value: Any, offset: int) -> tuple[Any, ...]:
         try:
@@ -217,7 +217,9 @@ def is_nds(data: Buffer) -> bool:
 
 def read(data: Buffer) -> Rom:
     if not is_nds(data):
-        raise FormatError("not an NDS ROM: its header's checksums don't match")
+        raise FormatError(
+            "not an NDS ROM: its header's checksums don't match", code="bad-magic", where="the ROM header"
+        )
 
     reader = BinaryReader(data, ByteOrder.LITTLE)
     header = RomHeader.read(reader, 0)
@@ -231,14 +233,21 @@ def read(data: Buffer) -> Rom:
 def _read_fat(reader: BinaryReader, header: RomHeader) -> list[tuple[int, int]]:
     entry_size = size_of(FileEntry)
     if header.fat_size % entry_size:
-        raise FormatError(f"the FAT's size isn't a multiple of {entry_size} bytes", offset=header.fat_offset)
+        raise FormatError(
+            f"the FAT's size isn't a multiple of {entry_size} bytes",
+            offset=header.fat_offset,
+            code="bad-count",
+            where="the FAT",
+        )
 
     fat = []
     for file_id in range(header.fat_size // entry_size):
         offset = header.fat_offset + file_id * entry_size
         entry = FileEntry.read(reader, offset)
         if entry.end_address < entry.start_address:
-            raise FormatError(f"file {file_id} ends before it starts", offset=offset)
+            raise FormatError(
+                f"file {file_id} ends before it starts", offset=offset, code="bad-offset", where="the FAT"
+            )
 
         fat.append((entry.start_address, entry.end_address))
 
@@ -259,7 +268,7 @@ def _read_fnt(reader: BinaryReader, header: RomHeader, file_count: int) -> tuple
         relative = entries[index].sub_table_offset
         sub_table = fnt + relative
         if not table_size <= relative < header.fnt_size:
-            raise FormatError(f"fnt directory {index} has an invalid table offset")
+            raise FormatError(f"fnt directory {index} has an invalid table offset", code="bad-offset", where="the FNT")
 
         file_id = entries[index].first_file_id
         for name, directory_id in _read_sub_table(reader, sub_table):
@@ -271,13 +280,18 @@ def _read_fnt(reader: BinaryReader, header: RomHeader, file_count: int) -> tuple
 
             child = directory_id - DIRECTORY_IDS
             if child not in range(len(entries)) or child in directories:
-                raise FormatError(f"fnt names directory 0x{directory_id:X} where it can't be", offset=sub_table)
+                raise FormatError(
+                    f"fnt names directory 0x{directory_id:X} where it can't be",
+                    offset=sub_table,
+                    code="bad-reference",
+                    where="the FNT",
+                )
 
             directories[child] = path
             pending.append(child)
 
     if len(directories) != len(entries):
-        raise FormatError("a directory of the ROM is in no other", offset=fnt)
+        raise FormatError("a directory of the ROM is in no other", offset=fnt, code="bad-reference", where="the FNT")
 
     by_id = sorted(paths.items(), key=lambda item: item[1])
     return [directories[index] for index in range(len(entries))], dict(by_id)
@@ -287,7 +301,7 @@ def _read_main_table(reader: BinaryReader, fnt: int) -> list[_DirectoryEntry]:
     root = _DirectoryEntry.read(reader, fnt)
     count = root.parent_id
     if not 0 < count <= MAX_DIRECTORIES:
-        raise FormatError(f"fnt claims {count} directories", offset=fnt)
+        raise FormatError(f"fnt claims {count} directories", offset=fnt, code="bad-count", where="the FNT")
 
     entry_size = size_of(_DirectoryEntry)
     return [_DirectoryEntry.read(reader, fnt + i * entry_size) for i in range(count)]
@@ -298,12 +312,22 @@ def _read_sub_table(reader: BinaryReader, offset: int) -> list[tuple[str, int | 
     with reader.at(offset):
         while (kind := reader.u8()) != END_OF_SUB_TABLE:
             if kind == DIRECTORY_FLAG:
-                raise FormatError(f"a sub table of FNT has the reserved byte 0x{kind:X}", offset=reader.pos - 1)
+                raise FormatError(
+                    f"a sub table of FNT has the reserved byte 0x{kind:X}",
+                    offset=reader.pos - 1,
+                    code="bad-value",
+                    where="the FNT",
+                )
 
             name_offset = reader.pos
             raw = reader.bytes(kind & NAME_LENGTH_MASK)
             if not raw.isascii():
-                raise UnsupportedError("nds file names that aren't ASCII aren't supported", offset=name_offset)
+                raise UnsupportedError(
+                    "nds file names that aren't ASCII aren't supported",
+                    offset=name_offset,
+                    code="bad-string",
+                    where="the FNT",
+                )
 
             directory_id = reader.u16() if kind & DIRECTORY_FLAG else None
             names.append((raw.decode("ascii"), directory_id))
@@ -317,9 +341,13 @@ def _joined(directory: str, name: str) -> str:
 
 def _add_file(paths: dict[str, int], path: str, file_id: int, file_count: int) -> None:
     if file_id >= file_count:
-        raise FormatError(f"file {path!r} has ID {file_id}, outside the FAT of {file_count} files")
+        raise FormatError(
+            f"file {path!r} has ID {file_id}, outside the FAT of {file_count} files",
+            code="bad-reference",
+            where="the FNT",
+        )
 
     if path in paths:
-        raise FormatError(f"fnt names two files {path!r}")
+        raise FormatError(f"fnt names two files {path!r}", code="bad-value", where="the FNT")
 
     paths[path] = file_id

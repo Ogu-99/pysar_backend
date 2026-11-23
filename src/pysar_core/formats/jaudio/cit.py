@@ -116,12 +116,12 @@ def scale_names(scale: Sequence[int]) -> str:
 
 def read(data: Buffer) -> Cit:
     if not is_cit(data):
-        raise FormatError("not a CIT: it doesn't have CITS at 4")
+        raise FormatError("not a CIT: it doesn't have CITS at 4", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     _, _, size, chord_count, pair_count = reader.unpack_at(0, HEADER_FORMAT)
     if size > reader.size:
-        raise FormatError("the CIT is shorter than its header says")
+        raise FormatError("the CIT is shorter than its header says", code="truncated")
 
     offsets = reader.unpack_at(HEADER_SIZE, f"{chord_count + pair_count}I")
     table = Cit()
@@ -167,6 +167,6 @@ def write(table: Cit) -> bytes:
 
 def _scale(notes: Sequence[int]) -> bytes:
     if len(notes) != SCALE_SIZE:
-        raise FormatError(f"a scale of a CIT has {SCALE_SIZE} notes")
+        raise FormatError(f"a scale of a CIT has {SCALE_SIZE} notes", code="bad-count")
 
     return bytes(notes)

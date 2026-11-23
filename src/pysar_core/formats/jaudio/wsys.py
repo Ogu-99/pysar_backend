@@ -117,16 +117,23 @@ def check_layout(wsys: Wsys) -> None:
 
 def _read(data: Buffer) -> Wsys:
     if not is_wsys(data):
-        raise FormatError("not a WSYS: it doesn't start with WSYS")
+        raise FormatError("not a WSYS: it doesn't start with WSYS", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     header = reader.unpack_at(0, HEADER_FORMAT)
     _, size, wsys_id, wave_table_size, winf, wbct, reserved = header
     if size != reader.size:
-        raise FormatError(f"the WSYS says it's {size} bytes, but has {reader.size}")
+        raise FormatError(
+            f"the WSYS says it's {size} bytes, but has {reader.size}",
+            code="truncated" if size > reader.size else "bad-layout",
+        )
 
     if any(reserved):
-        raise UnsupportedError("wsys files with reserved bytes that aren't zero aren't supported")
+        raise UnsupportedError(
+            "wsys files with reserved bytes that aren't zero aren't supported",
+            code="bad-value",
+            where="the file header",
+        )
 
     wsys = Wsys(wsys_id, wave_table_size)
     check_tag(reader, winf, WINF_TAG)
@@ -135,7 +142,9 @@ def _read(data: Buffer) -> Wsys:
 
     check_tag(reader, wbct, WBCT_TAG)
     if reader.u32_at(wbct + len(WBCT_TAG)) != WBCT_UNKNOWN:
-        raise UnsupportedError("wsys files with another value after WBCT aren't supported", offset=wbct)
+        raise UnsupportedError(
+            "wsys files with another value after WBCT aren't supported", offset=wbct, code="bad-value"
+        )
 
     for offset in _read_offsets(reader, wbct + len(WBCT_TAG) + OFFSET_SIZE):
         wsys.scenes.append(_read_scene(reader, offset))
@@ -149,7 +158,7 @@ def _read_group(reader: BinaryReader, offset: int) -> WaveGroup:
     try:
         group = WaveGroup(name.decode(NAME_ENCODING))
     except UnicodeDecodeError as error:
-        raise FormatError("the name of a wave group isn't ASCII", offset=offset) from error
+        raise FormatError("the name of a wave group isn't ASCII", offset=offset, code="bad-string") from error
 
     for wave_offset in _read_offsets(reader, offset + NAME_SIZE):
         group.waves.append(Wave.read(reader, wave_offset))

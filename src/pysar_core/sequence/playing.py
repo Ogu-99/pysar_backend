@@ -390,6 +390,15 @@ def perform(player: SequencePlayer, *, loops: int = 0, max_ticks: int = DEFAULT_
 
         player.skip(player.idle_ticks(last - player.tick))
 
+    return performance_of(player, events)
+
+
+def performance_of(player: SequencePlayer, events: list[Event]) -> Performance:
+    """Describe a player's run from every event it gave since its first step.
+
+    perform() ends with this. A caller that steps a player in a loop of its
+    own calls it once that loop stops where perform() would.
+    """
     end = events[-1] if events and isinstance(events[-1], End) else None
     held = set(player.held_voices) if end is not None else set()
     return Performance(

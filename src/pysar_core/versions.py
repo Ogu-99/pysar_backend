@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Self
 
-from pysar_core.platform import Family
+from pysar_core.platform import Family, Platform
 
 SHORT_VERSION_SIZE = 2
 LONG_VERSION_SIZE = 4
@@ -132,3 +132,27 @@ class Feature:
             raise TypeError(f"feature {self.description!r} requires a family tag on version {str(version)!r}")
 
         return value.get(version.family)
+
+
+def by_platform(
+    versions: Mapping[Family, VersionRange], *, switch: VersionRange | None = None
+) -> dict[Platform, VersionRange]:
+    """Map the 3DS, the Wii U and the Switch to the NintendoWare file versions their games read.
+
+    versions gives the 3DS's and the Wii U's. The Switch shares the Wii U's family. Its games read switch, or the Wii
+    U's versions when it's None.
+    """
+    tagged = by_family(versions)
+    switch_versions = tagged[Family.CAFE] if switch is None else by_family({Family.CAFE: switch})[Family.CAFE]
+    return {
+        Platform.THREE_DS: tagged[Family.CTR],
+        Platform.WII_U: tagged[Family.CAFE],
+        Platform.SWITCH: switch_versions,
+    }
+
+
+def family_versions(versions: Mapping[Platform, VersionRange]) -> dict[Family, VersionRange]:
+    """Return the versions each family's readers take from by_platform() versions: those of all its platforms."""
+    wii_u, switch = versions[Platform.WII_U], versions[Platform.SWITCH]
+    cafe = VersionRange(min(wii_u.oldest, switch.oldest), max(wii_u.newest, switch.newest))
+    return {Family.CTR: versions[Platform.THREE_DS], Family.CAFE: cafe}

@@ -1,14 +1,15 @@
 """Read and lay out Nintendo DS sound archives.
 
 read() links SDAT metadata to embedded file payloads. write() assigns block positions and file allocations.
-The optional SYMB table supplies names while INFO supplies playback settings.
+The optional SYMB table supplies names while INFO supplies playback settings. A tolerant read skips damaged names,
+files and layout checks and lists each skip in Sdat.damage.
 """
 
 from dataclasses import dataclass, field
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, Parts, align_up, largest_alignment
 from pysar_core.binary.structs import Count, Reserved, Struct, offset_of, size_of, u32
-from pysar_core.errors import UnsupportedError, WriteError
+from pysar_core.errors import PysarCoreError, UnsupportedError, WriteError, reading
 from pysar_core.formats.nitro import common
 from pysar_core.formats.nitro.common import (
     BLOCK_ALIGNMENT,
@@ -76,6 +77,21 @@ class _FileBlock(Struct, size=0x08):
     padding = Reserved(4)
 
 
+@dataclass(frozen=True, slots=True)
+class Damage:
+    """Something a tolerant read skipped or accepted.
+
+    Attributes:
+        kind: "names" (SYMB unreadable), "file" (FAT entry outside the data), "layout" (not laid out like Nintendo's
+            tools do), "truncated" (shorter than the header says) or "version" (unknown version).
+        file_id: The file a "file" skip lost.
+    """
+
+    kind: str
+    error: PysarCoreError | None = None
+    file_id: int | None = None
+
+
 @dataclass(slots=True)
 class Sdat:
     sequences: list[SeqInfo | None] = field(default_factory=list)
@@ -94,9 +110,19 @@ class Sdat:
 
     file_alignment: int = FILE_ALIGNMENT
     padded_sizes: bool = False
+    damage: list[Damage] = field(default_factory=list)
 
 
-def read(data: Buffer) -> Sdat:
+def read(data: Buffer, *, tolerant: bool = False) -> Sdat:
+    """Read an SDAT.
+
+    Args:
+        tolerant: Read past damaged names and files and accept other layouts. Each skip goes in Sdat.damage. The
+            header, INFO block and FAT must still read.
+    """
+    if tolerant:
+        return _read_tolerant(data)
+
     reader = BinaryReader(data, ByteOrder.LITTLE)
     file_header = FileHeader.read(reader, MAGIC, VERSIONS)
     header = _read_header(reader, file_header)
@@ -105,10 +131,7 @@ def read(data: Buffer) -> Sdat:
     if header.symbol_data_offset:
         symbols = read_symb(reader, header.symbol_data_offset)
 
-    read_block(reader, header.info_offset, "INFO")
-    info_body = header.info_offset + BLOCK_HEADER_SIZE
-    info = Info.read(reader, info_body, base=header.info_offset)
-
+    info = _read_info(reader, header)
     fat = _read_fat(reader, header)
     files: list[bytes | memoryview] = [reader.view_at(file.offset, file.size) for file in fat]
     alignment, own_sizes = _file_layout(reader, header, fat)
@@ -135,9 +158,82 @@ def read(data: Buffer) -> Sdat:
     return sdat
 
 
+def _read_tolerant(data: Buffer) -> Sdat:
+    reader = BinaryReader(data, ByteOrder.LITTLE)
+    file_header = FileHeader.read(reader, MAGIC, VERSIONS, tolerant=True)
+    header = _Header.read(reader, common.HEADER_SIZE)
+    damage = []
+    if file_header.version not in VERSIONS:
+        damage.append(Damage("version"))
+
+    if file_header.file_size > reader.size:
+        damage.append(Damage("truncated"))
+
+    symbols = None
+    if header.symbol_data_offset:
+        try:
+            symbols = read_symb(reader, header.symbol_data_offset)
+        except PysarCoreError as error:
+            damage.append(Damage("names", error))
+
+    info = _read_info(reader, header)
+    read_block(reader, header.fat_offset, "FAT ")
+    fat = _Fat.read(reader, header.fat_offset + BLOCK_HEADER_SIZE).files
+    files: list[bytes | memoryview] = []
+    for file_id, file in enumerate(fat):
+        try:
+            files.append(reader.view_at(file.offset, file.size))
+        except PysarCoreError as error:
+            damage.append(Damage("file", error, file_id))
+            files.append(memoryview(b""))
+
+    version = file_header.version if file_header.version in VERSIONS else VERSIONS.newest
+    sdat = Sdat(
+        info.seq_offset,
+        info.seq_arc_offset,
+        info.bank_offset,
+        info.wave_arc_offset,
+        info.player_info_offset,
+        info.group_info_offset,
+        info.strm_player_info_offset,
+        info.strm_offset,
+        files,
+        symbols,
+        version,
+    )
+    if not damage:
+        # Archives with intact files differ from a strict read only in layout details. Read those as well.
+        try:
+            _read_header(reader, file_header)
+            _read_fat(reader, header)
+            sdat.file_alignment, own_sizes = _file_layout(reader, header, fat)
+            if own_sizes is not None:
+                sdat.padded_sizes = True
+                sdat.files = [reader.view_at(file.offset, size) for file, size in zip(fat, own_sizes, strict=True)]
+
+            _check_layout(reader, sdat, file_header.file_size)
+        except PysarCoreError as error:
+            sdat.file_alignment, sdat.padded_sizes, sdat.files = FILE_ALIGNMENT, False, files
+            damage.append(Damage("layout", error))
+
+    sdat.damage = damage
+    return sdat
+
+
+def _read_info(reader: BinaryReader, header: _Header) -> Info:
+    read_block(reader, header.info_offset, "INFO")
+    info_body = header.info_offset + BLOCK_HEADER_SIZE
+    with reading("the INFO block"):
+        return Info.read(reader, info_body, base=header.info_offset)
+
+
 def _read_header(reader: BinaryReader, file_header: FileHeader) -> _Header:
     if file_header.header_size != HEADER_SIZE:
-        raise UnsupportedError(f"sdat headers of 0x{file_header.header_size:X} bytes aren't supported")
+        raise UnsupportedError(
+            f"sdat headers of 0x{file_header.header_size:X} bytes aren't supported",
+            code="bad-layout",
+            where="the file header",
+        )
 
     header = _Header.read(reader, common.HEADER_SIZE)
     named = header.symbol_data_offset != 0
@@ -146,7 +242,9 @@ def _read_header(reader: BinaryReader, file_header: FileHeader) -> _Header:
     if file_header.block_count != expected:
         kind = "with names" if named else "without names"
         count = file_header.block_count
-        raise UnsupportedError(f"sdats {kind} that count {count} blocks aren't supported")
+        raise UnsupportedError(
+            f"sdats {kind} that count {count} blocks aren't supported", code="bad-count", where="the file header"
+        )
 
     return header
 
@@ -161,6 +259,7 @@ def _read_fat(reader: BinaryReader, header: _Header) -> list[_FileInfo]:
         raise UnsupportedError(
             f"sdats whose FILE block counts {count} files and whose FAT lists {len(fat.files)} aren't supported",
             offset=file_block.offset,
+            code="bad-count",
         )
 
     return fat.files
@@ -242,13 +341,16 @@ def _misaligned(start: int, end: int, fat: list[_FileInfo]) -> UnsupportedError:
             return UnsupportedError(
                 f"sdat file {file_id} starts at 0x{file.offset:X} before the preceding data ends at 0x{position:X}",
                 offset=file.offset,
+                code="bad-layout",
             )
 
         position = file.offset + file.size
 
     if end < position:
         return UnsupportedError(
-            f"sdat FILE block ends at 0x{end:X} before its final file ends at 0x{position:X}", offset=end
+            f"sdat FILE block ends at 0x{end:X} before its final file ends at 0x{position:X}",
+            offset=end,
+            code="bad-layout",
         )
 
     multiples = [end, *(file.offset for file in fat)]

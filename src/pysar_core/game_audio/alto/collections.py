@@ -6,10 +6,14 @@ on top. Switch and Switch 2 share this format. The platform selects a playback t
 
 The loader records each recording's BARS entry in a Collection (resources.py). Editing and mod saving use it.
 A mod file that can't be read, or doesn't match the stream file it prefetches, is replaced by the game's copy.
-Collection.problems names each one.
+Collection.problems names each one. A tolerant load also leaves out game files that can't be read and records a finding
+for each. A prefetch copy that doesn't match its stream file, like after another tool replaced the stream, plays the
+stream instead and gets a finding whose fix builds the copy again (model.diagnosis).
 """
 
 import os
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -17,21 +21,28 @@ from pysar_core.errors import ArgumentError, FormatError, UnsupportedError
 from pysar_core.filesystem import StrPath
 from pysar_core.formats import Detected, FileKind, bars, bwav, zstd
 from pysar_core.formats.support import Target
-from pysar_core.game_audio.alto.layers import Layer, LayeredFiles, LayerKind, find_layers, mod_folder, romfs_of
+from pysar_core.game_audio.alto.layers import ROMFS, Layer, LayeredFiles, LayerKind, find_layers, mod_folder, romfs_of
 from pysar_core.game_audio.alto.resources import Collection, Entry, Resource, set_layout, signature
 from pysar_core.model.archive import SoundArchive
 from pysar_core.model.files import SoundFile
+from pysar_core.model.findings import Finding, Report, Severity, explain, record_findings
 from pysar_core.model.items import Player, StreamSound
 from pysar_core.platform import Family, Platform
 from pysar_core.versions import Version
 
 BARS_SUFFIXES = (".bars", ".bars.zs")
+STALE_PREFETCH = "alto-prefetch-stale"
 BWAV_SUFFIX = ".bwav"
 PLAYER_NAME = "Recordings"
+# Threads that read stream headers ahead of the load. Opening a file mostly
+# waits for the disk and for a virus scanner. Several threads wait at once.
+HEADER_READERS = 8
+# Fewer stream files than this are read as the load gets to them.
+READ_AHEAD_FROM = 64
 
 
 def load_audio_collection(
-    source: StrPath, *, platform: Platform | None = None, mod: StrPath | None = None
+    source: StrPath, *, platform: Platform | None = None, mod: StrPath | None = None, tolerant: bool = False
 ) -> SoundArchive:
     """Open a recording file or recursively collect a resource folder.
 
@@ -42,6 +53,7 @@ def load_audio_collection(
         platform: Switch or Switch 2. None uses Switch because both consoles share the resource format.
         mod: A mod's root folder, laid out like the game's romfs (layers.mod_folder()). Its files replace the
             game's. None opens the game as it is.
+        tolerant: Leave out game files that can't be read instead of failing. Each becomes a finding.
 
     Raises:
         ArgumentError: If the target platform cannot play Alto resources.
@@ -54,19 +66,25 @@ def load_audio_collection(
     path = Path(source)
     folder = path.is_dir()
     root = path if folder else path.parent
+    if folder and romfs_of(root) is None:
+        # A game's content folder, like base/ with exefs/ and romfs/. Only its romfs reaches the console.
+        root = next((child for child in root.iterdir() if child.name.casefold() == ROMFS and child.is_dir()), root)
     split = romfs_of(root)
     inside = split[1] if split is not None else PurePosixPath(root.name)
     layers = find_layers(root) if folder else [Layer(root, LayerKind.BASE)]
     if mod is not None:
         layers.append(Layer(mod_folder(Path(mod), inside), LayerKind.MOD))
-    files = LayeredFiles(layers)
+    files = LayeredFiles(layers, scan=folder)
 
     archive = SoundArchive(Target.newest(target_platform, Family.ALTO))
     archive.path = path
     collection = Collection(root, inside, layers, files, mod=None if mod is None else Path(mod))
-    loader = _Loader(archive, collection, prefixed=folder)
+    report = Report(tolerant=tolerant)
+    loader = _Loader(archive, collection, report, prefixed=folder)
     # A single opened file is the only resource. Other files in its folder can still hold its full recordings.
-    for relative in files if folder else [path.name]:
+    names = list(files) if folder else [path.name]
+    loader.read_ahead([relative for relative in names if relative.lower().endswith(BWAV_SUFFIX)])
+    for relative in names:
         lower = relative.lower()
         if lower.endswith(BARS_SUFFIXES):
             loader.resource(relative)
@@ -79,6 +97,7 @@ def load_audio_collection(
         resource.saved = signature(resource)
     set_layout(archive, collection)
     archive.history.mark_saved()
+    record_findings(archive, report.findings)
     return archive
 
 
@@ -94,17 +113,42 @@ class _Mismatch(FormatError):
 class _Loader:
     """Load resources and streams. A broken mod file falls back to the game's copy and is noted as a problem."""
 
-    def __init__(self, archive: SoundArchive, collection: Collection, *, prefixed: bool) -> None:
+    def __init__(self, archive: SoundArchive, collection: Collection, report: Report, *, prefixed: bool) -> None:
         self.archive = archive
         self.collection = collection
+        self.report = report
         self.prefixed = prefixed
         self.player = Player(PLAYER_NAME)
         archive.players.append(self.player)
         self.streams: dict[str, tuple[SoundFile, bwav.Metadata]] = {}
+        # Stream headers that read_ahead() read and _stream() hasn't taken yet
+        self.headers: dict[Path, tuple[bwav.Metadata, int]] = {}
         # Mod files replaced by the game's copy, by path relative to the root. None leaves the file out.
         self.fallbacks: dict[str, Path | None] = {}
         # Entries played from their prefetch copy because their stream file doesn't match: (resource, entry name)
         self.unresolved: set[tuple[str, str]] = set()
+        # Each stream folder's path relative to the archive's folder
+        self.folders: dict[Path, str] = {}
+
+    def read_ahead(self, streams: Sequence[str]) -> None:
+        """Read the headers of stream files on a few threads, for _stream() to use.
+
+        A game has tens of thousands of stream files. Opening them one after
+        another took a third of the time of opening its folder, and several
+        times as long for files the disk hadn't read since the system
+        started. A file that can't be read here is left to _stream(). It
+        raises the file's error where the load expects it.
+        """
+        paths = [path for relative in streams if (path := self._path(relative)) is not None]
+        if len(paths) < READ_AHEAD_FROM:
+            return
+
+        shares = [paths[first::HEADER_READERS] for first in range(HEADER_READERS)]
+        with ThreadPoolExecutor(HEADER_READERS, thread_name_prefix="alto-headers") as readers:
+            for share, headers in zip(shares, readers.map(_headers_of, shares), strict=True):
+                for stream, header in zip(share, headers, strict=True):
+                    if header is not None:
+                        self.headers[stream] = header
 
     def resource(self, relative: str) -> None:
         while True:
@@ -125,7 +169,8 @@ class _Loader:
                     self.collection.problems.append(f"{self._path(mismatch.stream)} doesn't match {relative}: {error}.")
                     self.unresolved.add((relative, mismatch.entry))
                 else:
-                    raise
+                    self._unreadable(relative, error)
+                    return
 
     def loose(self, relative: str) -> None:
         while True:
@@ -137,7 +182,8 @@ class _Loader:
                 break
             except (FormatError, UnsupportedError) as error:
                 if not self._from_mod(relative):
-                    raise
+                    self._unreadable(relative, error)
+                    return
                 self._fall_back(relative, error)
         if new:
             self._add_stream(relative, file, metadata)
@@ -185,6 +231,18 @@ class _Loader:
             sound = self._sound(name, file, len(recording.channels))
             staged.sounds.append(sound)
             staged.resource.entries.append(Entry(sound, entry.amta, file, prefetch, file.snapshot()))
+            stream = staged.stale.get(entry.name)
+            if stream is not None:
+                staged.findings.append(
+                    Finding(
+                        STALE_PREFETCH,
+                        f"The prefetch copy of {entry.name} in {relative} doesn't match {stream}. The game starts "
+                        "it with other audio.",
+                        Severity.ERROR,
+                        (sound,),
+                        data={"resource": relative, "stream": stream},
+                    )
+                )
         return staged
 
     def _full(self, relative: str, expected: bwav.Bwav, staged: "_Staged", entry: str) -> SoundFile | None:
@@ -202,7 +260,10 @@ class _Loader:
         try:
             _check_full_recording(path, metadata, expected)
         except FormatError as error:
-            raise _Mismatch(str(error), relative, entry) from error
+            rebuildable = len(metadata.channels) == len(expected.channels) and not is_partial(metadata)
+            if not (self.report.tolerant and rebuildable and not self._from_mod(relative)):
+                raise _Mismatch(str(error), relative, entry) from error
+            staged.stale[entry] = relative
         return file
 
     def _stream(self, relative: str, path: Path) -> tuple[SoundFile, bwav.Metadata, bool]:
@@ -211,19 +272,33 @@ class _Loader:
         if known is not None:
             return *known, False
 
-        with path.open("rb") as source:
-            metadata = bwav.read_metadata(source)
-            size = source.seek(0, os.SEEK_END)
+        ahead = self.headers.pop(path, None)
+        if ahead is None:
+            metadata, size = _header_of(path)
+        else:
+            metadata, size = ahead
+
         declared = declared_recording(self.archive, size)
-        directory = self.archive.directory
-        assert directory is not None
         try:
-            stored = Path(os.path.relpath(path, directory)).as_posix()
+            stored = Path(self._folder_of(path.parent), path.name).as_posix()
             file = SoundFile(external_path=stored, external_size=size, declared=declared)
         except ValueError:
             # Windows has no relative path to another drive. A mod there is read now.
             file = SoundFile(path.read_bytes(), external_path=relative, external_size=size, declared=declared)
         return file, metadata, True
+
+    def _folder_of(self, folder: Path) -> str:
+        """Return a folder's path relative to the archive's folder.
+
+        Raises:
+            ValueError: If it's on another Windows drive.
+        """
+        known = self.folders.get(folder)
+        if known is None:
+            directory = self.archive.directory
+            assert directory is not None
+            known = self.folders[folder] = os.path.relpath(folder, directory)
+        return known
 
     def _add_stream(self, relative: str, file: SoundFile, metadata: bwav.Metadata) -> None:
         self.archive.files.append(file)
@@ -237,6 +312,7 @@ class _Loader:
             self._add_stream(relative, file, metadata)
         self.archive.files.extend(staged.files)
         self.archive.sounds.extend(staged.sounds)
+        self.report.findings.extend(staged.findings)
         self.collection.codecs |= staged.codecs
         self.collection.resources.append(staged.resource)
 
@@ -250,6 +326,16 @@ class _Loader:
             return False
         layer = self.collection.files.layer(relative)
         return layer is not None and layer.kind is LayerKind.MOD
+
+    def _unreadable(self, relative: str, error: FormatError | UnsupportedError) -> None:
+        """Raise error unless the load is tolerant. Then leave the file out and record a finding."""
+        self.report.damage(
+            error,
+            "file-unreadable",
+            f"{explain(error, f'The file {relative}')} Its recordings are left out.",
+            detail=str(error),
+            stored_path=relative,
+        )
 
     def _fall_back(self, relative: str, error: Exception) -> None:
         game = self.collection.files.below(relative, LayerKind.MOD)
@@ -279,6 +365,9 @@ class _Staged:
     files: list[SoundFile] = field(default_factory=list)
     streams: dict[str, tuple[SoundFile, bwav.Metadata]] = field(default_factory=dict)
     codecs: set[int] = field(default_factory=set)
+    # Entries whose prefetch copy doesn't match their stream file, with that file's path
+    stale: dict[str, str] = field(default_factory=dict)
+    findings: list[Finding] = field(default_factory=list)
 
 
 def is_partial(recording: bwav.Bwav | bwav.Metadata) -> bool:
@@ -309,6 +398,27 @@ def without_suffixes(relative: str) -> str:
 
 def declared_recording(archive: SoundArchive, size: int) -> Detected:
     return Detected("BWAV", FileKind.STREAM, Family.ALTO, archive.platform, Version(1, 0).of(Family.ALTO), size)
+
+
+def _header_of(path: Path) -> tuple[bwav.Metadata, int]:
+    """Read a stream file's header and its size in bytes."""
+    with path.open("rb") as source:
+        metadata = bwav.read_metadata(source)
+        size = source.seek(0, os.SEEK_END)
+
+    return metadata, size
+
+
+def _headers_of(paths: Sequence[Path]) -> list[tuple[bwav.Metadata, int] | None]:
+    """Read each file like _header_of(). None stands for a file that can't be read."""
+    headers: list[tuple[bwav.Metadata, int] | None] = []
+    for path in paths:
+        try:
+            headers.append(_header_of(path))
+        except (OSError, FormatError, UnsupportedError):
+            headers.append(None)
+
+    return headers
 
 
 def _full_recording(files: LayeredFiles, relative: str, name: str) -> str | None:

@@ -1,14 +1,18 @@
 """Add stream sounds and replace their audio through archive history.
 
 External stream edits remain in memory until saving. DS streams are stored inside the archive and require a stream
-player with enough channels.
+player with enough channels. A Switch stream sound of file type Opus gets new Opus audio, unless a sample format asks
+for a stream file instead.
 """
 
+from collections.abc import Sequence
+
 from pysar_core.codec.audio import Audio
+from pysar_core.codec.resampling import resampled
 from pysar_core.convert.encoding import AudioSource, Loop, SampleFormat, audio_of, encode_file
 from pysar_core.errors import EditError, NotFoundError
 from pysar_core.filesystem import StrPath
-from pysar_core.formats import FileKind
+from pysar_core.formats import FileKind, nxopus
 from pysar_core.model.archive import SoundArchive
 from pysar_core.model.capabilities import capabilities_of
 from pysar_core.model.edit_checks import check_references_to, contains
@@ -18,12 +22,16 @@ from pysar_core.model.items import StreamFileType, StreamSound, describe
 from pysar_core.model.limits import make_room
 from pysar_core.model.players import fitting_player
 from pysar_core.model.stream_info import update_stream_info
+from pysar_core.model.stream_regions import KeptRegions, RegionsKept, kept_regions, kept_version, regions_file
 from pysar_core.platform import Family
 from pysar_core.quality import Quality
 from pysar_core.sounds import sound_formats
 from pysar_core.versions import Version
 
 STREAM_FOLDER = "stream"
+# Opus audio of each channel takes this many bits a second, like Alto recordings of the Switch get
+OPUS_BITRATE = 80000
+OPUS_CHANNELS = 2
 
 
 def add_stream_sound(
@@ -148,18 +156,156 @@ def replace_stream_audio(
     loop: Loop = True,
     sample_format: SampleFormat | int | None = None,
     quality: Quality = Quality.CONSOLE,
-) -> None:
+    regions: KeptRegions | Sequence[tuple[int, int]] = KeptRegions.AUTO,
+) -> RegionsKept | None:
     """Replace audio for every stream sound sharing this file and update their playback metadata.
 
-    Alto recordings keep their channel layout and update their BARS entries (game_audio.alto.editing).
+    Alto recordings keep their channel layout and update their BARS entries (game_audio.alto.editing). Opus stream
+    sounds get an Opus file at 48 kHz when sample_format is None.
+
+    Args:
+        regions: What happens to the old file's regions (model.stream_regions.kept_regions()). Explicit (start, end)
+            sample ranges replace them.
+
+    Returns:
+        What the new file kept of the old regions. None when there were none to keep.
     """
     check_references_to(archive, sound)
     if archive.family is Family.ALTO:
         from pysar_core.game_audio.alto.editing import replace_audio
 
         replace_audio(archive, sound, source, loop=loop, sample_format=sample_format, quality=quality)
-        return
+        return None
 
+    audio = audio_of(source, loop, quality)
+    if sound.file_type is StreamFileType.OPUS and sample_format is None:
+        replace_opus_audio(archive, sound, audio)
+        return None
+
+    if sound.file_type is not StreamFileType.STREAM:
+        # Nothing here encodes AAC
+        give_stream_file(archive, sound, stream_file_data(archive, audio, sample_format, quality))
+        return None
+
+    _check_replaceable(sound)
+    old = regions_file(archive, sound)
+    version = None if old is None else kept_version(old)
+    data = stream_file_data(archive, audio, sample_format, quality, version=version)
+    kept = None
+    if old is not None or not isinstance(regions, KeptRegions):
+        data, kept = kept_regions(old or data, data, regions)
+    replace_stream_data(archive, sound, data)
+    return kept
+
+
+def give_stream_file(archive: SoundArchive, sound: StreamSound, data: bytes) -> None:
+    """Let an AAC or Opus stream sound play a stream file of its own, as one undoable edit.
+
+    The stream file is of the archive's own format. Sounds sharing the AAC or Opus file keep it.
+    """
+    with archive.history.edit(f"Replace the audio of {describe(sound)}"):
+        # The loop of an AAC or Opus file is the archive's. A stream file keeps its own.
+        archive.set(sound, file_type=StreamFileType.STREAM, loop=None, end=None, decode_mode=0)
+        replace_stream_data(archive, sound, data, own=True)
+
+
+def replace_opus_audio(archive: SoundArchive, sound: StreamSound, audio: Audio) -> None:
+    """Encode audio as the Opus file of an Opus stream sound and every sound sharing it, as one undoable edit.
+
+    The archive gives where the file ends and loops, so each sound sharing it gets the new end and loop.
+
+    Raises:
+        EditError: If the audio has more than two channels or no samples.
+    """
+    file = sound.file
+    if file is None or (file.is_empty and not file.is_external):
+        raise EditError(f"cannot replace audio for {describe(sound)} without an Opus file")
+
+    if audio.channel_count > OPUS_CHANNELS:
+        raise EditError(f"Opus files hold one or two channels, the audio has {audio.channel_count}")
+
+    audio = resampled(audio, nxopus.RATE)
+    if audio.loop is not None:
+        end = audio.loop[1]
+        audio = Audio([channel[:end] for channel in audio.channels], audio.sample_rate, audio.loop)
+
+    if not audio.sample_count:
+        raise EditError(f"cannot give {describe(sound)} audio of 0 samples")
+
+    data = nxopus.encode(audio, bitrate=OPUS_BITRATE * audio.channel_count)
+    with archive.history.edit(f"Replace the audio of {describe(sound)}"):
+        archive.replace_file_data(file, data)
+        for user in archive.users(file):
+            if isinstance(user, StreamSound) and user.file_type is StreamFileType.OPUS:
+                archive.set(user, end=audio.sample_count, loop=audio.loop, channel_count=audio.channel_count)
+                if user.prefetch is not None:
+                    archive.set(user, prefetch=None)
+
+        if file.is_external and capabilities_of(archive).stores(SoundFile, "external_size"):
+            archive.set(file, external_size=len(data))
+
+
+def replace_stream_data(archive: SoundArchive, sound: StreamSound, data: bytes, *, own: bool = False) -> None:
+    """Let a stream sound play an encoded stream file as one undoable edit.
+
+    The data replaces the sound's file for every sound sharing it. Alto recordings aren't stream files and are refused.
+
+    Args:
+        own: Give the sound a new file at own_stream_path() instead. The sounds sharing its old file keep it.
+    """
+    check_references_to(archive, sound)
+    if archive.family is Family.ALTO:
+        raise EditError(f"cannot replace the recording of {describe(sound)} with stream file data")
+
+    _check_replaceable(sound)
+    formats = sound_formats(archive.family, archive.platform)
+    channels = formats.stream_layout(data).channel_count
+    with archive.history.edit(f"Replace the audio of {describe(sound)}"):
+        if own:
+            path = own_stream_path(archive, sound)
+            file = SoundFile(data) if path is None else stored_stream_file(archive, data, path)
+            archive.add(file)
+            archive.set(sound, file=file)
+            users = [sound]
+        else:
+            current = sound.file
+            assert current is not None
+            archive.replace_file_data(current, data)
+            users = [other for other in archive.users(current) if isinstance(other, StreamSound)]
+        for other in users:
+            update_stream_info(archive, other, data)
+            player = fitting_player(archive, StreamSound, other.player, channels)
+            archive.set(other, player=player)
+
+
+def own_stream_path(archive: SoundArchive, sound: StreamSound) -> str | None:
+    """Return a free path for a stream file of the sound's own, None where streams are stored in the archive.
+
+    The file goes next to the sound's current one and is named after the sound, like strm/STRM_SONG.brstm. A number
+    follows the name when that path is taken.
+    """
+    if archive.family is Family.NITRO:
+        return None
+
+    if sound.name is None:
+        raise EditError(f"an unnamed stream sound requires an external file path, {describe(sound)} has none")
+
+    current = sound.file.external_path if sound.file is not None else None
+    folder = current.replace("\\", "/").rpartition("/")[0] if current else STREAM_FOLDER
+    extension = FileKind.STREAM.extension(archive.family)
+    taken = {file.external_path.lower() for file in archive.files if file.external_path is not None}
+    stem = f"{folder}/{sound.name}" if folder else sound.name
+    path = f"{stem}{extension}"
+    number = 2
+    while path.lower() in taken or archive.external_files.find(path) is not None:
+        path = f"{stem}_{number}{extension}"
+        number += 1
+
+    writable_parts(path)
+    return path
+
+
+def _check_replaceable(sound: StreamSound) -> None:
     file = sound.file
     if file is None or (file.is_empty and not file.is_external):
         raise EditError(f"cannot replace audio for {describe(sound)} without a stream file")
@@ -167,25 +313,17 @@ def replace_stream_audio(
     if sound.file_type is not StreamFileType.STREAM:
         raise EditError(f"cannot replace audio for {describe(sound)} with file type {sound.file_type.name!r}")
 
-    audio = audio_of(source, loop, quality)
-    data = stream_file_data(archive, audio, sample_format, quality)
-    formats = sound_formats(archive.family, archive.platform)
-    channels = formats.stream_layout(data).channel_count
-    with archive.history.edit(f"Replace the audio of {describe(sound)}"):
-        archive.replace_file_data(file, data)
-        for other in archive.users(file):
-            if isinstance(other, StreamSound):
-                update_stream_info(archive, other, data)
-                player = fitting_player(archive, StreamSound, other.player, channels)
-                archive.set(other, player=player)
-
 
 def stream_file_data(
-    archive: SoundArchive, audio: Audio, sample_format: SampleFormat | int | None, quality: Quality = Quality.CONSOLE
+    archive: SoundArchive,
+    audio: Audio,
+    sample_format: SampleFormat | int | None,
+    quality: Quality = Quality.CONSOLE,
+    *,
+    version: Version | None = None,
 ) -> bytes:
-    """Encode a stream using the archive target and its stream version."""
-    version: Version | None = None
-    if archive.family is Family.NW4R:
+    """Encode a stream using the archive target and its stream version, or another version given."""
+    if version is None and archive.family is Family.NW4R:
         version = archive.target.version(FileKind.STREAM)
 
     return encode_file(

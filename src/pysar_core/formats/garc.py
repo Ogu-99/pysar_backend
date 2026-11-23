@@ -83,7 +83,7 @@ def is_garc(data: Buffer) -> bool:
 
 def read(data: Buffer) -> Garc:
     if not is_garc(data):
-        raise FormatError("not a GARC: it doesn't start with CRAG")
+        raise FormatError("not a GARC: it doesn't start with CRAG", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.LITTLE)
     header, alignment = _read_header(reader)
@@ -92,7 +92,9 @@ def read(data: Buffer) -> Garc:
     entries = [_read_entry(context, offset, reader, header.data_offset, alignment) for offset in offsets]
 
     if sum(len(entry.subfiles) for entry in entries) != subfile_count:
-        raise FormatError("the GARC's FATB subfile count disagrees with its entries")
+        raise FormatError(
+            "the GARC's FATB subfile count disagrees with its entries", code="bad-count", where="the FATB"
+        )
 
     garc = Garc(entries, header.version, alignment)
     _check_layout(reader, garc)
@@ -102,17 +104,27 @@ def read(data: Buffer) -> Garc:
 def _read_header(reader: BinaryReader) -> tuple[_Header, int]:
     header = _Header.read(reader, 0)
     if header.bom != ByteOrder.LITTLE.bom:
-        raise FormatError("the GARC isn't little-endian")
+        raise FormatError("the GARC isn't little-endian", code="bad-magic", where="the file header")
 
     _check_version(header.version)
     if header.header_size != HEADER_SIZES[header.version]:
-        raise UnsupportedError(f"garc header size 0x{header.header_size:X} isn't supported")
+        raise UnsupportedError(
+            f"garc header size 0x{header.header_size:X} isn't supported", code="bad-layout", where="the file header"
+        )
 
     if header.section_count != SECTION_COUNT:
-        raise FormatError(f"a GARC has {SECTION_COUNT} sections, not {header.section_count}")
+        raise FormatError(
+            f"a GARC has {SECTION_COUNT} sections, not {header.section_count}",
+            code="bad-count",
+            where="the file header",
+        )
 
     if header.file_size != reader.size:
-        raise FormatError(f"the GARC says it's {header.file_size} bytes, but has {reader.size}")
+        raise FormatError(
+            f"the GARC says it's {header.file_size} bytes, but has {reader.size}",
+            code="truncated" if header.file_size > reader.size else "bad-layout",
+            where="the file header",
+        )
 
     reader.check(0, header.header_size)
     alignment = VERSION_4_ALIGNMENT
@@ -121,7 +133,9 @@ def _read_header(reader: BinaryReader) -> tuple[_Header, int]:
         alignment = reader.u32_at(header.header_size - 4)
 
     if not _is_power_of_two(alignment):
-        raise FormatError(f"the GARC's alignment of {alignment} bytes isn't a power of two")
+        raise FormatError(
+            f"the GARC's alignment of {alignment} bytes isn't a power of two", code="bad-value", where="the file header"
+        )
 
     return header, alignment
 
@@ -129,12 +143,12 @@ def _read_header(reader: BinaryReader) -> tuple[_Header, int]:
 def _read_tables(reader: BinaryReader, header: _Header) -> tuple[list[int], BinaryReader, int]:
     entry_table = _EntryTableHeader.read(reader, header.header_size)
     if entry_table.magic != FATO_MAGIC:
-        raise FormatError("the GARC lacks its FATO")
+        raise FormatError("the GARC lacks its FATO", code="missing-section", where="the FATO")
 
     entry_offsets_start = header.header_size + size_of(_EntryTableHeader)
 
     if entry_table.size < size_of(_EntryTableHeader) + 4 * entry_table.entry_count:
-        raise FormatError("the GARC's FATO is too small for its entry offsets")
+        raise FormatError("the GARC's FATO is too small for its entry offsets", code="bad-count", where="the FATO")
 
     reader.check(header.header_size, entry_table.size)
 
@@ -142,10 +156,10 @@ def _read_tables(reader: BinaryReader, header: _Header) -> tuple[list[int], Bina
     subfile_table = _SubfileTableHeader.read(reader, subfile_table_start)
 
     if subfile_table.magic != FATB_MAGIC:
-        raise FormatError("the GARC lacks its FATB")
+        raise FormatError("the GARC lacks its FATB", code="missing-section", where="the FATB")
 
     if subfile_table.size < size_of(_SubfileTableHeader):
-        raise FormatError("the GARC's FATB is smaller than its header")
+        raise FormatError("the GARC's FATB is smaller than its header", code="bad-layout", where="the FATB")
 
     reader.check(subfile_table_start, subfile_table.size)
 
@@ -166,16 +180,16 @@ def _read_tables(reader: BinaryReader, header: _Header) -> tuple[list[int], Bina
 def _check_data_header(reader: BinaryReader, offset: int, header: _Header) -> None:
     data_header = _DataHeader.read(reader, offset)
     if data_header.magic != FIMB_MAGIC:
-        raise FormatError("the GARC lacks its FIMB")
+        raise FormatError("the GARC lacks its FIMB", code="missing-section", where="the FIMB")
 
     if data_header.header_size != size_of(_DataHeader):
-        raise UnsupportedError("the GARC's FIMB header size isn't supported")
+        raise UnsupportedError("the GARC's FIMB header size isn't supported", code="bad-layout", where="the FIMB")
 
     if header.data_offset != offset + data_header.header_size:
-        raise FormatError("the GARC's data offset disagrees with its FIMB header")
+        raise FormatError("the GARC's data offset disagrees with its FIMB header", code="bad-layout", where="the FIMB")
 
     if header.data_offset + data_header.data_size != header.file_size:
-        raise FormatError("the GARC's FIMB data size disagrees with its file size")
+        raise FormatError("the GARC's FIMB data size disagrees with its file size", code="bad-layout", where="the FIMB")
 
 
 def _read_entry(
@@ -192,14 +206,19 @@ def _read_entry(
             continue
         location: _SubfileLocation = context.read(subfile_kind, offset)
         if not 0 <= location.size <= location.padded_end - location.start:
-            raise FormatError("a GARC subfile doesn't fit its padded range", offset=offset)
+            raise FormatError(
+                "a GARC subfile doesn't fit its padded range", offset=offset, code="bad-layout", where="the FATB"
+            )
 
         start = data_offset + location.start
         payload_reader.check(start, location.padded_end - location.start)
 
         if location.start % alignment or location.padded_end % alignment:
             raise FormatError(
-                f"a GARC subfile's padded range disagrees with its alignment of {alignment}", offset=offset
+                f"a GARC subfile's padded range disagrees with its alignment of {alignment}",
+                offset=offset,
+                code="bad-layout",
+                where="the FATB",
             )
 
         subfiles[number] = payload_reader.view_at(start, location.size)
@@ -222,12 +241,14 @@ def _check_layout(reader: BinaryReader, garc: Garc) -> None:
         count = location.padded_end - location.start - location.size
 
         if reader.view_at(padding_start, count) != PADDING_BYTE * count:
-            raise UnsupportedError("garc padding must contain only 0xFF", offset=padding_start)
+            raise UnsupportedError("garc padding must contain only 0xFF", offset=padding_start, code="bad-value")
 
 
 def _check_version(version: int) -> None:
     if version not in HEADER_SIZES:
-        raise UnsupportedError(f"garcs of version 0x{version:04X} aren't supported")
+        raise UnsupportedError(
+            f"garcs of version 0x{version:04X} aren't supported", code="unknown-version", where="the file header"
+        )
 
 
 def _is_power_of_two(value: int) -> bool:

@@ -86,9 +86,9 @@ def _read_trie(reader: BinaryReader, offset: int, string_count: int) -> StringTr
             continue
 
         if index >= len(trie.nodes):
-            raise FormatError(f"string trie node {index} doesn't exist", offset=source_offset)
+            raise FormatError(f"string trie node {index} doesn't exist", offset=source_offset, code="bad-reference")
         if index in active:
-            raise FormatError("a string trie contains a cycle", offset=source_offset)
+            raise FormatError("a string trie contains a cycle", offset=source_offset, code="bad-reference")
         if index in visited:
             continue
 
@@ -99,6 +99,7 @@ def _read_trie(reader: BinaryReader, offset: int, string_count: int) -> StringTr
                 raise FormatError(
                     f"string trie leaf refers to nonexistent string {node.string_id}",
                     offset=node_offset + offset_of(Node, "string_id"),
+                    code="bad-reference",
                 )
             visited.add(index)
             continue

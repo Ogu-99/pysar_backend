@@ -64,12 +64,14 @@ def decode(base: Buffer, delta: Buffer) -> bytes:
             shift, at = _varint(stream, at)
             start = expected + ((shift >> 1) ^ -(shift & 1))
             if start < 0 or start + length > len(source):
-                raise FormatError(f"delta copies {length} bytes at {start}, outside the {len(source)}-byte base")
+                raise FormatError(
+                    f"delta copies {length} bytes at {start}, outside the {len(source)}-byte base", code="bad-offset"
+                )
             rebuilt += source[start : start + length]
             expected = start + length
         else:
             if at + length > len(stream):
-                raise FormatError(f"delta ends inside {length} added bytes")
+                raise FormatError(f"delta ends inside {length} added bytes", code="truncated")
             rebuilt += stream[at : at + length]
             at += length
 
@@ -108,9 +110,9 @@ def _opened(delta: Buffer) -> tuple[memoryview, int]:
     except zstandard.ZstdError as error:
         raise FormatError(f"cannot decompress delta of {len(delta)} bytes") from error
     if bytes(stream[: len(MAGIC)]) != MAGIC:
-        raise FormatError(f"expected delta magic {MAGIC!r}, got {bytes(stream[: len(MAGIC)])!r}")
+        raise FormatError(f"expected delta magic {MAGIC!r}, got {bytes(stream[: len(MAGIC)])!r}", code="bad-magic")
     if stream[len(MAGIC)] != VERSION:
-        raise FormatError(f"unsupported delta version {stream[len(MAGIC)]}, expected {VERSION}")
+        raise FormatError(f"unsupported delta version {stream[len(MAGIC)]}, expected {VERSION}", code="unknown-version")
 
     return stream, len(MAGIC) + 1
 
@@ -126,7 +128,7 @@ def _varint(stream: memoryview, at: int) -> tuple[int, int]:
     value = shift = 0
     while True:
         if at >= len(stream):
-            raise FormatError("delta ends inside a number")
+            raise FormatError("delta ends inside a number", code="truncated")
         byte = stream[at]
         at += 1
         value |= (byte & 0x7F) << shift

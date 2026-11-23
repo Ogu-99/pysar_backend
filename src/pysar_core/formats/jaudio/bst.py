@@ -126,16 +126,18 @@ def is_bst(data: Buffer) -> bool:
 
 def read(data: Buffer, *, check: bool = True) -> Bst:
     if not is_bst(data):
-        raise FormatError("not a BST: it doesn't start with 'BST '")
+        raise FormatError("not a BST: it doesn't start with 'BST '", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     header = reader.unpack_at(0, HEADER_FORMAT)
     _, reserved, version, reserved_2, root, reserved_3 = header
     if version != VERSION:
-        raise UnsupportedError(f"bsts of version {version} aren't supported")
+        raise UnsupportedError(f"bsts of version {version} aren't supported", code="unknown-version")
 
     if any(reserved + reserved_2 + reserved_3):
-        raise UnsupportedError("bsts with reserved bytes that aren't zero aren't supported")
+        raise UnsupportedError(
+            "bsts with reserved bytes that aren't zero aren't supported", code="bad-value", where="the file header"
+        )
 
     sections = [_read_offsets(reader, offset) for offset in _read_offsets(reader, root)]
     groups = [_read_group(reader, offset) for offsets in sections for offset in offsets]
@@ -206,7 +208,7 @@ def _group(reader: BinaryReader, word: int, items: list[tuple[int, int]], sizes:
     if word:
         extent = sizes.extent(word)
         if extent is None or not 0 < word < reader.size:
-            raise UnsupportedError("bst groups whose word points at nothing aren't supported")
+            raise UnsupportedError("bst groups whose word points at nothing aren't supported", code="bad-offset")
 
         group.data = reader.bytes_at(word, extent)
 

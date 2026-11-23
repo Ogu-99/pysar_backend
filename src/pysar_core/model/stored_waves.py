@@ -89,23 +89,26 @@ def stored_waves(archive: "SoundArchive", wave_archive: WaveArchive) -> StoredWa
     Older Wii raw waves are reconstructed as complete files.
 
     Raises:
-        RenderError: If required sample data has not been loaded.
+        RenderError: If the sample data is in neither the archive, its group files nor its external file.
         EditError: If the resource is not a wave archive.
     """
     if capabilities_of(archive).wave_systems:
         return _system_waves(archive, wave_archive)
 
-    if wave_archive.is_empty:
-        stored = wave_archive.external_path
-        where = stored if stored is not None else "a group file next to the archive"
-        raise RenderError(f"cannot load {describe(wave_archive)} without sample data from {where!r}")
-
     if isinstance(wave_archive, RawWaveData):
+        if wave_archive.is_empty:
+            raise RenderError(f"cannot load {describe(wave_archive)} without sample data from a group file")
+
         made_up = tuple(wave_contents.waves(archive, wave_archive))
         return StoredWaves(wave_archive, made_up, True)
 
     formats = sound_formats(archive.family, archive.platform)
-    files = formats.wave_archive_files(wave_archive.peek_contents())
+    if wave_archive.is_empty:
+        contents = sources.stored_contents(archive, wave_archive, wave_archive)
+    else:
+        contents = wave_archive.peek_contents()
+
+    files = formats.wave_archive_files(contents)
     if files is None:
         raise EditError(f"cannot read waves from {describe(wave_archive)} because it is not a wave archive")
 

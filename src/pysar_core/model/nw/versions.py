@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from pysar_core.formats import FileKind
 from pysar_core.formats.nw import sar
+from pysar_core.formats.nw.common import family_of
 from pysar_core.formats.support import FORMATS
 from pysar_core.model.items import (
     DEFAULT_STREAM_BUFFER_TIMES,
@@ -17,7 +18,7 @@ from pysar_core.model.items import (
     StreamSoundTrack,
     stereo_tracks,
 )
-from pysar_core.platform import Family
+from pysar_core.platform import Family, Platform
 from pysar_core.sequence.commands import FULL_VOLUME
 from pysar_core.versions import Feature, Version, VersionRange
 
@@ -63,8 +64,19 @@ def supports(version: Version) -> bool:
 
 
 def file_versions(version: Version) -> dict[FileKind, VersionRange | None]:
+    """Return the file versions an archive version reads, those of the Wii U and the Switch for both."""
     formats = FORMATS[version.family or Family.CTR]
     return {kind: file_format.versions for kind, file_format in formats.items() if kind is not FileKind.SOUND_ARCHIVE}
+
+
+def platform_file_versions(platform: Platform) -> dict[FileKind, VersionRange | None]:
+    """Return the file versions the platform's games read."""
+    formats = FORMATS[family_of(platform)]
+    return {
+        kind: file_format.versions_on(platform)
+        for kind, file_format in formats.items()
+        if kind is not FileKind.SOUND_ARCHIVE
+    }
 
 
 def stores(version: Version, kind: type, name: str) -> bool:

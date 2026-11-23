@@ -1,7 +1,7 @@
 """Read and write multichannel JAudio2 STRM streams.
 
-read() retains encoded blocks and channel metadata. build() constructs a stream from encoded channel frames.
-Block helpers expose channel data without decoding the audio.
+read() retains encoded blocks and channel metadata. read_header() checks the header without walking the blocks.
+build() constructs a stream from encoded channel frames. Block helpers expose channel data without decoding the audio.
 """
 
 from collections.abc import Sequence
@@ -106,15 +106,8 @@ def channel_data(strm: Strm, channel: int) -> bytes:
 
 
 def read(data: Buffer) -> Strm:
-    if not is_strm(data):
-        raise FormatError("not a JAudio2 stream: it doesn't start with STRM")
-
     reader = BinaryReader(data, ByteOrder.BIG)
-    header = StrmHeader.read(reader, 0)
-    _check_header(header)
-    if header.sound_block_size != reader.size - HEADER_SIZE:
-        size = header.sound_block_size + HEADER_SIZE
-        raise FormatError(f"the stream says it's {size} bytes, but has {reader.size}")
+    header = _read_header(reader)
 
     strm = Strm(header)
     position = HEADER_SIZE
@@ -125,12 +118,33 @@ def read(data: Buffer) -> Strm:
 
         stored = min(end, reader.size) - start
         if stored < 0 or end - start - stored >= max(block.size, 1):
-            raise FormatError("the stream ends inside its last block", offset=position)
+            raise FormatError("the stream ends inside its last block", offset=position, code="truncated")
 
         strm.blocks.append(StrmBlock(block.size, reader.view_at(start, stored), block.adpcm_history))
         position = end
 
     return strm
+
+
+def read_header(data: Buffer) -> StrmHeader:
+    """Read a stream's header with the checks read() makes, except those of its sample blocks."""
+    return _read_header(BinaryReader(data, ByteOrder.BIG))
+
+
+def _read_header(reader: BinaryReader) -> StrmHeader:
+    if not is_strm(reader.data):
+        raise FormatError("not a JAudio2 stream: it doesn't start with STRM", code="bad-magic", where="the file header")
+
+    header = StrmHeader.read(reader, 0)
+    _check_header(header)
+    if header.sound_block_size != reader.size - HEADER_SIZE:
+        size = header.sound_block_size + HEADER_SIZE
+        raise FormatError(
+            f"the stream says it's {size} bytes, but has {reader.size}",
+            code="truncated" if size > reader.size else "bad-layout",
+        )
+
+    return header
 
 
 def _check_header(header: StrmHeader) -> None:
@@ -141,10 +155,10 @@ def _check_header(header: StrmHeader) -> None:
         raise UnsupportedError(f"streams of {header.bits} bits aren't supported")
 
     if not 0 < header.channels <= CHANNEL_MAX:
-        raise UnsupportedError(f"streams with {header.channels} channels aren't supported")
+        raise UnsupportedError(f"streams with {header.channels} channels aren't supported", code="bad-count")
 
     if header.loop not in (0, LOOPS):
-        raise UnsupportedError(f"streams with the loop flag 0x{header.loop:X} aren't supported")
+        raise UnsupportedError(f"streams with the loop flag 0x{header.loop:X} aren't supported", code="bad-value")
 
 
 def write(strm: Strm) -> bytes:

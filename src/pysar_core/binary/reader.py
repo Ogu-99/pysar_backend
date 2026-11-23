@@ -61,21 +61,25 @@ class BinaryReader:
 
     def check(self, offset: int, length: int) -> None:
         if length < 0:
-            raise FormatError(f"read length must be nonnegative, got {length}", offset=offset)
+            raise FormatError(f"read length must be nonnegative, got {length}", offset=offset, code="bad-count")
 
         if offset < 0:
-            raise FormatError(f"read offset must be nonnegative, got {offset}", offset=offset)
+            raise FormatError(f"read offset must be nonnegative, got {offset}", offset=offset, code="bad-offset")
 
         end_offset = offset + length
         if end_offset > len(self.data):
+            # Reads that start inside the data were cut short. Reads that start past its end followed a bad offset.
             raise FormatError(
                 f"cannot read {length} bytes ending at 0x{end_offset:X}, buffer has {len(self.data)} bytes",
                 offset=offset,
+                code="truncated" if offset < len(self.data) else "bad-offset",
             )
 
     def seek(self, offset: int) -> None:
         if not 0 <= offset <= len(self.data):
-            raise FormatError(f"seek offset must be between 0 and {len(self.data)}, got {offset}", offset=offset)
+            raise FormatError(
+                f"seek offset must be between 0 and {len(self.data)}, got {offset}", offset=offset, code="bad-offset"
+            )
 
         self.pos = offset
 
@@ -132,7 +136,7 @@ class BinaryReader:
         offset = self.pos
         raw = self.bytes(4)
         if not raw.isascii():
-            raise FormatError(f"signature must contain four ASCII bytes, got {raw!r}", offset=offset)
+            raise FormatError(f"signature must contain four ASCII bytes, got {raw!r}", offset=offset, code="bad-magic")
 
         return raw.decode("ascii")
 
@@ -146,7 +150,7 @@ class BinaryReader:
         try:
             text = bytes(self.data[start:end]).decode(encoding)
         except UnicodeDecodeError as error:
-            raise FormatError(f"cannot decode string as {encoding!r}", offset=start) from error
+            raise FormatError(f"cannot decode string as {encoding!r}", offset=start, code="bad-string") from error
 
         self.pos = end + 1
         return text
@@ -169,7 +173,7 @@ class BinaryReader:
         if not isinstance(data, memoryview):
             end = data.find(b"\0", start)
             if end < 0:
-                raise FormatError("string has no terminator", offset=start)
+                raise FormatError("string has no terminator", offset=start, code="bad-string")
 
             return end
 
@@ -182,7 +186,7 @@ class BinaryReader:
 
             position += len(chunk)
 
-        raise FormatError("string has no terminator", offset=start)
+        raise FormatError("string has no terminator", offset=start, code="bad-string")
 
     def unpack_at(self, offset: int, fmt: str) -> tuple[Any, ...]:
         compiled = self._struct(fmt)
@@ -201,7 +205,7 @@ class BinaryReader:
         try:
             return ByteOrder.from_bom(raw)
         except ValueError as error:
-            raise FormatError(f"expected a byte order mark, got {raw!r}", offset=offset) from error
+            raise FormatError(f"expected a byte order mark, got {raw!r}", offset=offset, code="bad-magic") from error
 
     def unpack_records_at(self, offset: int, fmt: str, count: int) -> list[tuple[Any, ...]]:
         return list(self.iter_records_at(offset, fmt, count))

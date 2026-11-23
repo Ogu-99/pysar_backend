@@ -30,6 +30,11 @@ class _FileData:
         self.contents: Any = None
         self.file_format: FileFormat | None = None
 
+    @property
+    def kept_bytes(self) -> int:
+        """Bytes this data holds on its own. A view borrowed from the archive's buffer holds none."""
+        return len(self.raw) if isinstance(self.raw, bytes) else 0
+
     def detect(self) -> Detected | None:
         try:
             return detect(self.raw)
@@ -73,6 +78,11 @@ class StoredFile:
     def is_external(self) -> bool:
         return self.external_path is not None
 
+    @property
+    def kept_bytes(self) -> int:
+        """Bytes of file data held on its own, which undo history counts for a removed file."""
+        return self._data.kept_bytes
+
     def hold_data(self, data: bytes | memoryview) -> None:
         if not self.is_empty:
             raise ValueError("cannot load data into a nonempty file")
@@ -96,6 +106,11 @@ class StoredFile:
             return state.file_format.write(state.contents)
 
         return bytes(state.raw)
+
+    @property
+    def raw(self) -> bytes | memoryview:
+        """Return the bytes as read or last replaced without copying. Edits to parsed contents aren't in them."""
+        return self._data.raw
 
     @property
     def size(self) -> int:

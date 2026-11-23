@@ -151,7 +151,7 @@ class User:
     def find(self, key: str) -> Call | None:
         found = [call for call in self.calls if call.key == key and call.parent == -1]
         if len(found) > 1:
-            raise FormatError(f"slink user {self.name!r} has duplicate root key {key!r}")
+            raise FormatError(f"slink user {self.name!r} has duplicate root key {key!r}", code="bad-value")
         return found[0] if found else None
 
 
@@ -190,14 +190,22 @@ class _Reader:
         reader = self.reader
         header = _Header.read(reader, 0)
         if header.magic != b"XLNK":
-            raise FormatError(f"xlnk magic must be b'XLNK', got {header.magic!r}")
+            raise FormatError(
+                f"xlnk magic must be b'XLNK', got {header.magic!r}", code="bad-magic", where="the file header"
+            )
 
         if header.file_size != reader.size:
-            raise FormatError(f"xlnk declared size is {header.file_size}, supplied data has {reader.size} bytes")
+            raise FormatError(
+                f"xlnk declared size is {header.file_size}, supplied data has {reader.size} bytes",
+                code="truncated" if header.file_size > reader.size else "bad-layout",
+                where="the file header",
+            )
 
         self.version = header.version
         if self.version not in (33, 34):
-            raise UnsupportedError(f"xlnk version {self.version} is not supported")
+            raise UnsupportedError(
+                f"xlnk version {self.version} is not supported", code="unknown-version", where="the file header"
+            )
 
         definitions_start = self.read_user_table(header.user_count)
         size, user_count, asset_count, _, trigger_count = reader.unpack_at(definitions_start, "5I")
@@ -221,11 +229,13 @@ class _Reader:
         ]
 
         if regions != sorted(regions) or definitions_start + size > self.asset_parameters_start:
-            raise FormatError("the XLNK tables overlap or are out of order")
+            raise FormatError("the XLNK tables overlap or are out of order", code="bad-layout")
 
         self.read_definitions(definitions_start, size, user_count, asset_count, trigger_count)
         if asset_count > 64:
-            raise UnsupportedError(f"xlnk asset parameter count {asset_count} exceeds its 64-bit mask")
+            raise UnsupportedError(
+                f"xlnk asset parameter count {asset_count} exceeds its 64-bit mask", code="bad-count"
+            )
 
         self.locate_value_tables(header)
         self.locate_user_ranges()
@@ -246,12 +256,13 @@ class _Reader:
     def locate_user_ranges(self) -> None:
         positions = sorted(self.user_offsets.values())
         if len(set(positions)) != len(positions):
-            raise FormatError("the XLNK user records share a data offset")
+            raise FormatError("the XLNK user records share a data offset", code="bad-layout")
 
         for start in positions:
             if start < self.user_data_start or start >= self.conditions_start:
                 raise FormatError(
-                    f"xlnk user at 0x{start:X} is outside 0x{self.user_data_start:X}..0x{self.conditions_start:X}"
+                    f"xlnk user at 0x{start:X} is outside 0x{self.user_data_start:X}..0x{self.conditions_start:X}",
+                    code="bad-offset",
                 )
 
         self.user_ends = dict(pairwise([*positions, self.conditions_start]))
@@ -263,7 +274,7 @@ class _Reader:
         self.reader.check(offsets, count * 8)
         hashes = tuple(self.reader.u32_at(start + i * 4) for i in range(count))
         if tuple(sorted(set(hashes))) != hashes:
-            raise FormatError("the XLNK user hashes must be unique and sorted")
+            raise FormatError("the XLNK user hashes must be unique and sorted", code="bad-value")
 
         self.user_offsets = {key: self.u64_at(offsets + i * 8) for i, key in enumerate(hashes)}
         return offsets + count * 8
@@ -280,7 +291,7 @@ class _Reader:
         for group, members in groups:
             names = [definition.name for definition in members]
             if len(set(names)) != len(names):
-                raise FormatError(f"the XLNK {group} parameter definitions contain duplicate names")
+                raise FormatError(f"the XLNK {group} parameter definitions contain duplicate names", code="bad-value")
 
     def u64_at(self, offset: int) -> int:
         value: int = self.reader.unpack_at(offset, "Q")[0]
@@ -290,7 +301,9 @@ class _Reader:
         self.reader.check(offset, size)
         if offset + size > end:
             raise FormatError(
-                f"xlnk record ends at 0x{offset + size:X}, past its table boundary 0x{end:X}", offset=offset
+                f"xlnk record ends at 0x{offset + size:X}, past its table boundary 0x{end:X}",
+                offset=offset,
+                code="bad-layout",
             )
 
     def read_string(self, offset: int, base: int | None = None, end: int | None = None) -> str:
@@ -320,7 +333,10 @@ class _Reader:
         value: Scalar | Reference | RandomRange | Curve
         if kind == 0:
             if index >= self.direct_count:
-                raise FormatError(f"xlnk direct-value index {index} exceeds its table of {self.direct_count} entries")
+                raise FormatError(
+                    f"xlnk direct-value index {index} exceeds its table of {self.direct_count} entries",
+                    code="bad-reference",
+                )
 
             offset = self.direct_values_start + index * 4
             if definition.kind == 1:
@@ -338,7 +354,10 @@ class _Reader:
             value = self.read_curve(index)
         elif kind == 3 or 6 <= kind < 18:
             if index >= self.random_count:
-                raise FormatError(f"xlnk random-range index {index} exceeds its table of {self.random_count} entries")
+                raise FormatError(
+                    f"xlnk random-range index {index} exceeds its table of {self.random_count} entries",
+                    code="bad-reference",
+                )
 
             low, high = self.reader.unpack_at(self.random_ranges_start + index * 8, "ff")
 
@@ -352,13 +371,16 @@ class _Reader:
 
     def read_curve(self, index: int) -> Curve:
         if index >= self.curve_count:
-            raise FormatError(f"xlnk curve index {index} exceeds its table of {self.curve_count} entries")
+            raise FormatError(
+                f"xlnk curve index {index} exceeds its table of {self.curve_count} entries", code="bad-reference"
+            )
 
         start, count, kind, is_global, name = self.reader.unpack_at(self.curves_start + index * 24, "4HQ")
 
         if start + count > self.curve_point_count:
             raise FormatError(
-                f"xlnk curve points {start}..{start + count} exceed the table of {self.curve_point_count} points"
+                f"xlnk curve points {start}..{start + count} exceed the table of {self.curve_point_count} points",
+                code="bad-reference",
             )
 
         points = tuple(
@@ -376,7 +398,7 @@ class _Reader:
         mask = self.u64_at(start)
 
         if mask >> len(self.asset_definitions):
-            raise FormatError(f"xlnk asset mask 0x{mask:X} refers to an undefined parameter")
+            raise FormatError(f"xlnk asset mask 0x{mask:X} refers to an undefined parameter", code="bad-reference")
 
         self.check_range(start + 8, mask.bit_count() * 4, self.trigger_parameters_start)
         parameters = {definition.name: Parameter(-1, definition.default) for definition in self.asset_definitions}
@@ -401,7 +423,9 @@ class _Reader:
             self.check_range(start, 8, self.names_start)
             weight = self.reader.unpack_at(start + 4, "f")[0]
             if not math.isfinite(weight) or weight < 0:
-                raise FormatError(f"xlnk random weight must be finite and nonnegative, got {weight!r}")
+                raise FormatError(
+                    f"xlnk random weight must be finite and nonnegative, got {weight!r}", code="bad-value"
+                )
 
             return Condition(kind, weight=weight)
 
@@ -446,7 +470,9 @@ class _Reader:
             children: tuple[int, ...] = ()
         else:
             if not 0 <= first <= last < calls:
-                raise FormatError(f"xlnk child call range {first}..{last} is outside 0..{calls - 1}")
+                raise FormatError(
+                    f"xlnk child call range {first}..{last} is outside 0..{calls - 1}", code="bad-reference"
+                )
             children = tuple(range(first, last + 1))
 
         name = None
@@ -499,7 +525,7 @@ class _Reader:
         containers = calls_start + count * 48
         trigger_start = start + self.u64_at(start + 48)
         if not containers <= trigger_start <= end:
-            raise FormatError("the XLNK user trigger table overlaps its calls or exceeds its data")
+            raise FormatError("the XLNK user trigger table overlaps its calls or exceeds its data", code="bad-layout")
 
         calls = tuple(
             self.read_call(calls_start + index * 48, index, count, containers, trigger_start) for index in range(count)
@@ -523,7 +549,10 @@ class _Reader:
         def call_at(offset: int) -> int:
             position = self.u64_at(offset)
             if position % 48 or position // 48 >= calls:
-                raise FormatError(f"xlnk trigger at 0x{offset:X} names call offset 0x{position:X} of {calls} calls")
+                raise FormatError(
+                    f"xlnk trigger at 0x{offset:X} names call offset 0x{position:X} of {calls} calls",
+                    code="bad-reference",
+                )
             return position // 48
 
         found = []
@@ -573,6 +602,7 @@ class _Reader:
             raise FormatError(
                 f"xlnk call {index} has parent index {parent}, expected -1 or another call in 0..{count - 1}",
                 offset=offset,
+                code="bad-reference",
             )
 
         container = self.read_container(containers + parameter_offset, end, count) if flags & 1 else None
@@ -595,7 +625,7 @@ def _check_call_parents(calls: tuple[Call, ...]) -> None:
         ancestors: set[int] = set()
         while index != -1 and index not in checked:
             if index in ancestors:
-                raise FormatError("the XLNK call parents form a cycle")
+                raise FormatError("the XLNK call parents form a cycle", code="bad-reference")
             ancestors.add(index)
             index = calls[index].parent
 

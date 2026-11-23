@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import TypeVar
 
 from pysar_core.errors import PysarCoreError
+from pysar_core.filesystem import is_system_file
 from pysar_core.formats import bcsv, rarc, yaz0
 from pysar_core.formats.jaudio import cit, melodies
 from pysar_core.formats.jaudio import remix as remix_format
@@ -169,7 +170,7 @@ def read_folder(root: Path, folder: str) -> GameTables | None:
 
     files = []
     for path in sorted(found.iterdir(), key=lambda each: each.name.casefold()):
-        if path.suffix.casefold() != ARCHIVE_SUFFIX or not path.is_file():
+        if path.suffix.casefold() != ARCHIVE_SUFFIX or is_system_file(path.name) or not path.is_file():
             continue
 
         file = _info_file(path, f"{found.name}/{path.name}")

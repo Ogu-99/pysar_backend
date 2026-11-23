@@ -5,14 +5,16 @@ these layout rules. No parser is loaded by this module.
 """
 
 from pysar_core.platform import Family
-from pysar_core.versions import Feature, Version, VersionRange, by_family
+from pysar_core.versions import Feature, Version, VersionRange, by_platform, family_versions
 
-VERSIONS = by_family(
+PLATFORM_VERSIONS = by_platform(
     {
         Family.CTR: VersionRange(Version(2, 0), Version(2, 3, 2)),
         Family.CAFE: VersionRange(Version(0, 1), Version(0, 2, 2)),
-    }
+    },
+    switch=VersionRange(Version(0, 1), Version(0, 2, 4)),
 )
+VERSIONS = family_versions(PLATFORM_VERSIONS)
 CTR, CAFE = Family.CTR, Family.CAFE
 
 WAVE_SOUND_SENDS = Feature("sends of wave sounds", since={CTR: Version(2, 0)}, dropped_in={CTR: Version(2, 2)})

@@ -48,7 +48,7 @@ def family_of(platform: Platform) -> Family:
     return family
 
 
-AUX_BUSES = {Platform.THREE_DS: 2, Platform.WII_U: 3}
+AUX_BUSES = {Platform.THREE_DS: 2, Platform.WII_U: 3, Platform.SWITCH: 3}
 SHARED_AUX_BUSES = min(AUX_BUSES.values())
 
 
@@ -170,7 +170,7 @@ def split_item_id(item_id: int) -> tuple[ItemType, int] | None:
     try:
         item_type = ItemType(kind)
     except ValueError as error:
-        raise FormatError(f"unknown kind of item 0x{kind:02X}") from error
+        raise FormatError(f"unknown kind of item 0x{kind:02X}", code="bad-value") from error
 
     return item_type, item_id & ITEM_INDEX_MASK
 
@@ -196,10 +196,12 @@ class Reference(Struct, size=8):
     def target(self, base: int, type_id: int | None = None) -> int:
         position = self.resolve(base)
         if position is None:
-            raise FormatError("a reference is null", offset=base)
+            raise FormatError("a reference is null", offset=base, code="bad-offset")
 
         if type_id is not None and self.type_id != type_id:
-            raise FormatError(f"expected a reference of type 0x{type_id:04X}, got 0x{self.type_id:04X}", offset=base)
+            raise FormatError(
+                f"expected a reference of type 0x{type_id:04X}, got 0x{self.type_id:04X}", offset=base, code="bad-value"
+            )
 
         return position
 
@@ -412,43 +414,54 @@ class FileHeader:
         reader.seek(0)
         magic = reader.magic()
         if magic[1:] != kind or magic[0] not in "CF":
-            raise FormatError(f"expected a C{kind} or F{kind} file, got {magic!r}", offset=0)
+            raise FormatError(
+                f"expected a C{kind} or F{kind} file, got {magic!r}",
+                offset=0,
+                code="bad-magic",
+                where="the file header",
+            )
 
         family = Family.from_letter(magic[0])
         try:
             reader.byte_order = ByteOrder.from_bom(reader.bytes(2))
             platform = Platform.from_family(family, reader.byte_order)
         except ValueError as error:
-            raise FormatError(f"cannot read byte order or version for {magic!r}", offset=4) from error
+            raise FormatError(
+                f"cannot read byte order or version for {magic!r}", offset=4, code="bad-magic", where="the file header"
+            ) from error
 
         header_size, raw_version, file_size, block_count = reader.unpack("HIIH2x")
         if file_size > reader.size + unstored:
-            raise FormatError(f"the {magic} file is cut off: expected 0x{file_size:X} bytes, got 0x{reader.size:X}")
+            raise FormatError(
+                f"the {magic} file is cut off: expected 0x{file_size:X} bytes, got 0x{reader.size:X}", code="truncated"
+            )
 
         block_size = size_of(SizedReference)
         if FILE_HEADER_SIZE + block_count * block_size > header_size:
             raise FormatError(
-                f"{magic.lower()} header size 0x{header_size:X} cannot hold {block_count} block references"
+                f"{magic.lower()} header size 0x{header_size:X} cannot hold {block_count} block references",
+                code="bad-count",
+                where="the file header",
             )
 
         blocks = [SizedReference.read(reader, FILE_HEADER_SIZE + index * block_size) for index in range(block_count)]
 
         reader.check(0, header_size)
         if file_size < header_size:
-            raise FormatError(f"the {magic} file size is smaller than its header")
+            raise FormatError(f"the {magic} file size is smaller than its header", code="bad-layout")
 
         end = header_size
         present = [block for block in blocks if not block.is_null and not block.is_empty]
 
         for block in sorted(present, key=lambda block: block.offset):
             if block.offset < end:
-                raise FormatError(f"the {magic} file has overlapping blocks or header")
+                raise FormatError(f"the {magic} file has overlapping blocks or header", code="bad-layout")
             if block.size < BLOCK_HEADER_SIZE:
-                raise FormatError(f"a {magic} block is smaller than its header")
+                raise FormatError(f"a {magic} block is smaller than its header", code="bad-layout")
 
             end = block.offset + block.size
             if end > file_size:
-                raise FormatError(f"a {magic} block exceeds the declared file size")
+                raise FormatError(f"a {magic} block exceeds the declared file size", code="bad-offset")
 
         version = Version.from_u32(raw_version, family)
         return cls(magic, platform, header_size, version, file_size, blocks)
@@ -463,17 +476,20 @@ class FileHeader:
     def require_block(self, type_id: int) -> SizedReference:
         block = self.find_block(type_id)
         if block is None:
-            raise FormatError(f"the {self.magic} file has no block of type 0x{type_id:X}")
+            raise FormatError(f"the {self.magic} file has no block of type 0x{type_id:X}", code="missing-section")
 
         return block
 
-    def require_version(self, versions: Mapping[Family, VersionRange]) -> None:
-        supported = versions.get(self.family)
+    def require_version(self, versions: Mapping[Platform, VersionRange]) -> None:
+        """Check the version against the ones the file's platform reads (by_platform())."""
+        supported = versions.get(self.platform)
         if supported is None:
             raise UnsupportedError(f"unsupported {self.magic!r} files for platform {self.platform.value!r}")
 
         if self.version not in supported:
-            raise UnsupportedError(f"unsupported {self.magic!r} version {self.version}, expected {supported}")
+            raise UnsupportedError(
+                f"unsupported {self.magic!r} version {self.version}, expected {supported}", code="unknown-version"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -507,14 +523,23 @@ def write_file_header(
 
 def check_block(reader: BinaryReader, block: SizedReference, magic: str) -> int:
     if block.size < BLOCK_HEADER_SIZE:
-        raise FormatError(f"the {magic} block is smaller than its header")
+        raise FormatError(
+            f"the {magic} block is smaller than its header", code="bad-layout", where=f"the {magic} block"
+        )
 
     found = reader.bytes_at(block.offset, len(magic))
     if found != magic.encode("ascii"):
-        raise FormatError(f"expected a {magic} block, got {found!r}", offset=block.offset)
+        raise FormatError(
+            f"expected a {magic} block, got {found!r}",
+            offset=block.offset,
+            code="bad-magic",
+            where=f"the {magic} block",
+        )
 
     if reader.u32_at(block.offset + 4) != block.size:
-        raise FormatError(f"the {magic} block size does not match its reference")
+        raise FormatError(
+            f"the {magic} block size does not match its reference", code="bad-layout", where=f"the {magic} block"
+        )
 
     return block.offset + BLOCK_HEADER_SIZE
 
@@ -534,7 +559,7 @@ def check_block_types(header: FileHeader, types: Collection[int]) -> list[SizedR
     found = [block.type_id for block in blocks]
     if found != [type_id for type_id in types if type_id in found]:
         listed = ", ".join(f"0x{type_id:04X}" for type_id in found)
-        raise UnsupportedError(f"unsupported block sequence {listed} for {header.magic!r}")
+        raise UnsupportedError(f"unsupported block sequence {listed} for {header.magic!r}", code="bad-layout")
 
     return blocks
 
@@ -567,10 +592,10 @@ def aligned_starts(sizes: Iterable[int], first: int, alignment: int) -> list[int
 
 def check_padding(reader: BinaryReader, start: int, end: int) -> None:
     if end < start:
-        raise FormatError("data overlaps the data before it", offset=end)
+        raise FormatError("data overlaps the data before it", offset=end, code="bad-layout")
 
     if any(reader.view_at(start, end - start)):
-        raise UnsupportedError("padding that isn't zero is not supported", offset=start)
+        raise UnsupportedError("padding that isn't zero is not supported", offset=start, code="bad-value")
 
 
 @contextmanager

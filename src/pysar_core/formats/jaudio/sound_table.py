@@ -123,16 +123,20 @@ def read(data: Buffer) -> SoundTable:
     count = header.record_count
     end = HEADER_SIZE + count * RECORD_SIZE
     if end > reader.size:
-        raise FormatError(f"the sound table has {count} records, but room for fewer")
+        raise FormatError(f"the sound table has {count} records, but room for fewer", code="truncated")
 
     records = [SoundInfo.read(reader, HEADER_SIZE + index * RECORD_SIZE) for index in range(count)]
     for index, found in enumerate(header.categories):
         if found.first + found.count > count:
-            raise FormatError(f"category {index} of the sound table ends after its records", offset=HEADER_SIZE)
+            raise FormatError(
+                f"category {index} of the sound table ends after its records", offset=HEADER_SIZE, code="bad-count"
+            )
 
     padding = reader.view_at(end, reader.size - end)
     if reader.size != align_up(end, ALIGNMENT) or any(padding):
-        raise UnsupportedError("sound tables with data after their records aren't supported", offset=end)
+        raise UnsupportedError(
+            "sound tables with data after their records aren't supported", offset=end, code="bad-layout"
+        )
 
     return SoundTable(header, records)
 

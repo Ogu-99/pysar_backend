@@ -12,9 +12,10 @@ from pysar_core import importing
 from pysar_core.codec.audio import Audio
 from pysar_core.convert.archive import import_midi
 from pysar_core.convert.encoding import Loop, SampleFormat
-from pysar_core.errors import EditError
+from pysar_core.errors import EditError, NotFoundError
 from pysar_core.exporting import files as exports
 from pysar_core.filesystem import FileSource, StrPath, read_file
+from pysar_core.formats import markers
 from pysar_core.game_audio.jaudio.info import GameSection, game_info, game_name
 from pysar_core.handles.banks import Bank
 from pysar_core.handles.items import ArchiveFile, Item, Player
@@ -22,13 +23,15 @@ from pysar_core.handles.waves import Wave
 from pysar_core.handles.wrapping import Handle, Part, Setting, handles, register, wrap
 from pysar_core.kind_changes import change_kind
 from pysar_core.model import items as model_items
-from pysar_core.model import sequence_files, sources
+from pysar_core.model import sequence_files, sources, stream_regions
 from pysar_core.model.external_files import ExternalFiles
 from pysar_core.model.families import is_se_engine, language_of_archive
 from pysar_core.model.files import SoundFile
 from pysar_core.model.jaiseq_sequences import own_listing
 from pysar_core.model.limits import make_room
+from pysar_core.model.silencing import silence
 from pysar_core.model.stream_edits import replace_stream_audio, use_stream_file
+from pysar_core.model.stream_regions import Edge, KeptRegions, RegionsKept
 from pysar_core.model.wave_sound_edits import replace_wave_sound_audio, replace_wave_sound_wave
 from pysar_core.model.wave_sound_entries import SETTINGS as ENTRY_SETTINGS
 from pysar_core.model.wave_sound_entries import entry_settings, set_entry, stored_settings
@@ -48,6 +51,7 @@ from pysar_core.sequence.game_interface import GameInterface
 from pysar_core.sequence.languages import AnySequence, Language
 from pysar_core.sequence.mml import Listing
 from pysar_core.sequence.playing import DEFAULT_MAX_TICKS, Performance
+from pysar_core.sounds.stream_regions import StreamRegion, region_labels
 from pysar_core.sounds.streams import StreamTiming, StreamTrack
 from pysar_core.sounds.timing import Duration
 
@@ -131,7 +135,9 @@ class Sound(Item[S]):
         directory: ExternalFileSource = None,
         tracks: Collection[int] | None = None,
         variation: Variation | None = None,
+        part: tuple[int, int] | None = None,
     ) -> Audio:
+        """Render the sound (playing.render()). part plays a stream sound's (start, end) samples alone."""
         return playing.render(
             self.archive.model,
             self.item,
@@ -141,6 +147,7 @@ class Sound(Item[S]):
             directory=self._external_files(directory),
             tracks=tracks,
             variation=variation,
+            part=part,
         )
 
     def render_to_wav(
@@ -237,10 +244,22 @@ class Sound(Item[S]):
         loop: Loop = True,
         sample_format: SampleFormat | int | None = None,
         quality: Quality = Quality.CONSOLE,
+        regions: KeptRegions | Sequence[tuple[int, int]] = KeptRegions.AUTO,
     ) -> list[str]:
+        """Replace the sound's contents from a file (importing.import_file())."""
         return importing.import_file(
-            self.archive.model, self.item, source, loop=loop, sample_format=sample_format, quality=quality
+            self.archive.model,
+            self.item,
+            source,
+            loop=loop,
+            sample_format=sample_format,
+            quality=quality,
+            regions=regions,
         )
+
+    def silence(self) -> None:
+        """Make this sound play nothing as one edit. It keeps its name, ID and settings (model.silencing)."""
+        silence(self.archive.model, self.item)
 
     def duplicate(self, name: str | None = None) -> "Sound[S]":
         """Insert a copy immediately after this sound and return its handle."""
@@ -468,6 +487,8 @@ class StreamSound(Sound[model_items.StreamSound]):
     prefetch = Setting[ArchiveFile | None]()
     file_type = Setting[model_items.StreamFileType]()
     loop = Setting[tuple[int, int] | None]()
+    end = Setting[int | None]()
+    decode_mode = Setting[int]()
     force_stereo = Setting[bool]()
     channel_control = Setting[int | None]()
 
@@ -501,11 +522,92 @@ class StreamSound(Sound[model_items.StreamSound]):
         loop: Loop = True,
         sample_format: SampleFormat | int | None = None,
         quality: Quality = Quality.CONSOLE,
-    ) -> None:
-        """Replace stream audio. Sounds sharing this file also use the replacement."""
-        replace_stream_audio(
-            self.archive.model, self.item, source, loop=loop, sample_format=sample_format, quality=quality
+        regions: KeptRegions | Sequence[tuple[int, int]] = KeptRegions.AUTO,
+    ) -> RegionsKept | None:
+        """Replace stream audio. Sounds sharing this file also use the replacement.
+
+        Args:
+            regions: What happens to the old regions (model.stream_regions.KeptRegions), or new (start, end) ranges.
+
+        Returns:
+            What was kept of the old regions. None when there were none.
+        """
+        return replace_stream_audio(
+            self.archive.model,
+            self.item,
+            source,
+            loop=loop,
+            sample_format=sample_format,
+            quality=quality,
+            regions=regions,
         )
+
+    def regions(self, *, directory: ExternalFileSource = None) -> list[StreamRegion]:
+        """Return the stream's regions, numbered from 0 like the game numbers them. Other formats give none."""
+        return stream_regions.regions_of(self.archive.model, self.item, self._external_files(directory))
+
+    @property
+    def can_have_regions(self) -> bool:
+        """Whether the stream file's format version can hold regions."""
+        return stream_regions.can_have_regions(self.archive.model, self.item)
+
+    def set_regions(
+        self, ranges: Sequence[tuple[int, int]], *, names: Sequence[str] | None = None
+    ) -> list[StreamRegion]:
+        """Replace the regions with (start, end) sample ranges. Returns them as stored, snapped into the stream.
+
+        Args:
+            names: A name for each range, where the game looks regions up by name. None keeps the names by number.
+        """
+        return stream_regions.set_regions(self.archive.model, self.item, ranges, names=names)
+
+    def rename_region(self, index: int, name: str) -> list[StreamRegion]:
+        """Name a region of a Switch stream. An empty name takes the name away."""
+        return stream_regions.rename_region(self.archive.model, self.item, index, name)
+
+    @property
+    def names_regions(self) -> bool:
+        """Whether the game looks this stream's regions up by name."""
+        return stream_regions.names_regions(self.archive.model)
+
+    def split_region(self, sample: int) -> list[StreamRegion]:
+        return stream_regions.split_region(self.archive.model, self.item, sample)
+
+    def merge_regions(self, index: int) -> list[StreamRegion]:
+        """Merge region index with the next one."""
+        return stream_regions.merge_regions(self.archive.model, self.item, index)
+
+    def delete_region(self, index: int) -> list[StreamRegion]:
+        return stream_regions.delete_region(self.archive.model, self.item, index)
+
+    def move_region_boundary(self, index: int, edge: Edge, sample: int) -> list[StreamRegion]:
+        """Move a region's start or end. A touching neighbor moves along."""
+        return stream_regions.move_boundary(self.archive.model, self.item, index, edge, sample)
+
+    def regions_from_file(self, source: StrPath) -> list[StreamRegion]:
+        """Replace the regions with a WAV file's markers or an Audacity label file's labels."""
+        return stream_regions.regions_from_file(self.archive.model, self.item, source)
+
+    def export_regions(self, to: StrPath) -> Path:
+        """Write the regions as an Audacity label file, in seconds. Named regions have their names as labels."""
+        regions = self.regions()
+        path = Path(to)
+        spans = [(each.start_seconds, each.end_seconds) for each in regions]
+        path.write_text(markers.label_text(spans, region_labels(regions)), "utf-8")
+        return path
+
+    def render_region(self, index: int, *, loops: int = 0, directory: ExternalFileSource = None) -> Audio:
+        """Render one region alone. Loop passes repeat it."""
+        regions = self.regions(directory=directory)
+        if not 0 <= index < len(regions):
+            raise NotFoundError(f"{model_items.describe(self.item)} has no region {index}, it has {len(regions)}")
+
+        region = regions[index]
+        return self.render_part(region.start, region.end, loops=loops, directory=directory)
+
+    def render_part(self, start: int, end: int, *, loops: int = 0, directory: ExternalFileSource = None) -> Audio:
+        """Render the stream's samples from start to end alone. Loop passes repeat them."""
+        return self.render(loops=loops, directory=directory, part=(start, end))
 
 
 class Entry(Handle):

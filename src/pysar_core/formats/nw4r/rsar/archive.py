@@ -4,11 +4,13 @@ read() combines RSAR headers with INFO and SYMB records. write() places those bl
 Beta-specific records are handled by the sibling beta module.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from typing import TypeVar
 
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, Parts, Slot
 from pysar_core.binary.structs import Struct, offset_of
-from pysar_core.errors import FormatError, UnsupportedError
+from pysar_core.errors import FormatError, PysarCoreError, UnsupportedError, reading
 from pysar_core.formats.nw4r.file_layout import (
     BLOCK_HEADER_SIZE,
     FileHeader,
@@ -41,6 +43,8 @@ from pysar_core.formats.nw4r.rsar.versions import BETAS, RELEASES, SDK_LAYOUT, V
 from pysar_core.formats.string_trie import StringTrie
 from pysar_core.versions import Version
 
+T = TypeVar("T")
+
 MAGIC = "RSAR"
 
 HEADER_SIZE = 0x40
@@ -72,14 +76,23 @@ class Rsar:
 
     file_data: bytes | bytearray | memoryview | Parts = b""
     layout: ArchiveLayout = field(default_factory=ArchiveLayout)
+    # Why a tolerant read skipped the SYMB block. Names then read as None.
+    unread_names: PysarCoreError | None = None
+    # Entries of the INFO tables a tolerant read couldn't read, by table name like "sounds". Default entries hold
+    # their places. unread_entries has the errors, including those of counts that didn't fit.
+    missing: dict[str, set[int]] = field(default_factory=dict)
+    unread_entries: list[PysarCoreError] = field(default_factory=list)
 
     def name(self, string_id: int) -> str | None:
         if string_id == NO_STRING:
             return None
 
+        if self.unread_names is not None:
+            return None
+
         if not 0 <= string_id < len(self.strings):
             count = len(self.strings)
-            raise FormatError(f"reference to string {string_id}, but there are only {count}")
+            raise FormatError(f"reference to string {string_id}, but there are only {count}", code="bad-reference")
 
         return self.strings[string_id]
 
@@ -91,10 +104,20 @@ def supports(version: Version) -> bool:
 def _check_supported(version: Version) -> None:
     if not supports(version):
         betas = ", ".join(str(beta) for beta in BETAS)
-        raise UnsupportedError(f"rsar version {version} is not supported, only {betas} and {RELEASES}")
+        raise UnsupportedError(
+            f"rsar version {version} is not supported, only {betas} and {RELEASES}",
+            code="unknown-version",
+            where="the file header",
+        )
 
 
-def read(data: Buffer) -> Rsar:
+def read(data: Buffer, *, tolerant: bool = False) -> Rsar:
+    """Read an RSAR.
+
+    Args:
+        tolerant: Read on without names when the SYMB block is damaged. Rsar.unread_names says why. Read past
+            entries of INFO tables that don't read. Rsar.missing lists them.
+    """
     reader = BinaryReader(data)
     header = FileHeader.read(reader, MAGIC, VERSIONS)
     _check_supported(header.version)
@@ -103,21 +126,28 @@ def read(data: Buffer) -> Rsar:
     rsar = Rsar(version=header.version)
 
     if not symb_block.offset:
-        raise FormatError("rsar requires a SYMB section")
+        raise FormatError("rsar requires a SYMB section", code="missing-section")
 
-    check_block(reader, symb_block, "SYMB")
     check_block(reader, info_block, "INFO")
     check_block(reader, file_block, "FILE")
+    try:
+        check_block(reader, symb_block, "SYMB")
+        check_block_layout(header, [symb_block, info_block, file_block])
+        symbol_reader = BinaryReader(reader.view_at(0, symb_block.offset + symb_block.size))
+        with reading("the SYMB block"):
+            read_symb(symbol_reader, symb_block.body, rsar)
+    except PysarCoreError as error:
+        if not tolerant:
+            raise
 
-    check_block_layout(header, [symb_block, info_block, file_block])
-    symbol_reader = BinaryReader(reader.view_at(0, symb_block.offset + symb_block.size))
-    read_symb(symbol_reader, symb_block.body, rsar)
+        rsar.strings, rsar.tries, rsar.unread_names = [], {}, error
 
     info_reader = BinaryReader(reader.view_at(0, info_block.offset + info_block.size))
-    if SDK_LAYOUT.available_in(rsar.version):
-        _read_info(info_reader, info_block.body, rsar)
-    else:
-        read_beta_info(info_reader, info_block.body, rsar)
+    with reading("the INFO block"):
+        if SDK_LAYOUT.available_in(rsar.version):
+            _read_info(info_reader, info_block.body, rsar, tolerant=tolerant)
+        else:
+            read_beta_info(info_reader, info_block.body, rsar)
 
     for group in rsar.groups:
         group.offset -= file_block.offset
@@ -128,19 +158,49 @@ def read(data: Buffer) -> Rsar:
     return rsar
 
 
-def _read_info(reader: BinaryReader, body: int, rsar: Rsar) -> None:
-    info = Info.read(reader, body, base=body, version=rsar.version)
-    rsar.sounds = [from_sound_entry(entry, rsar.version) for entry in info.sound_table]
-    rsar.banks = info.bank_table
-    rsar.players = info.player_table
-    rsar.files = info.file_table
-    rsar.groups = info.group_table
+def _read_info(reader: BinaryReader, body: int, rsar: Rsar, *, tolerant: bool) -> None:
+    skipped: list[PysarCoreError] | None = [] if tolerant else None
+    info = Info.read(reader, body, base=body, version=rsar.version, skipped=skipped)
+    sounds: list[SoundCommonInfo | None] = []
+    for entry in info.sound_table:
+        try:
+            sounds.append(None if entry is None else from_sound_entry(entry, rsar.version))
+        except FormatError as error:
+            if skipped is None:
+                raise
+
+            skipped.append(error)
+            sounds.append(None)
+
+    rsar.sounds = _held(rsar, "sounds", sounds, SoundCommonInfo)
+    rsar.banks = _held(rsar, "banks", info.bank_table, BankInfo)
+    rsar.players = _held(rsar, "players", info.player_table, PlayerInfo)
+    rsar.files = _held(rsar, "files", info.file_table, FileInfo)
+    rsar.groups = _held(rsar, "groups", info.group_table, GroupInfo)
     rsar.player_info = info.sound_archive_player_info
+    if skipped:
+        rsar.unread_entries = skipped
+        # Entries of inner tables that didn't read are left out. References to them read as lost.
+        for group in rsar.groups:
+            group.items = [item for item in group.items if item is not None]
+
+        for file in rsar.files:
+            if file.file_pos_table is not None:
+                file.file_pos_table = [position for position in file.file_pos_table if position is not None]
 
     for file in rsar.files:
         if isinstance(file.ext_file_path, CompactPath):
             rsar.layout.compact_paths = True
             file.ext_file_path = str(file.ext_file_path)
+
+
+def _held(rsar: Rsar, table: str, entries: Sequence[T | None], kind: type[T]) -> list[T]:
+    """Put default entries where a tolerant read got None and remember their places in rsar.missing."""
+    missing = {index for index, entry in enumerate(entries) if entry is None}
+    if missing:
+        rsar.missing[table] = missing
+
+    return [kind() if entry is None else entry for entry in entries]
 
 
 def write(rsar: Rsar) -> bytes:

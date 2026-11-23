@@ -139,7 +139,7 @@ class Reserved(Padding):
         (data,) = values
 
         if any(data):
-            raise UnsupportedError(f"reserved bytes must be zero, got {data!r}", offset=offset)
+            raise UnsupportedError(f"reserved bytes must be zero, got {data!r}", offset=offset, code="bad-value")
 
         return None
 
@@ -177,7 +177,9 @@ class Count(Kind):
         length = int(context.field(name))
 
         if length < 0:
-            raise FormatError(f"count field {name!r} must be nonnegative, got {length}", offset=context.struct_start)
+            raise FormatError(
+                f"count field {name!r} must be nonnegative, got {length}", offset=context.struct_start, code="bad-count"
+            )
 
         return length
 
@@ -211,7 +213,9 @@ class RangeEnd(Count):
 
         if last < first:
             raise FormatError(
-                f"range end {name!r} is {last}, before start {self.start!r} at {first}", offset=context.struct_start
+                f"range end {name!r} is {last}, before start {self.start!r} at {first}",
+                offset=context.struct_start,
+                code="bad-count",
             )
 
         return last - first + 1

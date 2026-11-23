@@ -18,12 +18,14 @@ from pysar_core.formats.support import Target
 from pysar_core.platform import ByteOrder, Family, Platform
 from pysar_core.sequence.languages import AnySequence
 from pysar_core.sounds.banks import Area, Bank, BankFiles, Program, ProgramKind
-from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack, stereo_pairs
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamSummary, StreamTiming, StreamTrack, stereo_pairs
 from pysar_core.sounds.wave_sounds import WaveSoundData, WaveSoundEntry
 from pysar_core.sounds.waves import DSP_ADPCM, WaveReference, Waves
 
 WAVE_SOUND_ENTRY = WaveSoundEntry
 RECORDINGS_ONLY = "playback for Alto supports only BWAV recordings"
+# Retail pan codes by channel count: center, then left and right, center, LFE and the surround pair
+RETAIL_PANS = {1: (2,), 2: (0, 1), 4: (0, 1, 4, 5), 6: (0, 1, 2, 3, 4, 5)}
 
 
 def stream_of(stream: bwav.Bwav) -> Stream:
@@ -68,6 +70,80 @@ def _decode_channel(channel: bwav.Channel, byte_order: ByteOrder) -> SampleArray
     raise UnsupportedError(f"unsupported BWAV codec {channel.codec!r}")
 
 
+def pans_for(channel_count: int) -> tuple[int, ...]:
+    """Pick pan codes the way retail recordings with that many channels have them. Other counts pair left and right."""
+    if channel_count in RETAIL_PANS:
+        return RETAIL_PANS[channel_count]
+    return (0, 1) * (channel_count // 2) + (2,) * (channel_count % 2)
+
+
+def encode_bwav(audio: Audio, codec: int, *, closely: bool = False) -> bytes:
+    """Encode audio as a BWAV recording with retail pans, like one a game keeps in a stream folder.
+
+    Opus resamples to 48 kHz. The other codecs keep the audio's rate.
+    """
+    audio.check()
+    if codec == bwav.FORMAT_OPUS:
+        return encode_opus(audio)
+    if audio.loop is not None:
+        audio = Audio([channel[: audio.loop[1]] for channel in audio.channels], audio.sample_rate, audio.loop)
+    channels = encoded_channels(audio, pans_for(audio.channel_count), codec, closely=closely)
+    return bwav.write(bwav.Bwav(channels))
+
+
+def encoded_channels(
+    audio: Audio, pans: Sequence[int], codec: int, *, closely: bool = False, bitrate: int = 96000
+) -> list[bwav.Channel]:
+    """Encode each channel of audio as a BWAV channel with the given pan.
+
+    The audio must already end at its loop end, and Opus audio must be at 48 kHz.
+
+    Args:
+        closely: Search DSP-ADPCM coefficients more thoroughly.
+        bitrate: The Opus bitrate in bits per second.
+    """
+    count = audio.sample_count
+    loop = audio.loop
+    if codec == bwav.FORMAT_ADPCM:
+        encoded = dsp_adpcm.encode_channels(
+            audio.channels, loop_start=None if loop is None else loop[0], closely=closely
+        )
+        return [_dsp_channel(each, pan, audio.sample_rate, loop) for each, pan in zip(encoded, pans, strict=True)]
+
+    if codec == bwav.FORMAT_PCM16:
+        data = [pcm.encode_pcm16(samples, ByteOrder.LITTLE) for samples in audio.channels]
+    elif codec == bwav.FORMAT_OPUS:
+        data = [
+            nxopus.encode(Audio([samples], audio.sample_rate), bitrate=bitrate, context=False)
+            for samples in audio.channels
+        ]
+    else:
+        raise UnsupportedError(f"BWAV codec {codec!r} isn't supported, expected 0, 1 or 2")
+    return [
+        bwav.Channel(codec, pan, audio.sample_rate, count, count, (0,) * 16, each, loop)
+        for each, pan in zip(data, pans, strict=True)
+    ]
+
+
+def _dsp_channel(encoded: dsp_adpcm.Encoded, pan: int, rate: int, loop: tuple[int, int] | None) -> bwav.Channel:
+    count = encoded.sample_count
+    # Retail recordings store the decoder state at the loop start, or the first frame's header without a loop.
+    state = encoded.loop_state if encoded.loop_state is not None else encoded.initial_state
+    return bwav.Channel(
+        bwav.FORMAT_ADPCM,
+        pan,
+        rate,
+        count,
+        count,
+        encoded.coefficients,
+        encoded.data[: bwav.sample_size(bwav.FORMAT_ADPCM, count)],
+        loop,
+        state.predictor_scale,
+        state.hist1,
+        state.hist2,
+    )
+
+
 def encode_opus(audio: Audio, *, bitrate: int = 96000) -> bytes:
     audio.check()
     audio = resampled(audio, nxopus.RATE)
@@ -95,9 +171,16 @@ def stream_tracks(stream: bwav.Bwav) -> list[StreamTrack]:
 
 
 def stream_timing(stream: bwav.Bwav) -> StreamTiming:
-    channel = stream.channels[0]
-    count = channel.original_sample_count
-    return StreamTiming(channel.sample_rate, count, channel.loop)
+    return _timing(stream.channels[0])
+
+
+def _timing(channel: bwav.Channel | bwav.ChannelInfo) -> StreamTiming:
+    return StreamTiming(channel.sample_rate, channel.original_sample_count, channel.loop)
+
+
+def stream_summary(data: Buffer) -> StreamSummary:
+    metadata = bwav.checked_metadata(data)
+    return StreamSummary(_timing(metadata.channels[0]), len(stereo_pairs(len(metadata.channels))))
 
 
 def stream_layout(data: Buffer) -> StreamLayout:

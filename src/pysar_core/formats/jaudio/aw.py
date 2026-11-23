@@ -30,7 +30,8 @@ def wave_data(aw: Buffer, wave: Wave) -> memoryview:
     end = wave.offset + wave.length
     if end > len(aw):
         raise FormatError(
-            f"a wave goes from 0x{wave.offset:X} to 0x{end:X}, past the end of its .aw file (0x{len(aw):X})"
+            f"a wave goes from 0x{wave.offset:X} to 0x{end:X}, past the end of its .aw file (0x{len(aw):X})",
+            code="truncated" if wave.offset < len(aw) else "bad-offset",
         )
 
     return memoryview(aw)[wave.offset : end]

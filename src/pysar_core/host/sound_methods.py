@@ -71,6 +71,17 @@ def stream_tracks(ctx: Context, sound: int) -> JSON:
     return ctx.json(found.stream_tracks(), found.archive)
 
 
+def stream_regions(ctx: Context, sound: int) -> JSON:
+    found = ctx.item(sound, StreamSound)
+    return ctx.json(found.regions(), found.archive)
+
+
+def set_stream_regions(ctx: Context, sound: int, regions: list[list[int]]) -> JSON:
+    """Replace a stream's regions with [start, end] sample pairs as one edit. Returns them as stored."""
+    found = ctx.item(sound, StreamSound)
+    return ctx.json(found.set_regions([(start, end) for start, end in regions]), found.archive)
+
+
 def sequence_tracks(ctx: Context, sound: int) -> JSON:
     """Return the sequence track numbers accepted by playback track selection."""
     found = ctx.item(sound, SequenceSound)

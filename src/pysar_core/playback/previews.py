@@ -161,7 +161,9 @@ class _RenderThread:
     """Own the worker state without retaining the public RenderedSound object."""
 
     def __init__(self, rendering: Rendering) -> None:
-        self.rendering = rendering
+        # None once rendering is over. The renderer holds a copy of every wave
+        # it played, which for a stream is the whole decoded stream.
+        self.rendering: Rendering | None = rendering
         self.samples = array("h")
 
         self.keys: list[tuple[int, int, int, bool]] = []
@@ -191,8 +193,7 @@ class _RenderThread:
                 except RuntimeError as error:
                     self.thread = None
                     self.error = error
-                    self.stopped = True
-                    self.rendering.close()
+                    self._end()
                     self.changed.notify_all()
                     raise
 
@@ -224,12 +225,21 @@ class _RenderThread:
         with self.changed:
             self.cancelled = True
             if self.thread is None:
-                self.rendering.close()
-                self.stopped = True
+                self._end()
             self.changed.notify_all()
 
+    def _end(self) -> None:
+        # Hold the lock. Rendered audio stays available to readers.
+        if self.rendering is not None:
+            self.rendering.close()
+            self.rendering = None
+
+        self.stopped = True
+
     def _render(self) -> None:
-        pieces = iter(self.rendering)
+        rendering = self.rendering
+        assert rendering is not None
+        pieces = iter(rendering)
         try:
             while self._wait_until_wanted():
                 piece = next(pieces, None)
@@ -239,18 +249,16 @@ class _RenderThread:
                         break
 
                     self.samples += piece
-                    self._take_keys()
+                    self._take_keys(rendering)
                     self.changed.notify_all()
         except Exception as error:
             self.error = error
         finally:
-            self.rendering.close()
             with self.changed:
-                self.stopped = True
+                self._end()
                 self.changed.notify_all()
 
-    def _take_keys(self) -> None:
-        rendering = self.rendering
+    def _take_keys(self, rendering: Rendering) -> None:
         renderer = rendering.renderer
         if not isinstance(renderer, SequenceRenderer) or not renderer.key_changes:
             return

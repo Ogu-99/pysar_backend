@@ -25,6 +25,7 @@ from pysar_core.codec.resampling import resampled
 from pysar_core.convert.encoding import AudioSource, Loop, SampleFormat, audio_of
 from pysar_core.errors import EditError, UnsupportedError
 from pysar_core.formats import amta, bars, bwav, nxopus
+from pysar_core.game_audio.alto import voice_tables
 from pysar_core.game_audio.alto.collections import declared_recording, is_partial, without_suffixes
 from pysar_core.game_audio.alto.resources import Collection, Entry, Resource, layout_of
 from pysar_core.model.archive import SoundArchive
@@ -78,10 +79,16 @@ def recording_data(archive: SoundArchive, sound: StreamSound) -> bytes:
     return data
 
 
-def codecs_of(archive: SoundArchive) -> list[int]:
-    """List the codecs a replacement may use, DSP-ADPCM and PCM16 first. Opus only where the game uses it."""
+def codecs_of(archive: SoundArchive, sound: StreamSound | None = None) -> list[int]:
+    """List the codecs a replacement may use, DSP-ADPCM and PCM16 first. Opus only where the game uses it.
+
+    A voice line the game's voice table describes stays DSP-ADPCM, since the table only holds DSP-ADPCM values.
+    """
+    collection = collection_of(archive)
+    if sound is not None and sound.file is not None and voice_tables.table_of(collection, sound.file) is not None:
+        return [bwav.FORMAT_ADPCM]
     found = [bwav.FORMAT_ADPCM, bwav.FORMAT_PCM16]
-    if bwav.FORMAT_OPUS in collection_of(archive).codecs:
+    if bwav.FORMAT_OPUS in collection.codecs:
         found.append(bwav.FORMAT_OPUS)
     return found
 
@@ -116,7 +123,7 @@ def encode_recording(
     if not audio.sample_count:
         raise EditError("cannot replace a recording with silence of 0 samples")
 
-    channels = _encoded(audio, pans, chosen, quality)
+    channels = alto_sounds.encoded_channels(audio, pans, chosen, closely=quality is Quality.BEST, bitrate=OPUS_BITRATE)
     data = bwav.write(bwav.Bwav(channels, ByteOrder.LITTLE))
     # Retail values match the decoded recording. Decoding Opus again would take long, so its source stands in.
     decoded = audio if chosen == bwav.FORMAT_OPUS else alto_sounds.stream_of(bwav.read(data)).audio
@@ -128,13 +135,17 @@ def replace_recording(archive: SoundArchive, sound: StreamSound, recording: Reco
     """Replace a sound's recording for every sound and BARS entry that plays it, as one edit.
 
     Raises:
-        EditError: If the recording's channel count differs. Encode it with encode_recording().
+        EditError: If the recording's channel count differs, or a voice line would leave DSP-ADPCM. Encode it with
+            encode_recording().
     """
     collection = collection_of(archive)
     file = _file_of(sound)
     users = [user for user in archive.users(file) if isinstance(user, StreamSound)]
     if any(user.channel_count != recording.channel_count for user in users):
         raise EditError(f"cannot change the channel count of {describe(sound)}")
+    table = voice_tables.table_of(collection, file)
+    if table is not None and recording.codec != bwav.FORMAT_ADPCM:
+        raise EditError(f"{describe(sound)} must stay DSP-ADPCM because {table} describes it")
 
     with archive.history.edit(f"Replace the audio of {describe(sound)}"):
         archive.replace_file_data(file, recording.data)
@@ -196,6 +207,35 @@ def set_loop(archive: SoundArchive, sound: StreamSound, loop: tuple[int, int] | 
                 integrated=loudness.integrated,
             )
             archive.history.set(entry, "amta", updated)
+
+
+def set_markers(archive: SoundArchive, sound: StreamSound, markers: Sequence[amta.Marker]) -> None:
+    """Move a recording's markers in every BARS entry of it that has those markers, as one edit.
+
+    Interactive music jumps between markers, so they suit moving after the audio is replaced. Their IDs and names stay.
+
+    Raises:
+        EditError: If no entry has the markers, or one lies outside the recording.
+    """
+    collection = collection_of(archive)
+    file = _file_of(sound)
+    names = [(marker.id, marker.name) for marker in markers]
+    entries = [
+        entry
+        for _, entry in collection.entries_of(file)
+        if amta.is_version_5(entry.amta) and [(each.id, each.name) for each in amta.read(entry.amta).markers] == names
+    ]
+    if not entries or not markers:
+        raise EditError(f"{describe(sound)} has no markers {[name for _, name in names]!r}")
+    count = bwav.checked_metadata(recording_data(archive, sound)).channels[0].sample_count
+    # A few retail markers lie past their recording's end. Only markers that move must fit.
+    stored = amta.read(entries[0].amta).markers
+    for marker, before in zip(markers, stored, strict=True):
+        if marker != before and not 0 <= marker.start <= marker.start + marker.length <= count:
+            raise EditError(f"marker {marker.name!r} at {marker.start} for {marker.length} is outside {count} samples")
+    with archive.history.edit(f"Move the markers of {describe(sound)}"):
+        for entry in entries:
+            archive.history.set(entry, "amta", amta.with_markers(entry.amta, markers))
 
 
 def rename_recording(archive: SoundArchive, sound: StreamSound, name: str) -> None:
@@ -324,64 +364,6 @@ def _fitted(audio: Audio, pans: Sequence[int]) -> Audio:
         source = both if len(pans) == 1 else left if pan in LEFT_PANS else right if pan in RIGHT_PANS else both
         channels.append(array("h", source))
     return Audio(channels, audio.sample_rate, audio.loop)
-
-
-def _encoded(audio: Audio, pans: Sequence[int], codec: int, quality: Quality) -> list[bwav.Channel]:
-    count = audio.sample_count
-    loop = audio.loop
-    if codec == bwav.FORMAT_ADPCM:
-        encoded = dsp_adpcm.encode_channels(
-            audio.channels, loop_start=None if loop is None else loop[0], closely=quality is Quality.BEST
-        )
-        return [_dsp_channel(each, pan, audio.sample_rate, loop) for each, pan in zip(encoded, pans, strict=True)]
-
-    if codec == bwav.FORMAT_PCM16:
-        return [
-            bwav.Channel(
-                codec,
-                pan,
-                audio.sample_rate,
-                count,
-                count,
-                (0,) * 16,
-                pcm.encode_pcm16(samples, ByteOrder.LITTLE),
-                loop,
-            )
-            for samples, pan in zip(audio.channels, pans, strict=True)
-        ]
-
-    return [
-        bwav.Channel(
-            codec,
-            pan,
-            audio.sample_rate,
-            count,
-            count,
-            (0,) * 16,
-            nxopus.encode(Audio([samples], audio.sample_rate), bitrate=OPUS_BITRATE, context=False),
-            loop,
-        )
-        for samples, pan in zip(audio.channels, pans, strict=True)
-    ]
-
-
-def _dsp_channel(encoded: dsp_adpcm.Encoded, pan: int, rate: int, loop: tuple[int, int] | None) -> bwav.Channel:
-    count = encoded.sample_count
-    # Retail recordings store the decoder state at the loop start, or the first frame's header without a loop.
-    state = encoded.loop_state if encoded.loop_state is not None else encoded.initial_state
-    return bwav.Channel(
-        bwav.FORMAT_ADPCM,
-        pan,
-        rate,
-        count,
-        count,
-        encoded.coefficients,
-        encoded.data[: bwav.sample_size(bwav.FORMAT_ADPCM, count)],
-        loop,
-        state.predictor_scale,
-        state.hist1,
-        state.hist2,
-    )
 
 
 def _looped(recording: bwav.Bwav, loop: tuple[int, int] | None) -> bytes | None:

@@ -189,6 +189,8 @@ _NITRO = Capabilities(
         (StreamSound, "prefetch"): None,
         (StreamSound, "file_type"): StreamFileType.STREAM,
         (StreamSound, "loop"): None,
+        (StreamSound, "end"): None,
+        (StreamSound, "decode_mode"): 0,
         (SoundSet, "wave_archives"): [],
         (Group, "items"): [],
         (Group, "external_path"): None,
@@ -229,6 +231,8 @@ _NW4R = Capabilities(
         (StreamSound, "prefetch"): None,
         (StreamSound, "file_type"): StreamFileType.STREAM,
         (StreamSound, "loop"): None,
+        (StreamSound, "end"): None,
+        (StreamSound, "decode_mode"): 0,
         (PlayerLimits, "stream_buffer_times"): DEFAULT_STREAM_BUFFER_TIMES,
         **_NITRO_ONLY,
         **_JAUDIO_ONLY,
@@ -239,6 +243,9 @@ _NW4R = Capabilities(
     stream_tracks=rstm.MAX_TRACKS,
 )
 
+
+# The settings of Opus stream sounds, which only the Switch's archives of the Wii U's family have
+_OPUS_ONLY: dict[tuple[type, str], Any] = {(StreamSound, "end"): None, (StreamSound, "decode_mode"): 0}
 
 _CTR = Capabilities(
     user_params=4,
@@ -254,6 +261,7 @@ _CTR = Capabilities(
         (Sound, "remote_filter"): 0,
         (StreamSound, "start_position"): 0,
         (SoundFile, "external_size"): 0,
+        **_OPUS_ONLY,
         **_NITRO_ONLY,
         **_JAUDIO_ONLY,
     },
@@ -264,7 +272,11 @@ _CTR = Capabilities(
 )
 _CAFE = replace(
     _CTR,
-    unstored={setting: value for setting, value in _CTR.unstored.items() if setting != (Sound, "remote_filter")},
+    unstored={
+        setting: value
+        for setting, value in _CTR.unstored.items()
+        if setting != (Sound, "remote_filter") and setting not in _OPUS_ONLY
+    },
     aux_buses=AUX_BUSES[Platform.WII_U],
     stream_channels=stm.PLAYED_CHANNELS[Platform.WII_U],
     stream_tracks=stm.PLAYED_TRACKS[Platform.WII_U],
@@ -311,6 +323,8 @@ _JAUDIO2 = Capabilities(
         (StreamSound, "prefetch"): None,
         (StreamSound, "file_type"): StreamFileType.STREAM,
         (StreamSound, "loop"): None,
+        (StreamSound, "end"): None,
+        (StreamSound, "decode_mode"): 0,
         (StreamSound, "force_stereo"): False,
         (StreamSound, "game_switches"): 0,
         (Player, "playable_sound_count"): 1,

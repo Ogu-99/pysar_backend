@@ -2,6 +2,11 @@
 
 read() retains encoded sample blocks with track and channel records. write() uses their format version and byte order.
 DSP seek history and optional region metadata remain attached to the stream.
+
+Switch versions follow nn::atk's StreamSoundFileReader, which reads versions 0.1 to 0.6.3. It reads tracks up to 0.2,
+the original loop from 0.4 and a CRC-32 from 0.5. Super Mario Odyssey's streams are version 0.6.1. Each region holds a
+64-byte name at 0xC0 that Switch games look regions up by. The layout is the same in every version, so read() keeps
+the name of every region.
 """
 
 import struct
@@ -12,6 +17,7 @@ from typing import Annotated, Any, ClassVar, NamedTuple
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, Slot, align_up
 from pysar_core.binary.structs import (
     Kind,
+    Number,
     Padding,
     Placement,
     ReadContext,
@@ -49,15 +55,20 @@ from pysar_core.formats.nw.common import (
 from pysar_core.formats.nw.fields import OptionalRef, Ref, RefTable, Table
 from pysar_core.formats.nw.wav import ENCODING_DSP_ADPCM, check_encoding, samples_in
 from pysar_core.platform import Family, Platform
-from pysar_core.versions import Feature, Version, VersionRange, by_family
+from pysar_core.versions import Feature, Version, VersionRange, by_platform, family_versions
 
 KIND = "STM"
-VERSIONS = by_family(
-    {Family.CTR: VersionRange(Version(2, 0), Version(2, 3, 1)), Family.CAFE: VersionRange(Version(0, 1), Version(0, 4))}
+PLATFORM_VERSIONS = by_platform(
+    {
+        Family.CTR: VersionRange(Version(2, 0), Version(2, 3, 1)),
+        Family.CAFE: VersionRange(Version(0, 1), Version(0, 4)),
+    },
+    switch=VersionRange(Version(0, 1), Version(0, 6, 3)),
 )
+VERSIONS = family_versions(PLATFORM_VERSIONS)
 
-PLAYED_CHANNELS = {Platform.THREE_DS: 8, Platform.WII_U: 16}
-PLAYED_TRACKS = {Platform.THREE_DS: 4, Platform.WII_U: 8}
+PLAYED_CHANNELS = {Platform.THREE_DS: 8, Platform.WII_U: 16, Platform.SWITCH: 16}
+PLAYED_TRACKS = {Platform.THREE_DS: 4, Platform.WII_U: 8, Platform.SWITCH: 8}
 
 OWN_TRACKS = Feature(
     "tracks that the game reads",
@@ -70,6 +81,9 @@ BLOCK_SIZE = 0x2000
 REGIONS = Feature("regions", since={Family.CTR: Version(2, 2), Family.CAFE: Version(0, 1)})
 
 ORIGINAL_LOOP = Feature("the original loop", since={Family.CTR: Version(2, 3), Family.CAFE: Version(0, 4)})
+
+# The game compares it with the one of the stream's prefetch file, which has to match to be used
+CHECKSUM = Feature("the checksum that prefetch files repeat", since={Family.CAFE: Version(0, 5)})
 
 
 BLOCK_TYPES = (
@@ -89,6 +103,7 @@ SURROUND_MODE_PREPROCESSED = 2
 SURROUND_MODE_NOT_MODIFIED = 3
 
 REGION_INFO_SIZE = 0x100
+REGION_NAME_SIZE = 0x40
 
 REGION_CHANNELS = 8
 MORE_REGION_CHANNELS = Feature("the decoder states of 16 channels in regions", since={Family.CAFE: Version(0, 1)})
@@ -101,7 +116,7 @@ def _samples_after_header() -> Reference:
 _RegionReference = Annotated[Reference, REGIONS]
 
 
-class StreamSoundInfo(Struct, size=0x4C):
+class StreamSoundInfo(Struct, size=0x50):
     TYPE: ClassVar[int] = ElementType.STM_STREAM_INFO
 
     encode_method: u8 = ENCODING_DSP_ADPCM
@@ -125,6 +140,7 @@ class StreamSoundInfo(Struct, size=0x4C):
     region_data_offset: _RegionReference = field(default_factory=Reference)
     original_loop_start: Annotated[u32, ORIGINAL_LOOP] = 0
     original_loop_end: Annotated[u32, ORIGINAL_LOOP] = 0
+    checksum: Annotated[u32, CHECKSUM] = 0
 
 
 class _ChannelIndexTable(Kind):
@@ -203,7 +219,7 @@ def _default_adpcm_contexts() -> tuple[DspAdpcmLoopParam, ...]:
 
 _AdpcmContexts = Annotated[tuple[DspAdpcmLoopParam, ...], REGION_CHANNELS]
 _CONTEXTS_SIZE = REGION_CHANNELS * size_of(DspAdpcmLoopParam)
-_REGION_PADDING = REGION_INFO_SIZE - struct.calcsize("II") - 2 * _CONTEXTS_SIZE
+_REGION_PADDING = REGION_INFO_SIZE - struct.calcsize("II") - 2 * _CONTEXTS_SIZE - REGION_NAME_SIZE
 
 
 class RegionInfo(Struct):
@@ -213,6 +229,29 @@ class RegionInfo(Struct):
     more_adpcm_context: Annotated[_AdpcmContexts, MORE_REGION_CHANNELS] = field(default_factory=_default_adpcm_contexts)
     padding = Reserved(_CONTEXTS_SIZE, when_feature_absent=MORE_REGION_CHANNELS)
     padding = Reserved(_REGION_PADDING)
+    # Kept as stored, with whatever follows the terminator. Older files leave it zero.
+    stored_name: Annotated[bytes, Number(f"{REGION_NAME_SIZE}s")] = bytes(REGION_NAME_SIZE)
+
+    @property
+    def name(self) -> str:
+        """The name up to its terminator. Empty for an unnamed region."""
+        return self.stored_name.split(b"\0", 1)[0].decode("utf-8", "replace")
+
+
+def region_name_bytes(name: str) -> bytes:
+    """Store a region name the way NintendoWare's tools do, zero-padded to 64 bytes.
+
+    Raises:
+        ValueError: If the name doesn't fit with its terminator or holds a zero byte.
+    """
+    encoded = name.encode("utf-8")
+    if b"\0" in encoded:
+        raise ValueError(f"region names can't hold a zero byte, got {name!r}")
+
+    if len(encoded) >= REGION_NAME_SIZE:
+        raise ValueError(f"region names take at most {REGION_NAME_SIZE - 1} bytes, {name!r} takes {len(encoded)}")
+
+    return encoded.ljust(REGION_NAME_SIZE, b"\0")
 
 
 @dataclass(slots=True)
@@ -232,7 +271,7 @@ class Stream:
 def read(data: Buffer) -> Stream:
     reader = BinaryReader(data)
     header = FileHeader.read(reader, KIND)
-    header.require_version(VERSIONS)
+    header.require_version(PLATFORM_VERSIONS)
     check_block_types(header, BLOCK_TYPES)
     info_block = header.require_block(ElementType.STM_INFO_BLOCK)
     data_block = header.require_block(ElementType.STM_DATA_BLOCK)
@@ -251,7 +290,7 @@ def read(data: Buffer) -> Stream:
         tracks=tracks,
         channels=channels,
         seek_data=_read_seek_data(reader, seek_block),
-        regions=_read_regions(reader, region_block, info, version),
+        regions=read_regions(reader, region_block, info, version),
         sample_data=sample_data,
         platform=header.platform,
         version=version,
@@ -264,6 +303,12 @@ def _has_region_fields(reader: BinaryReader, block: SizedReference, version: Ver
     if REGIONS.available_in(version):
         return False
 
+    stored = stored_info_size(reader, block)
+    return stored is not None and stored > size_of(StreamSoundInfo, version)
+
+
+def stored_info_size(reader: BinaryReader, block: SizedReference) -> int | None:
+    """Return the bytes from the StreamSoundInfo to the table after it. None without a table to measure to."""
     reader = block_body(reader, block, "INFO")
     body = 0
     reference_size = size_of(Reference)
@@ -273,9 +318,9 @@ def _has_region_fields(reader: BinaryReader, block: SizedReference, version: Ver
     ]
     following = [table for table in tables if table is not None]
     if info is None or not following:
-        return False
+        return None
 
-    return min(following) - info > size_of(StreamSoundInfo, version)
+    return min(following) - info
 
 
 def read_info_block(reader: BinaryReader, block: SizedReference, version: Version) -> InfoBlock:
@@ -284,7 +329,9 @@ def read_info_block(reader: BinaryReader, block: SizedReference, version: Versio
     channels = [channel.detail_channel_info for channel in contents.channel_info_table.table]
     if info.channel_count != len(channels):
         raise FormatError(
-            f"the stream has {info.channel_count} channels, but {len(channels)} channel infos", offset=block.offset
+            f"the stream has {info.channel_count} channels, but {len(channels)} channel infos",
+            offset=block.offset,
+            code="bad-count",
         )
 
     track_table = contents.track_info_table
@@ -300,12 +347,13 @@ def _read_seek_data(reader: BinaryReader, block: SizedReference | None) -> memor
     return contents.view_at(0, contents.size)
 
 
-def _read_regions(
+def read_regions(
     reader: BinaryReader, block: SizedReference | None, info: StreamSoundInfo, version: Version
 ) -> list[RegionInfo]:
+    """Read the regions of a REGN block. Prefetch files have the same block."""
     if block is None:
         if info.region_count:
-            raise FormatError("the stream has regions, but no REGN block")
+            raise FormatError("the stream has regions, but no REGN block", code="missing-section")
 
         return []
 
@@ -335,24 +383,32 @@ def _check_blocks(info: StreamSoundInfo, stored: int, offset: int) -> None:
 
     if needed > stored:
         raise FormatError(
-            f"the {blocks} blocks of the stream need {needed} bytes of samples, it has {stored}", offset=offset
+            f"the {blocks} blocks of the stream need {needed} bytes of samples, it has {stored}",
+            offset=offset,
+            code="truncated",
         )
 
     held = samples_in(info.encode_method, info.one_block_bytes)
     if info.one_block_samples > held:
         raise FormatError(
-            f"a block of {info.one_block_bytes} bytes holds {held} samples, not {info.one_block_samples}", offset=offset
+            f"a block of {info.one_block_bytes} bytes holds {held} samples, not {info.one_block_samples}",
+            offset=offset,
+            code="bad-count",
         )
 
     if info.frame_count > (blocks + 1) * info.one_block_samples:
-        raise FormatError(f"the stream counts {info.frame_count} samples, far more than its blocks hold", offset=offset)
+        raise FormatError(
+            f"the stream counts {info.frame_count} samples, far more than its blocks hold",
+            offset=offset,
+            code="bad-count",
+        )
 
 
 def _read_sample_data(reader: BinaryReader, block: SizedReference, info: StreamSoundInfo) -> memoryview:
     reader = block_body(reader, block, "DATA")
     first = info.sample_data_offset.resolve(0)
     if first is None or not 0 <= first <= reader.size:
-        raise FormatError("the samples are outside the DATA block")
+        raise FormatError("the samples are outside the DATA block", code="bad-offset", where="the DATA block")
 
     check_padding(reader, 0, first)
     return reader.view_at(first, reader.size - first)
@@ -379,7 +435,7 @@ def write(stream: Stream) -> bytes:
 
     if stream.regions:
         with write_block(writer, slots, ElementType.STM_REGION_BLOCK, "REGN"):
-            _write_regions(writer, info, stream.regions, version)
+            write_regions(writer, info, stream.regions, version)
 
     with write_block(writer, slots, ElementType.STM_DATA_BLOCK, "DATA"):
         _pad_to(writer, info.sample_data_offset, "sample_data_offset")
@@ -413,7 +469,7 @@ def write_info_block(
         body.write(writer, placement=Placement.BREADTH_FIRST, version=version)
 
 
-def _write_regions(writer: BinaryWriter, info: StreamSoundInfo, regions: list[RegionInfo], version: Version) -> None:
+def write_regions(writer: BinaryWriter, info: StreamSoundInfo, regions: list[RegionInfo], version: Version) -> None:
     if info.region_info_bytes != REGION_INFO_SIZE:
         raise WriteError(f"regionInfos take 0x{REGION_INFO_SIZE:X} bytes, not 0x{info.region_info_bytes:X}")
 

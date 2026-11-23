@@ -6,6 +6,7 @@ interfaces game code uses. Added content remains editable. A rejected edit rolls
 Undo and redo restore previously accepted states without another check. Direct attribute assignment bypasses the guard.
 """
 
+import weakref
 from typing import TYPE_CHECKING
 
 from pysar_core.errors import ProtectedError
@@ -24,8 +25,17 @@ class SafeMode:
     """A history guard that rejects changes to original game contracts."""
 
     def __init__(self, archive: "SoundArchive") -> None:
-        self.archive = archive
+        # The archive keeps this guard through its history. A strong reference
+        # back would leave a closed archive and its file bytes waiting for a
+        # full collection.
+        self._archive = weakref.ref(archive)
         self._changes: Changes | None = None
+
+    @property
+    def archive(self) -> "SoundArchive":
+        archive = self._archive()
+        assert archive is not None
+        return archive
 
     def check(self, step: Step) -> None:
         if self._changes is None:

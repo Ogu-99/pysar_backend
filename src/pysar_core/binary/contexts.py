@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from pysar_core.binary.kinds import Kind, format_size
 from pysar_core.binary.reader import BinaryReader
 from pysar_core.binary.writer import BinaryWriter
-from pysar_core.errors import FormatError
+from pysar_core.errors import FormatError, PysarCoreError
 from pysar_core.versions import Version
 
 if TYPE_CHECKING:
@@ -90,11 +90,23 @@ class _Context:
 
 
 class ReadContext(_Context):
-    """Decode nested records while rejecting reference cycles and excessive nesting."""
+    """Decode nested records while rejecting reference cycles and excessive nesting.
 
-    def __init__(self, reader: BinaryReader, base: (int | None), version: (Version | None) = None) -> None:
+    Attributes:
+        skipped: Collects the errors of entries that tolerant table kinds skip. None reads strictly.
+    """
+
+    def __init__(
+        self,
+        reader: BinaryReader,
+        base: (int | None),
+        version: (Version | None) = None,
+        *,
+        skipped: list[PysarCoreError] | None = None,
+    ) -> None:
         super().__init__(base, version)
         self.reader = reader
+        self.skipped = skipped
         self._active_reads: set[tuple[Kind, int]] = set()
 
     def read(self, kind: Kind, offset: int) -> Any:
@@ -125,10 +137,12 @@ class ReadContext(_Context):
     def _begin_read(self, kind: Kind, offset: int) -> tuple[Kind, int]:
         key = (kind, offset)
         if key in self._active_reads:
-            raise FormatError(f"cyclic reference to {type(kind).__name__} at byte {offset}", offset=offset)
+            raise FormatError(
+                f"cyclic reference to {type(kind).__name__} at byte {offset}", offset=offset, code="bad-offset"
+            )
 
         if len(self._active_reads) >= MAX_DEPTH:
-            raise FormatError(f"reference nesting exceeds {MAX_DEPTH} levels", offset=offset)
+            raise FormatError(f"reference nesting exceeds {MAX_DEPTH} levels", offset=offset, code="bad-offset")
 
         self._active_reads.add(key)
         return key

@@ -36,7 +36,7 @@ from pysar_core.formats.detection import detect
 from pysar_core.formats.wav import frame_count, pad_wav, write_wav
 from pysar_core.model import SoundArchive, wave_contents
 from pysar_core.model.external_files import ExternalFiles, external_files, path_parts
-from pysar_core.model.files import RawWaveData, SoundFile, WaveArchive
+from pysar_core.model.files import RawWaveData, SoundFile, StoredFile, WaveArchive
 from pysar_core.model.group_files import attach_group_files
 from pysar_core.model.items import SequenceSound, Sound, describe
 from pysar_core.model.opening import open_archive
@@ -298,7 +298,7 @@ def _step_files(
         case _Kind.FILE:
             yield _file(archive.files[index], file_search, path)
         case _Kind.WAVE_ARCHIVE:
-            yield from _wave_archive(archive, archive.wave_archives[index], path)
+            yield from _wave_archive(archive, archive.wave_archives[index], file_search, path)
         case _Kind.SOUND:
             options = ExportOptions(loops=EXTRA_LOOPS, directory=file_search, quality=step.quality)
             yield (path, partial(write_sound_wav, archive=archive, name=index, options=options))
@@ -325,7 +325,7 @@ def _exported(
         yield from exported_files(archive, step.index, step.path, options).items()
 
 
-def _file(file: SoundFile, file_search: ExternalFiles, path: Path) -> tuple[Path, bytes]:
+def _file(file: StoredFile, file_search: ExternalFiles, path: Path) -> tuple[Path, bytes]:
     if not file.is_external:
         data = file.data
         return path.with_suffix(_extension(data)), data
@@ -343,7 +343,13 @@ def _file(file: SoundFile, file_search: ExternalFiles, path: Path) -> tuple[Path
     return Path("external", *parts), found.read_bytes()
 
 
-def _wave_archive(archive: SoundArchive, wave_archive: WaveArchive, path: Path) -> Iterator[tuple[Path, bytes]]:
+def _wave_archive(
+    archive: SoundArchive, wave_archive: WaveArchive, file_search: ExternalFiles, path: Path
+) -> Iterator[tuple[Path, bytes]]:
+    if wave_archive.is_external:
+        yield _file(wave_archive, file_search, path)
+        return
+
     if not isinstance(wave_archive, RawWaveData):
         data = wave_archive.data
         yield path.with_suffix(_extension(data, wave_archive.declared)), data

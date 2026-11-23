@@ -3,17 +3,23 @@
 import_file() selects a conversion from the destination item and source extension. Native bank imports can include
 companion wave archives. Each import records one undoable edit.
 
-read_audio_file() decodes a file for callers that encode it themselves: a WAV file with its smpl chunk, or a wave file
-of any platform. AUDIO_EXTENSIONS lists what it reads.
+read_audio_file() decodes a file for callers that encode it themselves: a WAV file with its smpl chunk, a FLAC, Ogg
+Vorbis or MP3 file with its loop tags (codec.audio_files), or a wave file of any platform. AUDIO_EXTENSIONS lists what
+it reads.
+
+A stream sound of file type AAC gets new audio as a stream file of the archive's own format, since nothing here encodes
+AAC. It becomes a plain stream sound with a file of its own. Sounds sharing the AAC file keep it.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from pysar_core.codec import audio_files
 from pysar_core.codec.audio import Audio
 from pysar_core.convert.archive import import_midi, import_soundfont
 from pysar_core.convert.encoding import Loop, SampleFormat, sample_format_code
-from pysar_core.errors import UnsupportedError
+from pysar_core.errors import FormatError, UnsupportedError
 from pysar_core.filesystem import FileSource, StrPath, read_file
 from pysar_core.formats import FileKind, riff
 from pysar_core.formats.detection import detect
@@ -27,6 +33,7 @@ from pysar_core.model.items import Bank, SequenceSound, Sound, StreamSound, Wave
 from pysar_core.model.sequence_files import mml_sequence, replace_sequence
 from pysar_core.model.sources import SoundSelector, find_sound_or_bank
 from pysar_core.model.stream_edits import replace_stream_audio
+from pysar_core.model.stream_regions import KeptRegions
 from pysar_core.model.wave_sound_edits import replace_wave_sound_audio, replace_wave_sound_wave
 from pysar_core.opening import ArchiveWrapper, model_of
 from pysar_core.platform import Family, Platform
@@ -49,14 +56,17 @@ def _wave_extensions() -> tuple[str, ...]:
 
 
 WAVE_EXTENSIONS = _wave_extensions()
-AUDIO_EXTENSIONS = (".wav", *WAVE_EXTENSIONS)
+# Extensions of the files import_file() encodes anew for wave and stream sounds.
+DECODED_EXTENSIONS = (".wav", *audio_files.EXTENSIONS)
+AUDIO_EXTENSIONS = (*DECODED_EXTENSIONS, *WAVE_EXTENSIONS)
 
 
 @dataclass(frozen=True, slots=True)
 class AudioFile:
     """A file read_audio_file() decoded.
 
-    family and platform are a wave file's, None for WAV. sampler is a WAV file's smpl chunk, None without one.
+    family and platform are a wave file's, None otherwise. sampler is the smpl chunk of a WAV or FLAC file, None without
+    one.
     """
 
     audio: Audio
@@ -67,20 +77,33 @@ class AudioFile:
 
 
 def read_audio_file(source: FileSource, *, quality: Quality = Quality.CONSOLE) -> AudioFile:
-    """Decode a WAV file or a wave file of any platform, told apart by content.
+    """Decode a WAV, FLAC, Ogg Vorbis or MP3 file or a wave file of any platform, told apart by content.
 
     Raises:
-        FormatError: If the data is damaged or no known format.
+        FormatError: If the data is damaged or no known format. Errors of a FLAC, Ogg Vorbis or MP3 file name it.
         UnsupportedError: If it's another kind of file, like a stream.
     """
-    data, _ = read_file(source)
+    data, path = read_file(source)
     if riff.form_type(data) == b"WAVE":
         audio = read_wav(data, dither=quality is Quality.BEST)
         return AudioFile(audio, data, sampler=read_sampler(data))
 
+    if audio_files.format_of(data) is not None:
+        try:
+            decoded = audio_files.decode(data)
+        except (FormatError, UnsupportedError) as err:
+            if path is None:
+                raise
+            # Keep the code and place, which callers turn into their own wording
+            kind = UnsupportedError if isinstance(err, UnsupportedError) else FormatError
+            raise kind(
+                f"cannot read {path.name!r}: {err}", code=getattr(err, "code", None), where=getattr(err, "where", None)
+            ) from err
+        return AudioFile(decoded.audio, data, sampler=decoded.sampler)
+
     detected = detect(data)
     if detected.kind is not FileKind.WAVE:
-        raise UnsupportedError(f"expected a WAV or wave file, got {detected.magic!r}")
+        raise UnsupportedError(f"expected a WAV, FLAC, Ogg Vorbis, MP3 or wave file, got {detected.magic!r}")
 
     family, platform = detected.family, detected.platform
     contents = format_of(family, platform, FileKind.WAVE).read(data)
@@ -95,13 +118,17 @@ def import_file(
     loop: Loop = True,
     sample_format: SampleFormat | int | None = None,
     quality: Quality = Quality.CONSOLE,
+    regions: KeptRegions | Sequence[tuple[int, int]] = KeptRegions.AUTO,
 ) -> list[str]:
     """Replace an item's contents in one undoable edit.
 
     Audio encoding options follow convert.encoding.encode().
 
+    Args:
+        regions: What a stream sound's new audio does with the old regions (model.stream_regions.kept_regions()).
+
     Returns:
-        Conversion warnings for DLS and SoundFont imports. Other formats return an empty list.
+        Conversion warnings for DLS and SoundFont imports, and regions a stream dropped. Otherwise an empty list.
     """
     archive = model_of(archive)
     if not isinstance(item, WaveArchive):
@@ -110,10 +137,16 @@ def import_file(
     path = Path(source)
     extension = path.suffix.lower()
     family = archive.family
-    if extension == ".wav" and isinstance(item, WaveSound):
-        replace_wave_sound_audio(archive, item, path, loop=loop, sample_format=sample_format, quality=quality)
-    elif extension == ".wav" and isinstance(item, StreamSound):
-        replace_stream_audio(archive, item, path, loop=loop, sample_format=sample_format, quality=quality)
+    if extension in DECODED_EXTENSIONS and isinstance(item, WaveSound):
+        audio = read_audio_file(path, quality=quality).audio
+        replace_wave_sound_audio(archive, item, audio, loop=loop, sample_format=sample_format, quality=quality)
+    elif extension in DECODED_EXTENSIONS and isinstance(item, StreamSound):
+        audio = read_audio_file(path, quality=quality).audio
+        kept = replace_stream_audio(
+            archive, item, audio, loop=loop, sample_format=sample_format, quality=quality, regions=regions
+        )
+        if kept is not None and kept.dropped and kept.how is not KeptRegions.NONE:
+            return [f"dropped {kept.dropped} of {kept.kept + kept.dropped} regions past the new audio's end"]
     elif extension in MIDI_EXTENSIONS and isinstance(item, SequenceSound):
         import_midi(archive, item, path.read_bytes())
     elif extension == ".mml" and isinstance(item, SequenceSound):

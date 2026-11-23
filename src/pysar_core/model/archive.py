@@ -93,8 +93,11 @@ class SoundArchive:
         self.history = History()
         self.provenance = Provenance()
         self.path: Path | None = None
-        # Unchanged JAudio companions can remain in earlier Save As directories.
+        # Unchanged external files can remain in earlier Save As directories.
         self.external_folders: list[Path] = []
+        # Chosen by the user, such as a game folder. Saving keeps them.
+        self.search_folders: list[Path] = []
+        self.picked_files: dict[str, Path] = {}
         self.opened_from: ContainedPath | None = None
         self._index: ItemIndex | None = None
 
@@ -104,9 +107,11 @@ class SoundArchive:
 
     @property
     def external_files(self) -> ExternalFiles:
-        """Search the current archive directory before retained Save As locations."""
-        folders = [] if self.directory is None else [self.directory]
-        return ExternalFiles(*folders, *self.external_folders)
+        """Search picked files, then the archive directory, search folders and retained Save As locations."""
+        own = [] if self.directory is None else [self.directory]
+        found = ExternalFiles(*own, *self.search_folders, *self.external_folders)
+        found.picked.update(self.picked_files)
+        return found
 
     @property
     def safe_mode(self) -> bool:
@@ -606,13 +611,8 @@ class SoundArchive:
         An external file retains the replacement until save(). Available original external data is retained for undo.
         """
         check_references_to(self, file)
-        path = file.external_path
         # Undo after saving must restore the original external bytes.
-        if path is not None and file.is_empty:
-            found = self.external_files.find(path)
-            if found is not None:
-                file.hold_data(found.read_bytes())
-
+        self.hold_external_data(file)
         with self.history.edit("Replace file data"):
             file.replace_data(data, self.history)
 
@@ -620,6 +620,22 @@ class SoundArchive:
                 for entry in group.items:
                     if entry.file is file and entry.copy is not None:
                         self.history.set(entry, "copy", None)
+
+    def hold_external_data(self, file: StoredFile) -> bool:
+        """Load an empty external file from the search paths without recording an edit.
+
+        Held data is saved like edited data, so Save As writes a copy to the new folder.
+
+        Returns:
+            False when the file has no data because its external file is missing.
+        """
+        path = file.external_path
+        if path is not None and file.is_empty:
+            found = self.external_files.find(path)
+            if found is not None:
+                file.hold_data(found.read_bytes())
+
+        return not file.is_empty
 
     def add_to_group(self, group: Group, file: GroupFile, index: int | None = None) -> None:
         """Embed a file once in a group. Both must belong to this archive."""

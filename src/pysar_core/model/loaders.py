@@ -24,7 +24,9 @@ T = TypeVar("T")
 def lookup(items: Sequence[T], index: int, what: str) -> T:
     """Resolve a zero-based table index. Raise FormatError if it lies outside the table."""
     if not 0 <= index < len(items):
-        raise FormatError(f"cannot resolve {what} index {index!r} in a table with {len(items)} entries")
+        raise FormatError(
+            f"cannot resolve {what} index {index!r} in a table with {len(items)} entries", code="bad-reference"
+        )
 
     return items[index]
 

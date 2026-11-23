@@ -18,6 +18,7 @@ from pysar_core.rendering.systems import WII, SoundSystem
 from pysar_core.sequence.commands import MIDDLE_C, PAN_CENTER, PAN_RANGE
 from pysar_core.sequence.events import TrackParameter
 from pysar_core.sounds import envelope as envelope_times
+from pysar_core.sounds.waves import WaveSummary
 
 if TYPE_CHECKING:
     from pysar_core.rendering._engine import Engine
@@ -120,6 +121,16 @@ class Renderer:
 
     def load(self) -> None:
         """Load resources before rendering. Repeated calls leave existing engine state intact."""
+
+    def take_time(self) -> None:
+        """Finish looking ahead before each decision that depends on it.
+
+        A sequence looks ahead to find where its held notes start to repeat.
+        Without this call it does so in short time slices, which keeps a
+        live preview responsive. On a busy machine a slice can run out, and
+        the repeat is then found a frame later. Call this before rendering to
+        a file, so that the audio comes out the same every time.
+        """
 
     def loop_end(self, loops: int) -> int | None:
         return self.held_loop_end(loops)
@@ -294,14 +305,19 @@ def add_wave(engine: "Engine", audio: Audio) -> tuple[int, ...]:
 
 
 def note_loop(
-    audio: Audio,
+    wave: Audio | WaveSummary,
     pitch: float,
     envelope: tuple[int, int, int, int, int],
     *,
     settled: float | None = None,
     envelope_seconds: float = 1.0,
 ) -> NoteLoop | None:
-    start = _loop_start(audio)
+    """Describe how a note of a looping wave repeats.
+
+    Returns None for a wave that plays once. A wave's summary gives the same
+    result as its decoded audio.
+    """
+    start = wave.loop_start if isinstance(wave, WaveSummary) else _loop_start(wave)
     if start is None or pitch <= 0:
         return None
 
@@ -310,7 +326,7 @@ def note_loop(
         settle = envelope_times.settle_milliseconds(attack, hold, decay, sustain)
         settled = settle / envelope_times.MILLISECONDS_PER_SECOND * envelope_seconds
 
-    return NoteLoop(audio.sample_rate, start, audio.sample_count, pitch, settled)
+    return NoteLoop(wave.sample_rate, start, wave.sample_count, pitch, settled)
 
 
 def _loop_start(audio: Audio) -> int | None:

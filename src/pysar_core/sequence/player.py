@@ -117,6 +117,11 @@ class Player(PlayerCore):
     def program_variables(self) -> list[int]:
         return self._interpreter.program_variables
 
+    @property
+    def input_variables(self) -> list[int]:
+        """Return the variables the sequence read before setting them, in the order it read them."""
+        return self._interpreter.input_variables
+
     def _begin(self) -> None:
         for parameter, value in (
             (PlayerParameter.TEMPO, self.tempo),
@@ -139,12 +144,14 @@ class Player(PlayerCore):
             if track is None:
                 continue
 
-            self._count_down_notes(track)
+            if track.voices:
+                self._count_down_notes(track)
+
             if self._run_tick(track):
                 self.close(track)
                 self.tracks[number] = None
                 self._events.append(TrackEnd(self.tick, self.time, number))
-            else:
+            elif track.changed or track.ramps_moved:
                 self._report_parameters(track)
 
     def _finished(self) -> bool:
@@ -191,10 +198,11 @@ class Player(PlayerCore):
         if not track.is_open:
             return False
 
-        for ramp in track.ramps:
-            if ramp.moving:
-                ramp.update()
-                track.ramps_moved = True
+        if track.ramping:
+            for ramp in track.ramps:
+                if ramp.moving:
+                    ramp.update()
+                    track.ramps_moved = True
 
         if track.waits_for_notes:
             if track.voices:

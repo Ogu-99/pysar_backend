@@ -10,10 +10,11 @@ from pysar_core.handles.assembling import archive_of
 from pysar_core.handles.banks import Bank, Program, Programs
 from pysar_core.handles.collections import Banks, Files, Groups, Items, Players, Sounds, SoundSets, WaveArchives
 from pysar_core.handles.containers import Container, open_container
+from pysar_core.handles.file_archives import FileArchive, file_archive, new_stream_file
 from pysar_core.handles.files import File
 from pysar_core.handles.groups import Group, SoundSet
 from pysar_core.handles.items import ArchiveFile, Item, Player
-from pysar_core.handles.opening import open, open_archive, open_audio_collection
+from pysar_core.handles.opening import Diagnosis, diagnose_file, open, open_archive, open_audio_collection
 from pysar_core.handles.sounds import SequenceSound, Sound, StreamSound, WaveSound
 from pysar_core.handles.waves import Wave, WaveArchive, Waves
 from pysar_core.handles.wrapping import Handle, Part, Setting
@@ -26,8 +27,10 @@ __all__ = [
     "Bank",
     "Banks",
     "Container",
+    "Diagnosis",
     "Fidelity",
     "File",
+    "FileArchive",
     "Files",
     "Group",
     "Groups",
@@ -55,6 +58,9 @@ __all__ = [
     "Waves",
     "Zone",
     "archive_of",
+    "diagnose_file",
+    "file_archive",
+    "new_stream_file",
     "open",
     "open_archive",
     "open_audio_collection",

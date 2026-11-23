@@ -5,14 +5,15 @@ some game fields have no editable equivalent. Category order follows the origina
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from pysar_core.errors import FormatError, UnsupportedError
 from pysar_core.formats.jaudio import sound_table
 from pysar_core.formats.jaudio.sound_table import SoundInfo, SoundTable
 from pysar_core.model.files import SoundFile
-from pysar_core.model.items import Player, SequenceSound, Sound, SoundSet, StreamSound
+from pysar_core.model.findings import Report
+from pysar_core.model.items import Player, SequenceSound, Sound, SoundSet, StreamSound, called
 from pysar_core.model.jaudio1.layout import Layout, SoundId
 from pysar_core.sequence.commands import FULL_VOLUME
 
@@ -42,6 +43,8 @@ class TableFiles:
     stream: Callable[[int], tuple[SoundFile, str] | None]
     # Pikmin 2 selects its named engine file regardless of the record's resource number.
     named_engine: int | None = None
+    # A tolerant report keeps records whose resource is missing as sounds without a file.
+    report: Report = field(default_factory=Report)
 
 
 @dataclass(slots=True)
@@ -126,19 +129,20 @@ def _sound(
             found = files.sequence(resource)
 
         if found is None:
-            raise FormatError(f"sequence record {index!r} refers to missing BARC entry {resource!r}")
-
-        file, name = found
-        sound = SequenceSound(name=_free(name, index, taken), file=file, player=None)
+            sound = SequenceSound(name=_free(sequence_name(index, None), index, taken), file=None, player=None)
+            error = FormatError(
+                f"sequence record {index!r} refers to missing BARC entry {resource!r}", code="bad-reference"
+            )
+            _missing(files.report, error, sound, f"entry {resource} of the sequence archive")
+        else:
+            file, name = found
+            sound = SequenceSound(name=_free(name, index, taken), file=file, player=None)
     elif category == sound_table.STREAM_CATEGORY:
         stream = files.stream(resource)
-        if stream is None:
-            raise FormatError(f"stream record {index!r} refers to missing stream-list entry {resource!r}")
-
-        file, name = stream
+        stream_file, name = (None, stream_name(index, None)) if stream is None else stream
         sound = StreamSound(
             name=_free(name, index, taken),
-            file=file,
+            file=stream_file,
             player=None,
             channel_count=0,
             track_flags=(1 << STREAM_TRACKS) - 1,
@@ -146,6 +150,12 @@ def _sound(
         )
         if info_format & FORMAT_PITCH:
             sound.pitch = record.pitch
+
+        if stream is None:
+            error = FormatError(
+                f"stream record {index!r} refers to missing stream-list entry {resource!r}", code="bad-reference"
+            )
+            _missing(files.report, error, sound, f"entry {resource} of the stream list")
     else:
         name = EFFECT_NAME.format(category, index)
         sound = SequenceSound(name=_free(name, index, taken), file=files.engine, player=None)
@@ -157,6 +167,15 @@ def _sound(
     sound.user_params = []
     sound.sound_3d = None
     return sound
+
+
+def _missing(report: Report, error: FormatError, sound: Sound, resource: str) -> None:
+    report.damage(
+        error,
+        "dangling-file",
+        f"{called(sound, start=True)} plays {resource} but it doesn't exist. It has no file.",
+        (sound,),
+    )
 
 
 def format_of(table: SoundTable, category: int) -> int:

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pysar_core.errors import FormatError, UnsupportedError
+from pysar_core.filesystem import is_system_file
 from pysar_core.formats import bars, bwav, byml, slink, zstd
 from pysar_core.game_audio.alto.catalog import Catalog, Node, Selection, is_finite_number, read_bgm
 from pysar_core.game_audio.alto.collections import load_audio_collection
@@ -118,6 +119,8 @@ class Project:
 
         sound = root / "Sound"
         for path in sorted(sound.rglob("*")):
+            if is_system_file(path.name):
+                continue
             if path.suffix.lower() == ".bwav" and path.is_file():
                 self._recordings.setdefault(path.stem, []).append(path)
             elif path.name.lower().endswith((".bars", ".bars.zs")) and path.is_file():
@@ -383,7 +386,10 @@ class Project:
 
 def _resource_lists_in(folder: Path) -> dict[str, tuple[str, ...]]:
     paths = sorted(
-        path for pattern in ("*Product*.byml", "*Product*.byml.zs") for path in folder.glob(pattern) if path.is_file()
+        path
+        for pattern in ("*Product*.byml", "*Product*.byml.zs")
+        for path in folder.glob(pattern)
+        if not is_system_file(path.name) and path.is_file()
     )
 
     if not paths:
@@ -417,7 +423,9 @@ def _resource_lists_in(folder: Path) -> dict[str, tuple[str, ...]]:
 
 
 def _single_file(folder: Path, patterns: tuple[str, ...], label: str) -> Path:
-    found = sorted({p for pattern in patterns for p in folder.glob(pattern) if p.is_file()})
+    found = sorted(
+        {p for pattern in patterns for p in folder.glob(pattern) if not is_system_file(p.name) and p.is_file()}
+    )
 
     if len(found) != 1:
         raise UnsupportedError(f"expected one {label} in {str(folder)!r}, found {len(found)}")

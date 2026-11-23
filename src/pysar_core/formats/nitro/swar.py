@@ -55,7 +55,7 @@ def read(data: Buffer) -> Swar:
 
     end = data_block.offset + data_block.size
     if position > end:
-        raise FormatError("the waves run past the DATA block", offset=end)
+        raise FormatError("the waves run past the DATA block", offset=end, code="bad-offset", where="the DATA block")
 
     if position < end:
         raise UnsupportedError("swar files with data after their last wave are not supported", offset=position)

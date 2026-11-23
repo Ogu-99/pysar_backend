@@ -172,7 +172,7 @@ def is_ibnk(data: Buffer) -> bool:
 
 def bank_number(data: Buffer) -> int:
     if not is_ibnk(data):
-        raise FormatError("not an IBNK: it doesn't start with IBNK")
+        raise FormatError("not an IBNK: it doesn't start with IBNK", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     number: int = reader.unpack_at(0, HEADER_FORMAT)[2]
@@ -190,18 +190,23 @@ class _Reading:
 
 def read(data: Buffer) -> Ibnk:
     if not is_ibnk(data):
-        raise FormatError("not an IBNK: it doesn't start with IBNK")
+        raise FormatError("not an IBNK: it doesn't start with IBNK", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     _, size, bank_id, version, reserved = reader.unpack_at(0, HEADER_FORMAT)
     if version != VERSION:
-        raise UnsupportedError(f"ibnks of version {version} aren't supported")
+        raise UnsupportedError(f"ibnks of version {version} aren't supported", code="unknown-version")
 
     if any(reserved):
-        raise UnsupportedError("ibnks with reserved bytes that aren't zero aren't supported")
+        raise UnsupportedError(
+            "ibnks with reserved bytes that aren't zero aren't supported", code="bad-value", where="the file header"
+        )
 
     if size + SIZE_BIAS != reader.size:
-        raise FormatError(f"the IBNK says it's {size + SIZE_BIAS} bytes, but has {reader.size}")
+        raise FormatError(
+            f"the IBNK says it's {size + SIZE_BIAS} bytes, but has {reader.size}",
+            code="truncated" if size + SIZE_BIAS > reader.size else "bad-layout",
+        )
 
     envt, osct, rand, sens, inst, pmap, perc, listing = _read_chunks(reader)
     bank = Ibnk(bank_id)
@@ -233,7 +238,9 @@ def _read_chunks(reader: BinaryReader) -> list[tuple[int, int]]:
         tag, size = reader.unpack_at(position, CHUNK_FORMAT)
         if tag != expected:
             raise UnsupportedError(
-                f"ibnks with a {tag!r} chunk instead of {expected!r} aren't supported", offset=position
+                f"ibnks with a {tag!r} chunk instead of {expected!r} aren't supported",
+                offset=position,
+                code="bad-layout",
             )
 
         body = position + CHUNK_HEADER_SIZE
@@ -244,7 +251,7 @@ def _read_chunks(reader: BinaryReader) -> list[tuple[int, int]]:
 
     check_zeros(reader, position, reader.size, "IBNK")
     if align_up(position, ALIGNMENT) != reader.size:
-        raise UnsupportedError("ibnks with more zeros after their chunks aren't supported")
+        raise UnsupportedError("ibnks with more zeros after their chunks aren't supported", code="bad-layout")
 
     return chunks
 
@@ -253,7 +260,7 @@ def _read_points(reader: BinaryReader, chunk: tuple[int, int]) -> list[EnvelopeP
     body, size = chunk
     point_size = size_of(EnvelopePoint)
     if size % point_size:
-        raise FormatError("the envelopes of the IBNK don't end with a whole point", offset=body)
+        raise FormatError("the envelopes of the IBNK don't end with a whole point", offset=body, code="bad-layout")
 
     count = size // point_size
     return [EnvelopePoint.read(reader, body + i * point_size) for i in range(count)]
@@ -266,7 +273,9 @@ def _read_fixed(
     count = reader.u32_at(body)
     record_size = size_of(cls)
     if size != OFFSET_SIZE + count * record_size:
-        raise FormatError(f"the {cls.__name__} records of the IBNK don't fill their chunk", offset=body)
+        raise FormatError(
+            f"the {cls.__name__} records of the IBNK don't fill their chunk", offset=body, code="bad-count"
+        )
 
     records = []
     for index in range(count):
@@ -293,7 +302,7 @@ def _read_records(
         position = end
 
     if position != body + size:
-        raise UnsupportedError("ibnk records do not fill their chunk exactly", offset=body)
+        raise UnsupportedError("ibnk records do not fill their chunk exactly", offset=body, code="bad-layout")
 
     return records
 
@@ -304,7 +313,7 @@ def _read_inst(reading: _Reading, offset: int) -> tuple[Instrument, int]:
     indices, position = _read_numbers(reader, offset + len(INST_TAG))
     oscillators = reading.bank.oscillators
     if any(index >= len(oscillators) for index in indices):
-        raise FormatError("an instrument of the IBNK has no such oscillator", offset=offset)
+        raise FormatError("an instrument of the IBNK has no such oscillator", offset=offset, code="bad-reference")
 
     instrument = Instrument([oscillators[index] for index in indices])
     instrument.effects, position = _read_effects(reading, position)
@@ -314,7 +323,9 @@ def _read_inst(reading: _Reading, offset: int) -> tuple[Instrument, int]:
         key, reserved, velocity_count = reader.unpack_at(position, KEY_REGION_FORMAT)
         if any(reserved):
             raise UnsupportedError(
-                "ibnk key regions with reserved bytes that aren't zero aren't supported", offset=position
+                "ibnk key regions with reserved bytes that aren't zero aren't supported",
+                offset=position,
+                code="bad-value",
             )
 
         position += KEY_REGION_SIZE
@@ -331,7 +342,9 @@ def _read_pmap(reading: _Reading, offset: int) -> tuple[PercussionKey, int]:
     position = offset + len(PMAP_TAG)
     volume, pitch, pan, reserved, release = reader.unpack_at(position, PMAP_FORMAT)
     if any(reserved):
-        raise UnsupportedError("ibnk Pmap records with a reserved byte that isn't zero aren't supported", offset=offset)
+        raise UnsupportedError(
+            "ibnk Pmap records with a reserved byte that isn't zero aren't supported", offset=offset, code="bad-value"
+        )
 
     key = PercussionKey(volume, pitch, pan, release)
     position += PMAP_FIELDS_SIZE
@@ -351,7 +364,11 @@ def _read_perc(reading: _Reading, offset: int) -> tuple[DrumSet, int]:
         if key_offset != NO_OFFSET:
             key = reading.percussion_keys.get(key_offset)
             if key is None:
-                raise UnsupportedError("a drum set of the IBNK names a key that isn't a Pmap record", offset=key_offset)
+                raise UnsupportedError(
+                    "a drum set of the IBNK names a key that isn't a Pmap record",
+                    offset=key_offset,
+                    code="bad-reference",
+                )
 
         drum_set.keys.append(key)
 
@@ -362,7 +379,7 @@ def _read_programs(reading: _Reading, chunk: tuple[int, int]) -> list[Program | 
     body, size = chunk
     offsets, end = _read_numbers(reading.reader, body)
     if end != body + size:
-        raise FormatError("the program table of the IBNK doesn't fill its chunk")
+        raise FormatError("the program table of the IBNK doesn't fill its chunk", code="bad-layout")
 
     programs: list[Program | None] = []
     for offset in offsets:
@@ -370,7 +387,9 @@ def _read_programs(reading: _Reading, chunk: tuple[int, int]) -> list[Program | 
         if offset != NO_OFFSET:
             program = reading.programs.get(offset)
             if program is None:
-                raise UnsupportedError("a program of the IBNK isn't an Inst or Perc record", offset=offset)
+                raise UnsupportedError(
+                    "a program of the IBNK isn't an Inst or Perc record", offset=offset, code="bad-reference"
+                )
 
         programs.append(program)
 
@@ -383,7 +402,9 @@ def _read_effects(reading: _Reading, position: int) -> tuple[list[Effect], int]:
     for offset in offsets:
         effect = reading.effects.get(offset)
         if effect is None:
-            raise UnsupportedError("an effect of the IBNK isn't a Rand or Sens record", offset=offset)
+            raise UnsupportedError(
+                "an effect of the IBNK isn't a Rand or Sens record", offset=offset, code="bad-reference"
+            )
 
         effects.append(effect)
 

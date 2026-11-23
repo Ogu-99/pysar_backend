@@ -127,7 +127,8 @@ def _info_block(
     sound_sets = [_save_sound_set(sound_set, add(sound_set.name), ids) for sound_set in archive.sound_sets]
     banks = [_save_bank(bank, add(bank.name), ids) for bank in archive.banks]
     wave_archives = [
-        _save_wave_archive(wave_archive, add(wave_archive.name), ids) for wave_archive in archive.wave_archives
+        _save_wave_archive(archive, wave_archive, add(wave_archive.name), ids, layout)
+        for wave_archive in archive.wave_archives
     ]
     groups = [GroupInfo(_group_file_id(group, ids), _name_option(add(group.name))) for group in archive.groups]
     players = [_save_player(player, add(player.name)) for player in archive.players]
@@ -253,9 +254,12 @@ def _save_stream(sound: StreamSound, ids: Ids, version: Version) -> StreamSoundI
         tracks = [_save_track(track) for track in sound.tracks]
         info.tracks = StreamTrackTable(tracks)
 
-    # Native streams keep loops in their own headers. AAC files need archive metadata.
+    # Native streams keep loops in their own headers. AAC and Opus files need archive metadata.
     start, end = sound.loop or (0, 0)
     type_info = packed_value(file_type, loops)
+    if file_type is StreamFileType.OPUS:
+        start, end, type_info = _opus_info(sound)
+
     if not sar.FULL_STREAM_SOUND_INFO.available_in(version):
         if file_type is not StreamFileType.STREAM:
             info.options[STREAM_SOUND_OPTION_TYPE] = type_info
@@ -275,6 +279,18 @@ def _save_stream(sound: StreamSound, ids: Ids, version: Version) -> StreamSoundI
         info.prefetch_file_id = ids.file(sound.prefetch, sound)
 
     return info
+
+
+def _opus_info(sound: StreamSound) -> tuple[int, int, int]:
+    """Return the start, end and type info of an Opus stream sound. The game plays its file up to end."""
+    if sound.end is None:
+        raise WriteError(f"cannot save {describe(sound)}: an Opus stream needs the end of its file")
+
+    if sound.loop is not None and sound.loop[1] != sound.end:
+        raise WriteError(f"cannot save {describe(sound)}: its loop {sound.loop!r} has to end at its end {sound.end!r}")
+
+    start = sound.loop[0] if sound.loop is not None else 0
+    return start, sound.end, packed_value(StreamFileType.OPUS, sound.loop is not None, sound.decode_mode)
 
 
 def _save_track(track: StreamSoundTrack) -> StreamTrackInfo:
@@ -319,23 +335,37 @@ def _save_sound_set(sound_set: SoundSet, string_id: int | None, ids: Ids) -> Sou
     return info
 
 
-def _save_wave_archive(wave_archive: WaveArchive, string_id: int | None, ids: Ids) -> WaveArchiveInfo:
+def _save_wave_archive(
+    archive: "SoundArchive", wave_archive: WaveArchive, string_id: int | None, ids: Ids, layout: Layout
+) -> WaveArchiveInfo:
     options = _name_option(string_id)
 
     # Individual loading needs a count before the wave archive is opened.
     if wave_archive.load_individually:
-        contents = wave_archive.peek_contents()
-        if not isinstance(contents, war.WaveArchive):
-            raise WriteError(
-                f"cannot load waves individually from {describe(wave_archive)}: "
-                f"expected a wave archive, got {type(contents).__name__!r}"
-            )
-
-        options[WAVE_ARCHIVE_OPTION_WAVE_COUNT] = len(contents.waves)
+        options[WAVE_ARCHIVE_OPTION_WAVE_COUNT] = _wave_count(archive, wave_archive, layout)
 
     return WaveArchiveInfo(
         file_id=ids.file(wave_archive, wave_archive), load_individually=wave_archive.load_individually, options=options
     )
+
+
+def _wave_count(archive: "SoundArchive", wave_archive: WaveArchive, layout: Layout) -> int:
+    """Count waves without loading a wave archive that opened without data. Other external ones are loaded."""
+    loaded = layout.wave_counts.get(wave_archive)
+    if wave_archive.is_empty and loaded is not None:
+        return loaded
+
+    if not archive.hold_external_data(wave_archive):
+        raise WriteError(f"cannot count the waves of {describe(wave_archive)} without its data")
+
+    contents = wave_archive.peek_contents()
+    if not isinstance(contents, war.WaveArchive):
+        raise WriteError(
+            f"cannot load waves individually from {describe(wave_archive)}: "
+            f"expected a wave archive, got {type(contents).__name__!r}"
+        )
+
+    return len(contents.waves)
 
 
 def _save_limits(limits: PlayerLimits, version: Version, layout: Layout) -> SoundArchivePlayerInfo:
@@ -355,6 +385,7 @@ def _save_limits(limits: PlayerLimits, version: Version, layout: Layout) -> Soun
         wave_sound_count=limits.wave_sounds,
         wave_track_count=limits.wave_tracks,
         stream_buffer_times=buffer_times,
+        advanced_wave_sounds=layout.advanced_wave_sounds,
     )
 
 

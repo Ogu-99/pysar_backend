@@ -8,7 +8,15 @@ Alto recordings from Switch and Switch 2 open as read-only audio collections. Al
 
 from pysar_core._version import __version__
 from pysar_core.convert.encoding import SampleFormat, encode
-from pysar_core.errors import FormatError, NotFoundError, PysarCoreError, UnsupportedError, WriteError
+from pysar_core.errors import (
+    FormatError,
+    NotFoundError,
+    PysarCoreError,
+    RenderError,
+    UnsupportedError,
+    WriteError,
+    error_code,
+)
 from pysar_core.exporting.files import export, export_tracks
 from pysar_core.formats import Detected, FileKind
 from pysar_core.formats.detection import detect
@@ -19,7 +27,9 @@ from pysar_core.handles import (
     ArchiveFile,
     Bank,
     Container,
+    Diagnosis,
     File,
+    FileArchive,
     Group,
     Part,
     Player,
@@ -32,6 +42,9 @@ from pysar_core.handles import (
     WaveArchive,
     WaveSound,
     archive_of,
+    diagnose_file,
+    file_archive,
+    new_stream_file,
     open,
     open_archive,
     open_container,
@@ -39,6 +52,7 @@ from pysar_core.handles import (
 from pysar_core.handles.opening import open_audio_collection
 from pysar_core.importing import import_file
 from pysar_core.model import SoundArchive
+from pysar_core.model.findings import Certainty, Finding, Severity
 from pysar_core.model.loose_files import LooseFile
 from pysar_core.platform import ByteOrder, Family, Platform
 from pysar_core.playback.notes import render_note
@@ -59,12 +73,16 @@ __all__ = [
     "ArchiveFile",
     "Bank",
     "ByteOrder",
+    "Certainty",
     "Container",
     "Detected",
+    "Diagnosis",
     "Duration",
     "Family",
     "File",
+    "FileArchive",
     "FileKind",
+    "Finding",
     "FormatError",
     "GameSection",
     "Group",
@@ -81,8 +99,10 @@ __all__ = [
     "ProgramKind",
     "PysarCoreError",
     "Quality",
+    "RenderError",
     "SampleFormat",
     "SequenceSound",
+    "Severity",
     "Sound",
     "SoundArchive",
     "SoundSet",
@@ -99,13 +119,17 @@ __all__ = [
     "__version__",
     "archive_of",
     "detect",
+    "diagnose_file",
     "duration",
     "encode",
+    "error_code",
     "export",
     "export_tracks",
+    "file_archive",
     "game_info",
     "game_name",
     "import_file",
+    "new_stream_file",
     "open",
     "open_archive",
     "open_audio_collection",

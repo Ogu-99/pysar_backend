@@ -200,15 +200,23 @@ class Struct(metaclass=_StructMeta):
 
     @classmethod
     def read(
-        cls, reader: BinaryReader, offset: int, *, base: int | None = None, version: Version | None = None
+        cls,
+        reader: BinaryReader,
+        offset: int,
+        *,
+        base: int | None = None,
+        version: Version | None = None,
+        skipped: list[PysarCoreError] | None = None,
     ) -> Self:
         """Read a record without moving the reader's cursor. Errors include the nested field path.
 
         Args:
             base: Reference origin in bytes. Required for formats with relative pointers.
             version: File version used to choose fields. Required for version-dependent declarations.
+            skipped: Collects the errors of table entries that tolerant table kinds skip and read as None. None
+                reads strictly.
         """
-        context = ReadContext(reader, base, version)
+        context = ReadContext(reader, base, version, skipped=skipped)
         try:
             item: Self = context.read(StructKind(cls), offset)
             return item

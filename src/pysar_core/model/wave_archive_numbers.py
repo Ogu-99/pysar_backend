@@ -5,7 +5,7 @@ The lookup functions inspect files without retaining a parse. Unreadable or unsu
 """
 
 import weakref
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
 from pysar_core.errors import PysarCoreError
@@ -24,7 +24,17 @@ if TYPE_CHECKING:
 _named = weakref.WeakKeyDictionary[object, frozenset[int]]()
 
 
-def wave_archives_named_by(file: SoundFile) -> frozenset[int]:
+def wave_archives_named_by(file: SoundFile, read: Callable[[], object] | None = None) -> frozenset[int]:
+    """Return the numbers of the wave archives a bank or wave-sound file names.
+
+    The numbers are kept while the file's bytes stay the same. A file that
+    can't be read names none.
+
+    Args:
+        read: Returns the file's parsed contents when the numbers aren't known
+            yet. Pass it when a parse can be shared with other work. Without
+            it the file is parsed here and the parse dropped.
+    """
     if file.is_external or file.is_empty:
         return frozenset()
 
@@ -32,7 +42,8 @@ def wave_archives_named_by(file: SoundFile) -> frozenset[int]:
     named = _named.get(snapshot) if snapshot is not None else None
     if named is None:
         try:
-            named = frozenset(wave_archives_named(file.peek_contents()))
+            contents = file.peek_contents() if read is None or file.is_loaded else read()
+            named = frozenset(wave_archives_named(contents))
         except PysarCoreError:
             named = frozenset()
 

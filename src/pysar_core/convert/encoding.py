@@ -1,7 +1,8 @@
 """Encode audio as standalone Nintendo streams and waves.
 
-Use encode() to write a WAV source or decoded Audio to a path. encode_file() returns bytes for an explicit target.
-Extensions select the format family. The target selects platform-specific versions and sample formats.
+Use encode() to write decoded Audio or a WAV, FLAC, Ogg Vorbis or MP3 source to a path. encode_file() returns bytes
+for an explicit target. Extensions select the format family. The target selects platform-specific versions and sample
+formats.
 """
 
 import enum
@@ -9,14 +10,14 @@ import os
 from pathlib import Path
 
 from pysar_core.binary import Buffer
-from pysar_core.codec import afc
+from pysar_core.codec import afc, audio_files
 from pysar_core.codec import nitro as ds_audio
 from pysar_core.codec import nw as nw_audio
 from pysar_core.codec import nw4r as wii_audio
 from pysar_core.codec.audio import Audio
 from pysar_core.errors import UnsupportedError
 from pysar_core.filesystem import StrPath, save_file
-from pysar_core.formats import FileKind
+from pysar_core.formats import FileKind, bwav
 from pysar_core.formats.jaudio import afc as afc_stream
 from pysar_core.formats.jaudio import strm as ast
 from pysar_core.formats.jaudio.common import VERSION as JAUDIO_VERSION
@@ -28,6 +29,7 @@ from pysar_core.formats.support import Target, platform_named
 from pysar_core.formats.wav import read_wav
 from pysar_core.platform import Family, Platform
 from pysar_core.quality import Quality
+from pysar_core.sounds import alto
 from pysar_core.versions import Version
 
 KINDS = (FileKind.STREAM, FileKind.WAVE)
@@ -37,9 +39,12 @@ VERSIONS: dict[tuple[Family, Platform], dict[FileKind, Version]] = {
     (Family.NW4R, Platform.WII): {FileKind.STREAM: rstm.VERSIONS.newest, FileKind.WAVE: rwav.VERSIONS.newest},
     (Family.CTR, Platform.THREE_DS): {FileKind.STREAM: stm.VERSIONS[Family.CTR].oldest, FileKind.WAVE: Version(2, 1)},
     (Family.CAFE, Platform.WII_U): {FileKind.STREAM: Version(0, 3), FileKind.WAVE: Version(0, 1, 1)},
+    # Every Switch game reads these. Streams have the original loop, which the Switch's tools always write.
+    (Family.CAFE, Platform.SWITCH): {FileKind.STREAM: Version(0, 4), FileKind.WAVE: Version(0, 1, 1)},
     (Family.JAUDIO2, Platform.WII): {FileKind.STREAM: JAUDIO_VERSION},
     (Family.JAUDIO2, Platform.GAMECUBE): {FileKind.STREAM: JAUDIO_VERSION},
     (Family.JAUDIO1, Platform.GAMECUBE): {FileKind.STREAM: JAUDIO_VERSION},
+    (Family.ALTO, Platform.SWITCH): {FileKind.STREAM: Version(1, 0)},
 }
 
 PLATFORMS = {
@@ -49,12 +54,13 @@ PLATFORMS = {
     Family.NITRO: Platform.DS,
     Family.JAUDIO2: Platform.WII,
     Family.JAUDIO1: Platform.GAMECUBE,
+    Family.ALTO: Platform.SWITCH,
 }
 EXTENSIONS = {
     kind.extension(family): (kind, family) for kind in KINDS for family in PLATFORMS if family.letter is not None
 }
 
-for _family in (Family.JAUDIO2, Family.JAUDIO1):
+for _family in (Family.JAUDIO2, Family.JAUDIO1, Family.ALTO):
     EXTENSIONS[FileKind.STREAM.extension(_family)] = (FileKind.STREAM, _family)
 
 Loop = tuple[int, int] | bool
@@ -99,6 +105,8 @@ _FAMILY_FORMATS = {
     # Match the PCM16 default used by Super Mario Galaxy 2.
     Family.JAUDIO2: (SampleFormat.PCM16, SampleFormat.AFC_ADPCM),
     Family.JAUDIO1: (SampleFormat.AFC_ADPCM,),
+    # BWAV also stores Opus, which only Alto collections that use it encode (game_audio.alto.editing).
+    Family.ALTO: (SampleFormat.DSP_ADPCM, SampleFormat.PCM16),
 }
 
 
@@ -214,6 +222,9 @@ def encode_file(
     version = version or versions[kind]
 
     closely = quality is Quality.BEST
+    if target.family is Family.ALTO:
+        return _alto_file(audio, code, closely)
+
     if target.family is Family.NITRO:
         return _nitro_file(audio, kind, code, version, closely)
 
@@ -239,18 +250,28 @@ def encode_file(
 
 
 def audio_of(source: AudioSource, loop: Loop = True, quality: Quality = Quality.CONSOLE) -> Audio:
-    dither = quality is Quality.BEST
+    """Return audio as given or decoded from a WAV, FLAC, Ogg Vorbis or MP3 file with its loop.
+
+    Args:
+        loop: True keeps the audio's loop. False drops it. A pair replaces it.
+    """
     if isinstance(source, Audio):
         audio = source
-    elif isinstance(source, str | os.PathLike):
-        audio = read_wav(Path(source).read_bytes(), dither=dither)
     else:
-        audio = read_wav(source, dither=dither)
+        data = Path(source).read_bytes() if isinstance(source, str | os.PathLike) else source
+        audio = _decoded(data, quality)
 
     if loop is True:
         return audio
 
     return Audio(audio.channels, audio.sample_rate, loop or None)
+
+
+def _decoded(data: Buffer, quality: Quality) -> Audio:
+    if audio_files.format_of(data) is None:
+        return read_wav(data, dither=quality is Quality.BEST)
+
+    return audio_files.decode(data).audio
 
 
 def _nw_file(
@@ -286,6 +307,17 @@ def _jaudio2_file(audio: Audio, code: int, closely: bool) -> bytes:
 
 
 _AST_FORMATS = {SampleFormat.PCM16.code: ast.FORMAT_PCM16, SampleFormat.AFC_ADPCM.code: ast.FORMAT_ADPCM4}
+
+
+def _alto_file(audio: Audio, sample_format: int, closely: bool) -> bytes:
+    codec = _BWAV_CODECS.get(sample_format)
+    if codec is None:
+        raise UnsupportedError(f"BWAV recordings require DSP-ADPCM or PCM16, got sample format code {sample_format!r}")
+
+    return alto.encode_bwav(audio, codec, closely=closely)
+
+
+_BWAV_CODECS = {SampleFormat.DSP_ADPCM.code: bwav.FORMAT_ADPCM, SampleFormat.PCM16.code: bwav.FORMAT_PCM16}
 
 
 def _jaudio1_file(audio: Audio, sample_format: int, closely: bool) -> bytes:

@@ -119,7 +119,7 @@ def read(data: Buffer) -> Bars:
     entries = []
     for location, stored_hash in zip(offsets, hashes, strict=True):
         if location.amta_offset < metadata_start:
-            raise FormatError("an AMTA points into the BARS tables", offset=location.amta_offset)
+            raise FormatError("an AMTA points into the BARS tables", offset=location.amta_offset, code="bad-layout")
 
         amta = _read_amta(metadata, location.amta_offset)
         name = amta_name(amta)
@@ -145,26 +145,34 @@ def read(data: Buffer) -> Bars:
 
 def _read_header(data: Buffer) -> tuple[BinaryReader, _Header, bytes]:
     if not is_bars(data):
-        raise FormatError("not a BARS resource: missing signature or byte-order mark")
+        raise FormatError(
+            "not a BARS resource: missing signature or byte-order mark", code="bad-magic", where="the file header"
+        )
 
     reader = BinaryReader(data)
     reader.byte_order = reader.byte_order_at(BOM_OFFSET)
     header = _Header.read(reader, 0)
 
     if header.version not in (VERSION, SWITCH_VERSION):
-        raise UnsupportedError(f"bars of version 0x{header.version:04X} aren't supported")
+        raise UnsupportedError(
+            f"bars of version 0x{header.version:04X} aren't supported", code="unknown-version", where="the file header"
+        )
 
     if header.file_size < HEADER_SIZE:
-        raise FormatError("the BARS declared size cannot hold its header")
+        raise FormatError("the BARS declared size cannot hold its header", code="bad-layout", where="the file header")
 
     if header.file_size != reader.size and header.version != SWITCH_VERSION:
-        raise FormatError(f"the BARS says it's {header.file_size} bytes, but has {reader.size}")
+        raise FormatError(
+            f"the BARS says it's {header.file_size} bytes, but has {reader.size}",
+            code="truncated" if header.file_size > reader.size else "bad-layout",
+            where="the file header",
+        )
 
     bounded = reader.view_at(0, header.file_size)
     trailer = reader.bytes_at(header.file_size, reader.size - header.file_size)
 
     if any(trailer):
-        raise UnsupportedError("bars has nonzero data after its declared size")
+        raise UnsupportedError("bars has nonzero data after its declared size", code="bad-value")
 
     return BinaryReader(bounded, reader.byte_order), header, trailer
 
@@ -200,7 +208,7 @@ def _read_files(reader: BinaryReader, offsets: list[_EntryOffsets], tables_end: 
     files = {}
     for start, end in pairwise([*starts, reader.size]):
         if start < tables_end:
-            raise FormatError("a BARS file points into its tables", offset=start)
+            raise FormatError("a BARS file points into its tables", offset=start, code="bad-layout")
 
         span = reader.view_at(start, end - start)
         size = _audio_file_size(span)
@@ -218,7 +226,7 @@ def _audio_file_size(data: Buffer) -> int:
     size = reader.u32_at(FILE_SIZE_OFFSET)
 
     if size < FILE_SIZE_OFFSET + 4:
-        raise FormatError("a BARS audio file's declared size cannot hold its header")
+        raise FormatError("a BARS audio file's declared size cannot hold its header", code="bad-layout")
 
     reader.check(0, size)
     return size
@@ -230,7 +238,7 @@ def _read_amta(reader: BinaryReader, start: int) -> memoryview:
     header = _AmtaHeader.read(header_reader, 0)
 
     if header.magic != AMTA_MAGIC:
-        raise FormatError("bars metadata offset does not point to AMTA", offset=start)
+        raise FormatError("bars metadata offset does not point to AMTA", offset=start, code="bad-magic")
 
     return reader.view_at(start, header.file_size)
 
@@ -241,27 +249,30 @@ def amta_name(amta: Buffer) -> str:
     header = _AmtaHeader.read(reader, 0)
 
     if header.magic != AMTA_MAGIC:
-        raise FormatError("amta metadata is missing its AMTA signature")
+        raise FormatError("amta metadata is missing its AMTA signature", code="bad-magic")
 
     if header.file_size != reader.size:
-        raise FormatError(f"the AMTA says it's {header.file_size} bytes, but has {reader.size}")
+        raise FormatError(
+            f"the AMTA says it's {header.file_size} bytes, but has {reader.size}",
+            code="truncated" if header.file_size > reader.size else "bad-layout",
+        )
 
     if header.version == AMTA_RELATIVE_NAME_VERSION:
         name_offset = AMTA_NAME_REFERENCE_OFFSET + reader.u32_at(AMTA_NAME_REFERENCE_OFFSET)
 
         if name_offset < AMTA_NAME_REFERENCE_OFFSET + 4:
-            raise FormatError("the AMTA name points into its reference field", offset=name_offset)
+            raise FormatError("the AMTA name points into its reference field", offset=name_offset, code="bad-layout")
 
         return reader.cstring_at(name_offset, NAME_ENCODING)
 
     sections = _AmtaSections.read(reader, AMTA_HEADER_SIZE)
     strings = sections.string_table_offset
     if strings < AMTA_HEADER_SIZE + size_of(_AmtaSections):
-        raise FormatError("an AMTA string table points into its header", offset=strings)
+        raise FormatError("an AMTA string table points into its header", offset=strings, code="bad-layout")
 
     string_table = _StringTableHeader.read(reader, strings)
     if string_table.magic != STRG_MAGIC:
-        raise FormatError("amta name-table offset does not point to STRG", offset=strings)
+        raise FormatError("amta name-table offset does not point to STRG", offset=strings, code="bad-magic")
 
     body = strings + STRG_HEADER_SIZE
     reader.check(body, string_table.body_size)
@@ -274,7 +285,9 @@ def _check_padding(reader: BinaryReader, amta_end: int, files: dict[int, memoryv
     position = amta_end
     for start, file in sorted(files.items()):
         if any(reader.view_at(position, start - position)):
-            raise UnsupportedError("nonzero BARS alignment padding cannot be preserved", offset=position)
+            raise UnsupportedError(
+                "nonzero BARS alignment padding cannot be preserved", offset=position, code="bad-value"
+            )
 
         position = start + len(file)
 

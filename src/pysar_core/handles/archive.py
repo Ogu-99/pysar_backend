@@ -21,12 +21,13 @@ from pysar_core.handles.groups import Group
 from pysar_core.handles.items import Item, Player
 from pysar_core.handles.sounds import Sound, model_kind
 from pysar_core.handles.wrapping import Part, unwrap, wrap
-from pysar_core.model import cleanup, sequence_files
+from pysar_core.model import cleanup, diagnosis, sequence_files
 from pysar_core.model import items as model_items
 from pysar_core.model.archive import SoundArchive
 from pysar_core.model.capabilities import capabilities_of
 from pysar_core.model.external_files import ExternalFiles
 from pysar_core.model.families import language_of_archive
+from pysar_core.model.findings import Change, Finding
 from pysar_core.model.history import History
 from pysar_core.model.jaudio2 import memory as jaudio2_memory
 from pysar_core.model.nitro.memory import memory_growth
@@ -50,10 +51,6 @@ class Archive:
 
     def __init__(self, model: SoundArchive, previews: PreviewCache | None = None) -> None:
         self.model = model
-
-        self._folders: list[Path] = []
-
-        self._picked: dict[str, Path] = {}
         self._previews = previews
 
     @property
@@ -209,12 +206,13 @@ class Archive:
         the original search folders. Saving a contained archive requires an explicit standalone destination.
 
         An Alto collection saves its changed files into a mod folder (game_audio.alto.mods.save_mod()). path is the
-        mod's root. None uses the mod of the last save.
+        mod's root. None uses the mod of the last save. A BWAV or BARS opened on its own outside a game saves to its
+        own file instead (game_audio.alto.standalone).
         """
         if self.family is Family.ALTO:
-            from pysar_core.game_audio.alto.mods import save_mod
+            from pysar_core.game_audio.alto.standalone import save
 
-            save_mod(self.model, path)
+            save(self.model, path)
             return
 
         destination = path if path is not None else self.model.path
@@ -243,6 +241,29 @@ class Archive:
 
     def problems(self) -> list[Problem]:
         return validate(self.model)
+
+    def diagnose(self, reference: "Archive | SoundArchive | None" = None) -> list[Finding]:
+        """List the archive's defects with the best fix for each, including those found while opening.
+
+        Args:
+            reference: An earlier good copy of the archive, like the game's original. Lost values it holds get fixes.
+        """
+        return diagnosis.diagnose(self.model, _model_of(reference))
+
+    def repair(
+        self, findings: list[Finding] | None = None, reference: "Archive | SoundArchive | None" = None
+    ) -> list[Change]:
+        """Apply fixes from diagnose() as one undoable edit named like "Repair 4 problems".
+
+        Args:
+            findings: None applies every certain and reference fix. Guesses apply only when listed here.
+            reference: The reference archive diagnose() was given. Needed when findings is None.
+
+        Raises:
+            ArgumentError: If a finding has no fix.
+            ProtectedError: If safe mode is on and a fix is a guess.
+        """
+        return diagnosis.repair(self.model, findings, _model_of(reference))
 
     def memory_growth(self) -> Part:
         """Compare current storage sizes with the sizes recorded on load.
@@ -389,25 +410,23 @@ class Archive:
     @property
     def external_files(self) -> ExternalFiles:
         """Build a lookup using archive folders and explicitly selected external files."""
-        own = [] if self.model.directory is None else [self.model.directory]
-        found = ExternalFiles(*own, *self._folders, *self.model.external_folders)
-        found.picked.update(self._picked)
-        return found
+        return self.model.external_files
 
     def look_in(self, folder: StrPath) -> None:
-        self._folders.append(Path(folder))
+        self.model.search_folders.append(Path(folder))
 
     def stop_looking_in(self, folder: StrPath) -> None:
-        self._folders.remove(Path(folder))
+        self.model.search_folders.remove(Path(folder))
 
     def pick(self, stored_path: str, file: StrPath) -> None:
         """Resolve one stored external path to the supplied filesystem path."""
-        self._picked[stored_path] = Path(file)
+        self.model.picked_files[stored_path] = Path(file)
 
     def missing_files(self) -> list[str]:
         """List unresolved external paths whose contents are not already loaded."""
         where = self.external_files
-        paths = [file.external_path for file in self.model.files if file.is_external and file.is_empty]
+        stored = [*self.model.files, *self.model.wave_archives]
+        paths = [file.external_path for file in stored if file.is_external and file.is_empty]
         return [path for path in paths if path is not None and where.find(path) is None]
 
     @property
@@ -503,6 +522,10 @@ class Archive:
             return duration(self.model, sound, directory=where)
         except PysarCoreError:
             return None
+
+
+def _model_of(archive: Archive | SoundArchive | None) -> SoundArchive | None:
+    return archive.model if isinstance(archive, Archive) else archive
 
 
 def _kind_or_none(kind: type[model_items.Sound] | type[Sound[Any]] | None) -> type[model_items.Sound] | None:

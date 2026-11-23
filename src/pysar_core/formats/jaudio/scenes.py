@@ -75,7 +75,7 @@ def read_fx_scenes(data: Buffer) -> FxScenes:
     words_start = offsets_start + count * OFFSET_SIZE
     start = offsets[0] if offsets else words_start
     if start < words_start or (start - words_start) % OFFSET_SIZE:
-        raise FormatError("the first effect scene starts inside the table")
+        raise FormatError("the first effect scene starts inside the table", code="bad-layout")
 
     word_count = (start - words_start) // OFFSET_SIZE
     unknown = reader.unpack_at(words_start, f"{word_count}I")
@@ -99,14 +99,16 @@ def _read_offsets(reader: BinaryReader, position: int) -> list[int]:
 
 def _check_offset(offset: int, expected: int, what: str) -> None:
     if offset != expected:
-        raise UnsupportedError(f"tables of {what} scenes that aren't in order aren't supported", offset=offset)
+        raise UnsupportedError(
+            f"tables of {what} scenes that aren't in order aren't supported", offset=offset, code="bad-layout"
+        )
 
 
 def _check_end(reader: BinaryReader, end: int, what: str) -> None:
     reader.check(0, end)
     padding = reader.view_at(end, reader.size - end)
     if reader.size != align_up(end, ALIGNMENT) or any(padding):
-        raise UnsupportedError(f"unsupported data after {what} scenes", offset=end)
+        raise UnsupportedError(f"unsupported data after {what} scenes", offset=end, code="bad-layout")
 
 
 def write_sound_scenes(table: SoundScenes) -> bytes:

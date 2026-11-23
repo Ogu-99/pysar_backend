@@ -144,6 +144,17 @@ class Track:
         return self.volume, self.volume2, self.pan, self.surround_pan, self.pitch_bend
 
     @property
+    def ramping(self) -> bool:
+        """Report whether any of the track's ramps is still on its way."""
+        # Every tick asks this of every track, and most ramps rest. Comparing
+        # the counters here is several times faster than asking each ramp.
+        for ramp in (self.volume, self.volume2, self.pan, self.surround_pan, self.pitch_bend):
+            if ramp.counter < ramp.ticks:
+                return True
+
+        return False
+
+    @property
     def going_on(self) -> bool:
         """Report whether this track can advance without external input."""
         return self.is_open and not stuck(self)
@@ -254,7 +265,7 @@ def idle_ticks(track: Track) -> int | None:
 
         idle = voice.length - 1 if idle is None else min(idle, voice.length - 1)
 
-    if any(ramp.moving for ramp in track.ramps):
+    if track.ramping:
         return 0
 
     return idle

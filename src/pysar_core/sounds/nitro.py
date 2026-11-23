@@ -46,7 +46,7 @@ from pysar_core.sounds.banks import (
     VelocityRegion,
 )
 from pysar_core.sounds.nitro_banks import WaveData
-from pysar_core.sounds.streams import Stream, StreamLayout, StreamTiming, StreamTrack
+from pysar_core.sounds.streams import Stream, StreamLayout, StreamSummary, StreamTiming, StreamTrack
 from pysar_core.sounds.wave_sounds import WaveSoundData
 from pysar_core.sounds.waves import DSP_ADPCM, DecodedCache, FileWaves, Waves, WaveSummary, check_loop
 
@@ -181,7 +181,7 @@ def _synthesized(make: Callable[[], SampleArray], length: int) -> _Wave:
     def decode() -> Audio:
         return Audio([make()], PSG_RATE, (0, length))
 
-    return _Wave(decode, WaveSummary(PSG_RATE, length, 1, True))
+    return _Wave(decode, WaveSummary(PSG_RATE, length, 1, loop_start=0))
 
 
 def _wave_audio(wave: swav.SNDWaveData) -> Audio:
@@ -199,7 +199,9 @@ def _wave_audio(wave: swav.SNDWaveData) -> Audio:
 def _wave_summary(wave: swav.SNDWaveData) -> WaveSummary:
     param = wave.param
     count = swav.sample_count(param)
-    return WaveSummary(param.rate, count, 1, param.loopflag)
+    loop = codec.wave_loop(param.format, param.loopflag, param.loopstart, param.looplen)
+    loop_start = None if loop is None else loop[0]
+    return WaveSummary(param.rate, count, 1, loop_start=loop_start)
 
 
 def _played_waves(bank: sbnk.Sbnk) -> list[tuple[int, int]]:
@@ -482,3 +484,9 @@ def stream_timing(stream: strm.Strm) -> StreamTiming:
     info = stream.info
     loop = (info.loop_start, info.loop_end) if info.loop_flag else None
     return StreamTiming(info.sample_rate, info.loop_end, loop)
+
+
+def stream_summary(data: Buffer) -> StreamSummary:
+    # strm.read() reads the headers and only takes a view of the samples
+    stream = strm.read(data)
+    return StreamSummary(stream_timing(stream), len(stream_tracks(stream)))

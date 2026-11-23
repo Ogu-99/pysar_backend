@@ -25,6 +25,15 @@ class ContainedPath:
     name: str
 
 
+# Files other systems leave in copied folders, never game data: macOS AppleDouble files (._name) and folder metadata
+_SYSTEM_FILES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
+
+
+def is_system_file(name: str) -> bool:
+    """Whether a file name is an operating system's metadata, like macOS's ._SeData.bfsar. Folder scans skip these."""
+    return name.startswith("._") or name.lower() in _SYSTEM_FILES
+
+
 def read_file(source: FileSource) -> tuple[bytes, Path | None]:
     if isinstance(source, bytes | bytearray):
         return bytes(source), None

@@ -75,7 +75,7 @@ def is_baa(data: Buffer) -> bool:
 
 def read(data: Buffer, *, origin: int = 0, trailing: bool = False) -> Baa:
     if not is_baa(data):
-        raise FormatError("not a BAA: it doesn't start with AA_<")
+        raise FormatError("not a BAA: it doesn't start with AA_<", code="bad-magic", where="the file header")
 
     reader = BinaryReader(data, ByteOrder.BIG)
     commands = []
@@ -112,7 +112,7 @@ def _read_command(
     if "start" in named:
         start, end = named["start"], named["end"]
         if end < start:
-            raise FormatError(f"the BAA command {tag!r} ends before it starts", offset=position)
+            raise FormatError(f"the BAA command {tag!r} ends before it starts", offset=position, code="bad-offset")
 
         return BaaCommand(tag, values, reader.view_at(start, end - start), rank=start)
 
@@ -122,7 +122,9 @@ def _read_command(
     start = named["file"]
     file_tag = FILE_TAGS[tag]
     if reader.bytes_at(start, TAG_SIZE) != file_tag:
-        raise FormatError(f"the BAA command {tag!r} doesn't point at a {file_tag.decode()}", offset=start)
+        raise FormatError(
+            f"the BAA command {tag!r} doesn't point at a {file_tag.decode()}", offset=start, code="bad-magic"
+        )
 
     size = _file_size(reader, tag, start)
     return BaaCommand(tag, values, reader.view_at(start, size), rank=start)
@@ -164,7 +166,7 @@ def _read_collection(command: BaaCommand, origin: int) -> list[Baa]:
     base = origin + (command.rank or 0)
     for index, (start, end) in enumerate(zip(starts, ends, strict=True)):
         if not start <= end <= len(data):
-            raise FormatError("a BAA of the collection is out of it", offset=start)
+            raise FormatError("a BAA of the collection is out of it", offset=start, code="bad-offset")
 
         view = reader.view_at(start, end - start)
         last = index == len(starts) - 1
@@ -181,7 +183,7 @@ def _check_layout(reader: BinaryReader, baa: Baa, origin: int, trailing: bool) -
 
     rest = reader.size - size
     if rest and (not trailing or reader.view_at(size, rest) != bytes(rest)):
-        raise UnsupportedError("baas with data after their files aren't supported")
+        raise UnsupportedError("baas with data after their files aren't supported", code="bad-layout")
 
 
 def write(baa: Baa, *, origin: int = 0) -> bytes:

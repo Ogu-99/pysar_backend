@@ -4,11 +4,15 @@ Interpreter applies the command behavior selected by a SEQ dialect. The supplied
 reporting. Track execution stops at waits or endings. Player manages tick scheduling and loop detection.
 """
 
+import weakref
 from collections.abc import Callable, Mapping
+from functools import lru_cache
+from types import MappingProxyType
 from typing import Any, Protocol
 
 from pysar_core.sequence.commands import (
     MAX_KEY,
+    OVERWRITING_EX_OPCODES,
     PAN_CENTER,
     SIMPLE_ENCODINGS,
     TRACKS,
@@ -116,8 +120,10 @@ _FLOW_COMMANDS = {
     Opcode.MUTE,
 }
 
-_CommandRunner = Callable[[Track, Any, bool], bool]
-_SimpleRunner = Callable[[Track, int, int, int], None]
+# Runners are plain functions that take their interpreter first. Bound methods
+# kept on the interpreter would be a reference cycle through it.
+_CommandRunner = Callable[["Interpreter", Track, Any, bool], bool]
+_SimpleRunner = Callable[["Interpreter", Track, int, int, int], None]
 
 
 class Performer(Protocol):
@@ -162,70 +168,21 @@ class Interpreter:
         self.items = items
         self.positions = positions
         self.dialect = dialect
-        self.player = player
+        # The player keeps its interpreter. A strong reference back would keep
+        # a finished player and the banks it played until a full collection.
+        self.player: Performer = weakref.proxy(player)
         self.variables = variables
         self.drawing = drawing
         self.jumped: set[int] = set()
         self.random_flow = 0
         self.set_variables: set[int] = set()
         self.program_variables: list[int] = []
+        # Variables whose value the sequence reads before it sets them. The
+        # game sets those, like the parameter NSMBWii passes in variable 0.
+        self.input_variables: list[int] = []
 
-        self._runners: dict[type[Command], _CommandRunner] = {
-            Note: self._run_note,
-            Simple: self._run_simple,
-            ExCommand: self._run_ex_command,
-            Jump: self._run_jump,
-            OpenTrack: self._run_jump,
-            AllocTrack: self._run_alloc_track,
-        }
-        self._simple_runners = self._simple_runners_of(dialect)
+        self._simple_runners = _simple_runners_of(dialect.lfos > 1, dialect.banks > 1)
         self._ex_lfo_commands = _EX_LFO_COMMANDS if dialect.lfos > 1 else {}
-
-    def _simple_runners_of(self, dialect: Dialect) -> dict[int, _SimpleRunner]:
-        runners: dict[int, _SimpleRunner] = {
-            Opcode.VOLUME: self._run_volume,
-            Opcode.VOLUME2: self._run_volume2,
-            Opcode.PAN: self._run_pan,
-            Opcode.SURROUND_PAN: self._run_surround_pan,
-            Opcode.PITCH_BEND: self._run_pitch_bend,
-            Opcode.MAIN_VOLUME: self._run_main_volume,
-            Opcode.WAIT: self._run_wait,
-            Opcode.TEMPO: self._run_tempo,
-            Opcode.TIMEBASE: self._run_timebase,
-            Opcode.RET: self._run_return,
-            Opcode.LOOP_START: self._run_loop_start,
-            Opcode.LOOP_END: self._run_loop_end,
-            Opcode.PRG: self._run_program,
-            Opcode.MUTE: self._run_mute,
-            Opcode.TIE: self._run_tie,
-            Opcode.MONOPHONIC: self._run_monophonic,
-            Opcode.NOTE_WAIT: self._run_note_wait,
-            Opcode.DAMPER: self._run_damper,
-            Opcode.TRANSPOSE: self._run_transpose,
-            Opcode.VELOCITY_RANGE: self._run_velocity_range,
-            Opcode.PRIO: self._run_priority,
-            Opcode.PORTA: self._run_porta,
-            Opcode.PORTA_SW: self._run_porta_switch,
-            Opcode.PORTA_TIME: self._run_porta_time,
-            Opcode.SWEEP_PITCH: self._run_sweep_pitch,
-            Opcode.INIT_PAN: self._run_initial_pan,
-            Opcode.ATTACK: self._run_attack,
-            Opcode.DECAY: self._run_decay,
-            Opcode.SUSTAIN: self._run_sustain,
-            Opcode.RELEASE: self._run_release,
-            Opcode.ENV_HOLD: self._run_hold,
-            Opcode.ENV_RESET: self._run_envelope_reset,
-            Opcode.PRINTVAR: self._run_printvar,
-        }
-        runners |= dict.fromkeys(_PARAMETER_COMMANDS, self._run_parameter)
-        runners |= dict.fromkeys(_LFO_COMMANDS, self._run_lfo)
-        if dialect.lfos > 1:
-            runners |= dict.fromkeys(_MORE_LFO_COMMANDS, self._run_lfo)
-
-        if dialect.banks > 1:
-            runners[Opcode.BANK_SELECT] = self._run_bank_select
-
-        return runners
 
     def run_next(self, track: Track) -> bool:
         if track.position >= len(self.items):
@@ -239,7 +196,7 @@ class Interpreter:
 
         track.position += 1
         runs = track.compare or not command.conditional
-        return self._runners[type(command)](track, command, runs)
+        return _RUNNERS[type(command)](self, track, command, runs)
 
     def _run_note(self, track: Track, note: Note, runs: bool) -> bool:
         key = note.key + track.transpose
@@ -284,7 +241,7 @@ class Interpreter:
 
         runner = self._simple_runners.get(opcode)
         if runner is not None:
-            runner(track, opcode, value, ticks)
+            runner(self, track, opcode, value, ticks)
 
         return False
 
@@ -339,6 +296,9 @@ class Interpreter:
         value = self._variable(track, number)
         if value is None:
             return
+
+        if opcode not in OVERWRITING_EX_OPCODES:
+            self._note_input_variable(number)
 
         comparison = COMPARISONS.get(opcode)
         if comparison is not None:
@@ -555,6 +515,7 @@ class Interpreter:
             if flow:
                 self.random_flow += 1
         else:
+            self._note_input_variable(argument.number)
             stored = self._variable(track, argument.number)
             value = stored if stored is not None else 0
 
@@ -587,9 +548,81 @@ class Interpreter:
         ):
             self.program_variables.append(number)
 
+    def _note_input_variable(self, number: int) -> None:
+        if (
+            number in LOCAL_AND_GLOBAL_VARIABLES
+            and number not in self.set_variables
+            and number not in self.input_variables
+        ):
+            self.input_variables.append(number)
+
     def _set_variable(self, track: Track, number: int, value: int) -> None:
         if number in TRACK_VARIABLES:
             track.variables[number - TRACK_VARIABLES.start] = value
         else:
             self.variables[number] = value
             self.set_variables.add(number)
+
+
+_RUNNERS: dict[type[Command], _CommandRunner] = {
+    Note: Interpreter._run_note,
+    Simple: Interpreter._run_simple,
+    ExCommand: Interpreter._run_ex_command,
+    Jump: Interpreter._run_jump,
+    OpenTrack: Interpreter._run_jump,
+    AllocTrack: Interpreter._run_alloc_track,
+}
+
+
+@lru_cache(maxsize=None)
+def _simple_runners_of(more_lfos: bool, more_banks: bool) -> Mapping[int, _SimpleRunner]:
+    """Return the runners of one-argument commands by opcode.
+
+    Every interpreter of a dialect with these features shares the result, so
+    it can't be changed. An interpreter that needs other runners gets a
+    mapping of its own.
+    """
+    runners: dict[int, _SimpleRunner] = {
+        Opcode.VOLUME: Interpreter._run_volume,
+        Opcode.VOLUME2: Interpreter._run_volume2,
+        Opcode.PAN: Interpreter._run_pan,
+        Opcode.SURROUND_PAN: Interpreter._run_surround_pan,
+        Opcode.PITCH_BEND: Interpreter._run_pitch_bend,
+        Opcode.MAIN_VOLUME: Interpreter._run_main_volume,
+        Opcode.WAIT: Interpreter._run_wait,
+        Opcode.TEMPO: Interpreter._run_tempo,
+        Opcode.TIMEBASE: Interpreter._run_timebase,
+        Opcode.RET: Interpreter._run_return,
+        Opcode.LOOP_START: Interpreter._run_loop_start,
+        Opcode.LOOP_END: Interpreter._run_loop_end,
+        Opcode.PRG: Interpreter._run_program,
+        Opcode.MUTE: Interpreter._run_mute,
+        Opcode.TIE: Interpreter._run_tie,
+        Opcode.MONOPHONIC: Interpreter._run_monophonic,
+        Opcode.NOTE_WAIT: Interpreter._run_note_wait,
+        Opcode.DAMPER: Interpreter._run_damper,
+        Opcode.TRANSPOSE: Interpreter._run_transpose,
+        Opcode.VELOCITY_RANGE: Interpreter._run_velocity_range,
+        Opcode.PRIO: Interpreter._run_priority,
+        Opcode.PORTA: Interpreter._run_porta,
+        Opcode.PORTA_SW: Interpreter._run_porta_switch,
+        Opcode.PORTA_TIME: Interpreter._run_porta_time,
+        Opcode.SWEEP_PITCH: Interpreter._run_sweep_pitch,
+        Opcode.INIT_PAN: Interpreter._run_initial_pan,
+        Opcode.ATTACK: Interpreter._run_attack,
+        Opcode.DECAY: Interpreter._run_decay,
+        Opcode.SUSTAIN: Interpreter._run_sustain,
+        Opcode.RELEASE: Interpreter._run_release,
+        Opcode.ENV_HOLD: Interpreter._run_hold,
+        Opcode.ENV_RESET: Interpreter._run_envelope_reset,
+        Opcode.PRINTVAR: Interpreter._run_printvar,
+    }
+    runners |= dict.fromkeys(_PARAMETER_COMMANDS, Interpreter._run_parameter)
+    runners |= dict.fromkeys(_LFO_COMMANDS, Interpreter._run_lfo)
+    if more_lfos:
+        runners |= dict.fromkeys(_MORE_LFO_COMMANDS, Interpreter._run_lfo)
+
+    if more_banks:
+        runners[Opcode.BANK_SELECT] = Interpreter._run_bank_select
+
+    return MappingProxyType(runners)

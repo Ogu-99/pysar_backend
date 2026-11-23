@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from pysar_core.binary import Buffer
 from pysar_core.errors import FormatError
+from pysar_core.filesystem import is_system_file
 from pysar_core.formats import FileKind, sarc
 from pysar_core.model.external_files import (
     find_external_directory,
@@ -78,7 +79,11 @@ def group_files_in(folder: Path, extension: str) -> Iterator[tuple[str, Buffer]]
 
 
 def _files_ending_in(folder: Path, extension: str) -> list[Path]:
-    return sorted(path for path in folder.rglob("*") if path.name.lower().endswith(extension) and path.is_file())
+    return sorted(
+        path
+        for path in folder.rglob("*")
+        if path.name.lower().endswith(extension) and not is_system_file(path.name) and path.is_file()
+    )
 
 
 def _write_group_file(folder: Path, stored_path: str, data: bytes, byte_order: ByteOrder) -> None:
