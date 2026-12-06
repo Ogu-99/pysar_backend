@@ -40,7 +40,6 @@ METHODS: dict[str, Callable[..., Any]] = {
     "archive.missing_files": archive_methods.missing_files,
     "archive.pick_file": archive_methods.pick_file,
     "archive.validate": archive_methods.validate_archive,
-    "archive.set_safe_mode": archive_methods.set_safe_mode,
     "archive.set_names_left_out": archive_methods.set_names_left_out,
     "archive.undo": archive_methods.undo,
     "archive.redo": archive_methods.redo,

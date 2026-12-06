@@ -228,7 +228,6 @@ class Context:
             "family": archive.family.value,
             "version": str(archive.version),
             "unsaved": self.workspace.is_unsaved(model),
-            "safe_mode": archive.safe_mode,
             "names_left_out": archive.names_left_out,
             "undo": history.undo_description,
             "redo": history.redo_description,

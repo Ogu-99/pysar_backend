@@ -4,9 +4,8 @@ Each function records one undoable edit and returns the regions as stored. Start
 the decoder states follow from its samples (sounds.stream_regions). Regions belong to the stream file, so every sound
 sharing it sees the change.
 
-Regions are numbered from 0, like game code numbers them. Safe mode keeps the count of a game stream's regions, since
-the game picks them by number. Moving where they start and end stays allowed. Switch games also find regions by name.
-Every edit keeps a region's name with it, and safe mode keeps the names of the game's regions.
+Regions are numbered from 0, like game code numbers them. Switch games also
+find regions by name. Every edit keeps a region's name with it.
 
 kept_regions() decides what Replace audio does with the old regions.
 """

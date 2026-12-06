@@ -21,7 +21,7 @@ from pysar_core.formats.support import platform_named
 from pysar_core.formats.wav import write_wav
 from pysar_core.handles.items import ArchiveFile, Item
 from pysar_core.handles.wrapping import Setting, handles, register
-from pysar_core.model import jaudio_waves, wave_contents
+from pysar_core.model import cleanup, jaudio_waves, wave_contents
 from pysar_core.model.capabilities import capabilities_of
 from pysar_core.model.files import WaveArchive as WaveArchiveData
 from pysar_core.model.stored_waves import wave_audio
@@ -214,11 +214,14 @@ class Wave:
 
         wave_contents.set_wave_loop(model, self.wave_archive, self.index, loop)
 
-    def remove(self, *, replacement: "Wave | None" = None) -> None:
+    def remove(self, *, replacement: "Wave | None" = None, with_unused: bool = False) -> None:
         """Remove a wave and renumber references to later waves.
 
         Args:
             replacement: Substitute for existing references. It must belong to the same wave archive.
+            with_unused: Also remove the wave-sound entries that name the
+                wave but that no sound plays. Without it, such an entry
+                refuses the removal like any other reference.
         """
         if not _has_wave_files(self.archive):
             raise UnsupportedError(f"cannot remove wave {self.index} from a JAudio AW file: wave IDs must be preserved")
@@ -226,8 +229,12 @@ class Wave:
         if replacement is not None and replacement.wave_archive is not self.wave_archive:
             raise ArgumentError(f"replacement wave {replacement.index} belongs to a different wave archive")
 
-        other = None if replacement is None else replacement.index
         model = self.archive.model
+        if with_unused and replacement is None:
+            cleanup.remove_wave_with_unused(model, self.wave_archive, self.index)
+            return
+
+        other = None if replacement is None else replacement.index
         wave_contents.remove_wave(model, self.wave_archive, self.index, replacement=other)
 
     def __eq__(self, other: object) -> bool:

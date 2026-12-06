@@ -1,8 +1,8 @@
 """Record model changes for undo and redo.
 
-History.edit() groups attribute and list changes into one action. Failed blocks roll back their changes.
-Nested blocks roll back even when the enclosing block catches the error. Guards can reject steps or the completed edit.
-Undo and redo restore accepted states without checking the guard again.
+History.edit() groups attribute and list changes into one action. Failed
+blocks roll back their changes. Nested blocks roll back even when the enclosing
+block catches the error.
 
 Pending edits keep the committed token and revision. Caches must bypass them while editing is true.
 Only changes made through History are recorded.
@@ -85,22 +85,6 @@ class ReplaceItem:
         self.items[self.index] = self.new
 
 
-class Guard(Protocol):
-    """Reject unsafe changes before mutation or before an outer edit commits."""
-
-    def check(self, step: Step) -> None:
-        """Raise to reject a step before it changes the model."""
-        ...
-
-    def finish(self) -> None:
-        """Raise to roll back the completed outer edit."""
-        ...
-
-    def abort(self) -> None:
-        """Clear validation state after rollback."""
-        ...
-
-
 @dataclass(slots=True)
 class Edit:
     description: str
@@ -148,20 +132,7 @@ class History:
         self._saved = self._base
         self._base_revision = 0
         self._last_revision = 0
-        self._guard: Guard | None = None
         self.refusal: str | None = None
-
-    @property
-    def guard(self) -> Guard | None:
-        """Return the edit validator. None accepts every change."""
-        return self._guard
-
-    @guard.setter
-    def guard(self, guard: Guard | None) -> None:
-        if self._open is not None:
-            raise RuntimeError("cannot change the guard during an active edit")
-
-        self._guard = guard
 
     @property
     def trimmed(self) -> bool:
@@ -265,10 +236,8 @@ class History:
         self._open = current
         try:
             yield
-            self._finish()
         except BaseException:
             current.undo()
-            self._abort()
             raise
         finally:
             self._open = None
@@ -292,23 +261,12 @@ class History:
             raise UnsupportedError(self.refusal)
 
         if self._open is not None:
-            if self._guard is not None:
-                self._guard.check(step)
-
             step.redo()
             self._open.steps.append(step)
             return
 
         with self.edit(description):
             self._take(step, description)
-
-    def _finish(self) -> None:
-        if self._guard is not None:
-            self._guard.finish()
-
-    def _abort(self) -> None:
-        if self._guard is not None:
-            self._guard.abort()
 
     def _push(self, edit: Edit) -> None:
         edit.revision = self._next_revision()

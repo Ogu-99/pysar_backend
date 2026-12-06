@@ -59,7 +59,7 @@ def _loose(file: LooseFile | FileSource) -> LooseFile:
 def _add_files(archive: SoundArchive, files: list[LooseFile]) -> None:
     wii = archive.family is Family.NW4R
     wave_archives = [_wave_archive(file) for file in files]
-    archive.wave_archives = [] if wii else [each for each in wave_archives if each]
+    archive.wave_archives = [each for each in wave_archives if each is not None]
     playing = []
     for index, file in enumerate(files):
         following = wave_archives[index + 1] if index + 1 < len(files) else None

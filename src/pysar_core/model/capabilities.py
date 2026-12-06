@@ -65,8 +65,6 @@ class Capabilities:
         archive_banks: Sequence tracks select archive banks by bank ID instead of the sound's bank list.
         wave_systems: Banks resolve sample IDs through a separate wave system file.
         wave_system_ids: Bank regions may select any wave system by ID. Bank.wave_system names only the first one.
-        labeled_starts: Safe mode preserves each sequence's starting label because the game may refer to it.
-        ids_within_sets: A sound's ID includes its position within a set. Appending to a set preserves existing IDs.
         max_game_switches: Highest supported Sound.game_switches value.
         made_up_names: Item kinds whose names are inferred when opening and cannot be saved.
     """
@@ -106,10 +104,6 @@ class Capabilities:
 
     wave_system_ids: bool = False
     makes_new: bool = True
-
-    labeled_starts: bool = True
-
-    ids_within_sets: bool = False
 
     max_game_switches: int = 0xFFFFFFFF
 
@@ -351,8 +345,6 @@ _JAUDIO2 = Capabilities(
     archive_banks=True,
     wave_systems=True,
     makes_new=False,
-    labeled_starts=False,
-    ids_within_sets=True,
     max_game_switches=0xFFFF,
     made_up_names=frozenset({Player, Bank, WaveArchive}),
 )
@@ -376,7 +368,6 @@ _JAUDIO1 = replace(
     read_only=False,
     wave_system_ids=True,
     makes_new=False,
-    ids_within_sets=True,
     max_game_switches=0xFFFFFFFF,
 )
 

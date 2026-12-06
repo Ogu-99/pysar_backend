@@ -38,7 +38,7 @@ from pysar_core.model import SoundArchive, wave_contents
 from pysar_core.model.external_files import ExternalFiles, external_files, path_parts
 from pysar_core.model.files import RawWaveData, SoundFile, StoredFile, WaveArchive
 from pysar_core.model.group_files import attach_group_files
-from pysar_core.model.items import SequenceSound, Sound, describe
+from pysar_core.model.items import Bank, SequenceSound, Sound, describe
 from pysar_core.model.opening import open_archive
 from pysar_core.model.stored_waves import wave_audio
 from pysar_core.quality import Quality
@@ -144,16 +144,19 @@ def export_sounds(
 
 @dataclass(frozen=True, slots=True)
 class ExportTarget:
-    """Name one file of export_files(): a sound and its path relative to the export folder.
+    """Name one file of export_files(): a sound or a bank and its path relative to the export folder.
 
     The extension picks the format like files.export(). Opus BWAV shares its extension with other BWAV files. Set opus
     for it.
 
     tracks picks the tracks to render, None for all. The WAV files of a sound's picked tracks come out equally long.
     Shorter ones end in silence. Stacked in a DAW they line up.
+
+    A bank takes neither opus nor tracks. It exports as DLS, as a SoundFont
+    or as its own file.
     """
 
-    sound: Sound
+    item: Sound | Bank
     path: Path
     opus: bool = False
     tracks: tuple[int, ...] | None = None
@@ -175,7 +178,7 @@ def export_files(
     replace_existing: bool = False,
     rendering: RenderingProgress | None = None,
 ) -> DumpReport:
-    """Write sounds to files of the formats their targets name.
+    """Write sounds and banks to files of the formats their targets name.
 
     A new folder appears complete or not at all, like with dump(). Into an existing folder the files move at the end.
     An existing file keeps its place unless replace_existing is set, and its target fails. Cancellation and I/O errors
@@ -193,15 +196,15 @@ def export_files(
 
     Raises:
         Cancelled: If the cancellation flag is set during export.
-        NotFoundError: If a target's sound is no longer in the archive.
+        NotFoundError: If a target's sound or bank is no longer in the archive.
     """
     file_search = external_files(directory) or archive.external_files
     options = replace(options or ExportOptions(), directory=None)
-    # Sound numbers are filled in under the lock with the snapshot (_Running.numbered()).
+    # The numbers of the sounds and banks are filled in under the lock with the snapshot (_Running.numbered()).
     steps = [
         _Step(
             target.path.as_posix(),
-            _Kind.EXPORT,
+            _Kind.EXPORT_BANK if isinstance(target.item, Bank) else _Kind.EXPORT,
             -1,
             target.path,
             options.quality,
@@ -210,8 +213,8 @@ def export_files(
         )
         for target in targets
     ]
-    sounds = [target.sound for target in targets]
-    job = _Job(archive, file_search, steps, workers, isolate, worker_setup, lock or nullcontext(), sounds, rendering)
+    items = [target.item for target in targets]
+    job = _Job(archive, file_search, steps, workers, isolate, worker_setup, lock or nullcontext(), items, rendering)
     destination = Path(folder)
     if not destination.is_dir():
         return _run(destination, job, progress, cancel, manifest=False)
@@ -231,9 +234,10 @@ class _Kind(enum.Enum):
     DLS = enum.auto()
     WAVES = enum.auto()
     EXPORT = enum.auto()
+    EXPORT_BANK = enum.auto()
 
 
-CONVERSION_KINDS = frozenset({_Kind.SOUND, _Kind.MIDI, _Kind.DLS, _Kind.WAVES, _Kind.EXPORT})
+CONVERSION_KINDS = frozenset({_Kind.SOUND, _Kind.MIDI, _Kind.DLS, _Kind.WAVES, _Kind.EXPORT, _Kind.EXPORT_BANK})
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,7 +247,7 @@ class _Step:
     index: int
     path: Path
     quality: Quality = Quality.CONSOLE
-    # Only for EXPORT steps
+    # Only for EXPORT and EXPORT_BANK steps
     options: ExportOptions | None = None
     opus: bool = False
 
@@ -310,6 +314,10 @@ def _step_files(
             yield from _decoded_waves(archive, archive.wave_archives[index], path)
         case _Kind.EXPORT:
             yield from _exported(archive, file_search, step, report)
+        case _Kind.EXPORT_BANK:
+            assert step.options is not None
+            options = replace(step.options, directory=file_search)
+            yield from exported_files(archive, archive.banks[index], path, options).items()
 
 
 def _exported(
@@ -375,8 +383,8 @@ class _Job:
     isolate: bool = False
     worker_setup: WorkerSetup | None = None
     lock: AbstractContextManager[object] = field(default_factory=nullcontext)
-    # The sounds of EXPORT steps, in step order
-    sounds: Sequence[Sound] = ()
+    # The sounds of EXPORT steps and the banks of EXPORT_BANK steps, in step order
+    items: Sequence[Sound | Bank] = ()
     rendering: RenderingProgress | None = None
 
 
@@ -499,15 +507,18 @@ class _Running:
 
     def _numbered(self) -> list[_Step]:
         job = self.job
-        if not job.sounds:
+        if not job.items:
             return job.steps
 
-        numbers = {sound: number for number, sound in enumerate(job.archive.sounds)}
-        gone = [sound for sound in job.sounds if sound not in numbers]
+        # Sounds and banks count from 0 each. A step's kind tells which list its number is for.
+        archive = job.archive
+        numbers: dict[Sound | Bank, int] = {sound: number for number, sound in enumerate(archive.sounds)}
+        numbers.update({bank: number for number, bank in enumerate(archive.banks)})
+        gone = [item for item in job.items if item not in numbers]
         if gone:
             raise NotFoundError(f"{describe(gone[0])} is no longer in the archive")
 
-        return [replace(step, index=numbers[sound]) for step, sound in zip(job.steps, job.sounds, strict=True)]
+        return [replace(step, index=numbers[item]) for step, item in zip(job.steps, job.items, strict=True)]
 
     def _run_step(self, step: _Step) -> _Outcome:
         self._check_cancel()

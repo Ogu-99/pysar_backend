@@ -3,7 +3,7 @@
 file_archive() puts a stream, wave, sequence or bank file in an in-memory archive holding its one sound or bank. The
 archive's tools then work on the file: playback, Replace audio, region edits, undo and pasting into other archives.
 FileArchive.save() writes the file back in its own format, not as an archive. FileArchive.converted() encodes a stream
-or wave in another console's format. new_stream_file() makes a stream file from audio.
+or wave in another console's format. new_stream_file() and new_wave_file() make a file from audio.
 
 A bank or wave-sound file takes the wave archive of the same name beside it, like BANK.bcbnk and BANK.bcwar. Saving
 writes that wave archive back when it changed. Wii wave archives belong to a bank, so they open only with one.
@@ -36,12 +36,13 @@ from pysar_core.model.files import SoundFile, WaveArchive
 from pysar_core.model.items import Player, StreamFileType, StreamSound, WaveSound, stereo_tracks
 from pysar_core.model.loose_files import LooseFile
 from pysar_core.model.new_files import new_wave_archive, new_wave_sound_data
-from pysar_core.model.stream_edits import STREAM_FOLDER
+from pysar_core.model.stream_edits import STREAM_FOLDER, opus_file
 from pysar_core.model.stream_info import update_stream_info
 from pysar_core.model.wave_sound_edits import single_note_entry
 from pysar_core.opening import open_data
 from pysar_core.platform import Family, Platform
 from pysar_core.quality import Quality
+from pysar_core.sounds import alto
 
 # The kinds file_archive() opens
 KINDS = (FileKind.STREAM, FileKind.WAVE, FileKind.SEQUENCE, FileKind.BANK, FileKind.WAVE_SOUND, FileKind.WAVE_ARCHIVE)
@@ -235,20 +236,73 @@ def new_stream_file(
     sample_format: SampleFormat | int | None = None,
     quality: Quality = Quality.CONSOLE,
     platform: Platform | None = None,
+    opus: bool = False,
 ) -> FileArchive:
     """Encode audio as a stream file and open it as an unsaved archive without a path.
 
     Args:
-        extension: The stream format, like ".bfstm". Any stream extension encode_audio() takes.
+        extension: The stream format, like ".bfstm". Any stream extension
+            encode_audio() takes, or ".opus" for a Switch Opus file.
         name: The file name the stream sound is named after, like "song.bfstm". None names it STRM.
         loop: Loop selection passed to audio_of().
         platform: The console of an extension two share, like the Switch for ".bfstm". None takes the first.
+        opus: Encode a ".bwav" recording as Opus. sample_format doesn't
+            count then.
+
+    Raises:
+        UnsupportedError: If extension names no stream format, or opus is
+            asked of a format other than ".bwav".
+        EditError: If an Opus file would get more than two channels.
+    """
+    audio = audio_of(source, loop, quality)
+    if extension.lower() == OPUS_EXTENSION:
+        data = opus_file(audio)[1]
+    elif opus:
+        if extension.lower() != FileKind.STREAM.extension(Family.ALTO):
+            raise UnsupportedError(f"only BWAV recordings and Opus files hold Opus, got extension {extension!r}")
+
+        data = alto.encode_opus(audio)
+    else:
+        target = None if platform is None else Target(platform)
+        data = encode_audio(audio, extension, sample_format, quality=quality, target=target)
+
+    return _new_file(data, FileKind.STREAM, extension, name)
+
+
+def new_wave_file(
+    source: AudioSource,
+    extension: str,
+    *,
+    name: str | None = None,
+    loop: Loop = True,
+    sample_format: SampleFormat | int | None = None,
+    quality: Quality = Quality.CONSOLE,
+    platform: Platform | None = None,
+) -> FileArchive:
+    """Encode audio as a wave file and open it as an unsaved archive without a path.
+
+    Args:
+        extension: The wave format, like ".bfwav". Any wave extension
+            encode_audio() takes.
+        name: The file name the wave is named after, like "jump.bfwav".
+            None names it WAVE.
+        loop: Loop selection passed to audio_of().
+        platform: The console of an extension two share, like the Switch
+            for ".bfwav". None takes the first.
+
+    Raises:
+        UnsupportedError: If extension names no wave format.
     """
     target = None if platform is None else Target(platform)
     data = encode_audio(audio_of(source, loop, quality), extension, sample_format, quality=quality, target=target)
+
+    return _new_file(data, FileKind.WAVE, extension, name)
+
+
+def _new_file(data: bytes, kind: FileKind, extension: str, name: str | None) -> FileArchive:
     loose = open_data(data)
-    if not isinstance(loose, LooseFile) or loose.kind is not FileKind.STREAM:
-        raise UnsupportedError(f"expected a stream extension, got {extension!r}")
+    if not isinstance(loose, LooseFile) or loose.kind is not kind:
+        raise UnsupportedError(f"expected a {kind.name.lower()} extension, got {extension!r}")
 
     loose.path = None if name is None else Path(name)
     archive = file_archive(loose)

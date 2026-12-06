@@ -21,7 +21,7 @@ import struct
 from dataclasses import dataclass, replace
 
 from pysar_core.binary import Buffer
-from pysar_core.errors import ArgumentError, FormatError, ProtectedError, PysarCoreError, error_code
+from pysar_core.errors import ArgumentError, FormatError, PysarCoreError, error_code
 from pysar_core.filesystem import FileSource
 from pysar_core.formats import FileKind, yaz0
 from pysar_core.formats.detection import detect
@@ -114,9 +114,6 @@ def repair(
 ) -> list[Change]:
     """Apply fixes as one undoable edit named like "Repair 4 problems".
 
-    Safe mode allows certain fixes and fixes from a reference archive. The first only change how data is stored. The
-    second bring back the game's own values. Guesses could change what the game does, so safe mode refuses them.
-
     Args:
         findings: Findings from diagnose() with the same reference. None applies every certain and reference fix.
             Guesses apply only when passed here.
@@ -127,7 +124,6 @@ def repair(
 
     Raises:
         ArgumentError: If a finding has no fix.
-        ProtectedError: If safe mode is on and a fix is a guess.
     """
     if findings is None:
         findings = [
@@ -146,23 +142,14 @@ def repair(
     if not fixes:
         return []
 
-    guesses = [finding.kind for finding, fix in fixes if fix.certainty is Certainty.GUESS]
-    if guesses and archive.safe_mode:
-        raise ProtectedError(f"safe mode doesn't allow guessed repairs: {', '.join(sorted(set(guesses)))}")
-
     count = len(fixes)
     description = f"Repair {count} problem" if count == 1 else f"Repair {count} problems"
     changes = []
-    was_safe = archive.safe_mode
-    archive.safe_mode = False
-    try:
-        with archive.history.edit(description):
-            for finding, fix in fixes:
-                changes += [Change(finding, line) for line in fix.apply(archive)]
+    with archive.history.edit(description):
+        for finding, fix in fixes:
+            changes += [Change(finding, line) for line in fix.apply(archive)]
 
-            resolve_opened(archive, findings)
-    finally:
-        archive.safe_mode = was_safe
+        resolve_opened(archive, findings)
 
     return changes
 

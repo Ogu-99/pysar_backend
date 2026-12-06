@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, align_up
 from pysar_core.binary.structs import Count, Struct, offset_of, size_of, u32
 from pysar_core.errors import FormatError
+from pysar_core.formats.nw4r import rwav
 from pysar_core.formats.nw4r.file_layout import (
     FileHeader,
     fill_block_directory,
@@ -48,6 +49,30 @@ class Rwar:
 
 
 def read(data: Buffer) -> Rwar:
+    reader, version, ranges = _wave_ranges(data)
+    return Rwar([reader.view_at(offset, size) for offset, size in ranges], version)
+
+
+def mislocated_waves(data: Buffer) -> list[int]:
+    """Return the indices of the waves whose data location doesn't point at their DATA block."""
+    return [index for index, wave in enumerate(read(data).waves) if rwav.data_location_shift(wave)]
+
+
+def with_waves_located(data: Buffer) -> bytes:
+    """Return a wave archive whose waves all point their data location at their DATA block.
+
+    Only the locations change. Every wave stays where it is.
+    """
+    reader, _, ranges = _wave_ranges(data)
+    located = bytearray(data)
+    for offset, size in ranges:
+        located[offset : offset + size] = rwav.with_data_located(reader.view_at(offset, size))
+
+    return bytes(located)
+
+
+def _wave_ranges(data: Buffer) -> tuple[BinaryReader, Version, list[tuple[int, int]]]:
+    """Find the waves of a wave archive as (offset, size) pairs in stored index order."""
     reader = BinaryReader(data)
     header = FileHeader.read(reader, MAGIC, VERSIONS)
     table_block, data_block = read_blocks(reader, header, BLOCK_MAGICS)
@@ -57,7 +82,7 @@ def read(data: Buffer) -> Rwar:
     first_entry_offset = table_block.body + offset_of(_TableBlock, "entries")
     payload_start = data_block.offset + WAVE_ALIGNMENT
     payload_end = data_block.offset + data_block.size
-    waves: list[bytes | memoryview] = []
+    ranges: list[tuple[int, int]] = []
     for index, entry in enumerate(table.entries):
         entry_offset = first_entry_offset + index * size_of(_WaveEntry)
         wave_offset = entry.wave_file_ref.resolve(data_block.offset, source_offset=entry_offset)
@@ -69,9 +94,9 @@ def read(data: Buffer) -> Rwar:
                 "a wave archive entry extends outside the DATA payload", offset=entry_offset, code="bad-offset"
             )
 
-        waves.append(reader.view_at(wave_offset, entry.wave_file_size))
+        ranges.append((wave_offset, entry.wave_file_size))
 
-    return Rwar(waves, header.version)
+    return reader, header.version, ranges
 
 
 def write(rwar: Rwar) -> bytes:

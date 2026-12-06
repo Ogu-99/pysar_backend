@@ -1,8 +1,9 @@
 """Track archive items and file contents added by an editor.
 
-Safe mode uses Provenance to distinguish additions from the original game's data. Items are marked by identity.
-Content marks use the owning file and position. Mutations use History so undo restores the marks with their edits.
-Supported archive formats store these marks in editor trailers.
+Provenance tells an editor's additions apart from the original game's data.
+Items are marked by identity. Content marks use the owning file and position.
+Mutations use History so undo restores the marks with their edits. Supported
+archive formats store these marks in editor trailers.
 """
 
 from collections.abc import Iterable
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
 
 @dataclass(eq=False, slots=True)
 class Provenance:
-    """Record additions that safe mode permits changing.
+    """Record which items and contents an editor added to the archive.
 
     All contents of an added bank or file count as added. Individual content marks must follow index changes.
     """

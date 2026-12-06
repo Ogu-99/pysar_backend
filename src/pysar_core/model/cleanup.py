@@ -14,7 +14,6 @@ from pysar_core.model.archive import SoundArchive
 from pysar_core.model.capabilities import capabilities_of
 from pysar_core.model.files import Peeked, SoundFile, WaveArchive
 from pysar_core.model.items import Bank, Item, SequenceSound, StreamSound, WaveSound, describe
-from pysar_core.model.safe_mode import can_remove, can_remove_wave, can_remove_wave_sound_entry
 from pysar_core.model.wave_systems import bank_systems
 
 
@@ -78,7 +77,8 @@ def find_unused(archive: SoundArchive, *, contents: bool = True) -> Unused:
 def remove_unused(archive: SoundArchive, *, contents: bool = True, keep: Unused | None = None) -> Unused:
     """Remove unused resources until no further removal is possible.
 
-    The complete operation is one undoable edit. Safe mode and keep protect resources and their dependencies.
+    The complete operation is one undoable edit. Resources in keep stay, and
+    so do their dependencies.
     Returned wave and entry indices refer to their positions before this operation.
     """
     removed = Unused()
@@ -87,9 +87,6 @@ def remove_unused(archive: SoundArchive, *, contents: bool = True, keep: Unused 
         while unused := find_unused(archive, contents=contents):
             if keep is not None:
                 unused = _apart_from(unused, keep, archive, numbering)
-
-            if archive.safe_mode:
-                unused = _unprotected(archive, unused)
 
             if not unused:
                 break
@@ -143,6 +140,81 @@ def _remove_with_unused(archive: SoundArchive, item: Item) -> Unused:
     return remove_unused(archive, keep=unused)
 
 
+def remove_wave_with_unused(archive: SoundArchive, wave_archive: WaveArchive, index: int) -> None:
+    """Remove a wave that no instrument or sound plays, in one undoable edit.
+
+    A wave-sound entry that no sound plays can still name the wave. Every
+    such entry is removed with the wave. A wave-sound file that no sound uses
+    is removed too once the edit leaves it without an entry and its own wave
+    archive without a wave.
+
+    Raises:
+        InUseError: If an instrument region names the wave, or a wave-sound
+            entry that a sound plays.
+    """
+    with archive.history.edit("Remove wave"):
+        for file, entry in _unplayed_entries_naming(archive, wave_archive, index):
+            wave_contents.remove_wave_sound_entry(archive, file, entry)
+
+        wave_contents.remove_wave(archive, wave_archive, index)
+        if not wave_contents.wave_count(archive, wave_archive):
+            _remove_emptied_files(archive, wave_archive)
+
+
+def _unplayed_entries_naming(
+    archive: SoundArchive, wave_archive: WaveArchive, index: int
+) -> list[tuple[SoundFile, int]]:
+    """Find the wave-sound entries that name a wave and that no sound plays.
+
+    The entries of a file come highest first. Removing them in this order
+    leaves the entry numbers still to come unchanged.
+    """
+    positions = wave_contents.wave_user_positions(archive, wave_archive, index)
+    found: list[tuple[SoundFile, int]] = []
+    for file in archive.files:
+        naming = {position for user, position in positions if user is file}
+        if not naming or file.kind is not FileKind.WAVE_SOUND:
+            continue
+
+        played = {sound.index for sound in archive.sounds if isinstance(sound, WaveSound) and sound.file is file}
+
+        # A wave-sound file lists its wave references entry by entry, one for
+        # each note. Counting notes turns a reference's position into its
+        # entry.
+        first = 0
+        unplayed = []
+        entries = wave_contents.wave_sound_entries_in(file, file.contents)
+        for number, entry in enumerate(entries):
+            notes = range(first, first + len(entry.notes))
+            first = notes.stop
+            if number not in played and not naming.isdisjoint(notes):
+                unplayed.append(number)
+
+        found += [(file, number) for number in reversed(unplayed)]
+
+    return found
+
+
+def _remove_emptied_files(archive: SoundArchive, wave_archive: WaveArchive) -> None:
+    """Remove the unused wave-sound files that own an emptied wave archive.
+
+    A file with an entry left stays, and so does the wave archive while a
+    file still uses it. Archives that list wave archives as items of their
+    own keep an empty one, since it has an ID that other files count from.
+    """
+    if capabilities_of(archive).wave_archive_items:
+        return
+
+    unused = {id(file) for file in find_unused(archive, contents=False).files}
+    for file in archive.files_using(wave_archive):
+        emptied = file.kind is FileKind.WAVE_SOUND and not wave_contents.wave_sound_entry_count(file)
+        if emptied and id(file) in unused:
+            archive.remove(file)
+
+    if not archive.files_using(wave_archive):
+        archive.remove(wave_archive)
+
+
 class _Preview(Exception):
     def __init__(self, removed: Unused) -> None:
         self.removed = removed
@@ -167,24 +239,6 @@ def _apart_from(unused: Unused, keep: Unused, archive: SoundArchive, numbering: 
         count = wave_contents.wave_count(archive, wave_archive)
         original = numbering.original(wave_archive, index, count)
         if (id(wave_archive), original) not in kept["waves"]:
-            rest.waves.append((wave_archive, index))
-
-    return rest
-
-
-def _unprotected(archive: SoundArchive, unused: Unused) -> Unused:
-    rest = Unused()
-    rest.banks = [bank for bank in unused.banks if can_remove(archive, bank)]
-    rest.files = [file for file in unused.files if can_remove(archive, file)]
-    rest.wave_archives = [wave_archive for wave_archive in unused.wave_archives if can_remove(archive, wave_archive)]
-    for file, index in unused.wave_sound_entries:
-        count = wave_contents.wave_sound_entry_count(file)
-        if can_remove_wave_sound_entry(archive, file, index, count):
-            rest.wave_sound_entries.append((file, index))
-
-    for wave_archive, index in unused.waves:
-        count = wave_contents.wave_count(archive, wave_archive)
-        if can_remove_wave(archive, wave_archive, index, count):
             rest.waves.append((wave_archive, index))
 
     return rest

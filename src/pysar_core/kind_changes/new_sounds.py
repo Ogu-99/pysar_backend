@@ -108,9 +108,13 @@ def fits(archive: SoundArchive, kind: type[Sound], played: PlayedWave) -> bool:
 def wave_channels(archive: SoundArchive, kind: type[Sound]) -> int:
     """Return the channel limit for this target kind.
 
-    Early Wii beta banks and wave sounds require mono waves.
+    A stream takes as many channels as its console plays and keeps them in
+    stereo tracks. Early Wii beta banks and wave sounds require mono waves.
     """
-    if kind is StreamSound or archive.family is not Family.NW4R:
+    if kind is StreamSound:
+        return capabilities_of(archive).stream_channels
+
+    if archive.family is not Family.NW4R:
         return STEREO
 
     file_kind = FileKind.WAVE_SOUND if kind is WaveSound else FileKind.BANK

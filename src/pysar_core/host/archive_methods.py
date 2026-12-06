@@ -57,12 +57,6 @@ def set_game_folder(ctx: Context, path: str | None) -> JSON:
     return None
 
 
-def set_safe_mode(ctx: Context, archive: int, on: bool) -> JSON:
-    found = ctx.archive(archive)
-    found.safe_mode = on
-    return ctx.summary(found)
-
-
 def set_names_left_out(ctx: Context, archive: int, left_out: bool) -> JSON:
     """Set name-table serialization for formats that support unnamed items."""
     found = ctx.editable(ctx.archive(archive))

@@ -33,16 +33,13 @@ class SaveReport:
 class Workspace:
     """Hold open archive models and their shared preview cache."""
 
-    def __init__(
-        self, *, safe_mode: bool = True, game_folder: StrPath | None = None, cache_bytes: int = DEFAULT_CACHE_BYTES
-    ) -> None:
-        self.safe_mode = safe_mode
+    def __init__(self, *, game_folder: StrPath | None = None, cache_bytes: int = DEFAULT_CACHE_BYTES) -> None:
         self.game_folder = None if game_folder is None else Path(game_folder)
         self.archives: list[SoundArchive] = []
         self.previews = PreviewCache(cache_bytes)
 
     def open(self, path: StrPath) -> SoundArchive:
-        """Open an archive once and apply this workspace's safe-mode setting.
+        """Open an archive once and return the same model for later opens.
 
         Folders resolve to their archive root. DS ROMs resolve to their sound archive.
         """
@@ -54,7 +51,6 @@ class Workspace:
                 return archive
 
         archive = open_archive(resolved)
-        archive.safe_mode = self.safe_mode
         self.archives.append(archive)
         return archive
 
@@ -65,7 +61,6 @@ class Workspace:
             named = platform_named(archive.family, archive.platform)
             raise UnsupportedError(f"cannot create an empty {named!r} archive")
 
-        archive.safe_mode = self.safe_mode
         self.archives.append(archive)
         return archive
 

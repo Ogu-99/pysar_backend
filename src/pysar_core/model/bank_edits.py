@@ -1,7 +1,8 @@
 """Edit bank programs and their wave references.
 
-Program edits update group copies and record changes in archive history. Wave numbering follows the archive family.
-Provenance preserves the key and velocity ranges used by the original game.
+Program edits update group copies and record changes in archive history. Wave
+numbering follows the archive family. Provenance marks follow the key and
+velocity ranges an editor added.
 """
 
 from dataclasses import replace
@@ -35,7 +36,7 @@ from pysar_core.sounds.banks import DEFAULT_ORIGINAL_KEY, Area, Instrument, Prog
 from pysar_core.sounds.jaudio1_banks import NumberedWaves
 from pysar_core.sounds.jaudio2_banks import PROGRAMS as JAUDIO_PROGRAMS
 from pysar_core.sounds.nitro import BankWaves
-from pysar_core.sounds.programs import check_program, covers, single_zone, with_instruments
+from pysar_core.sounds.programs import check_program, single_zone, with_instruments
 from pysar_core.sounds.waves import DecodedWaves
 
 if TYPE_CHECKING:
@@ -286,66 +287,6 @@ def add_bank_wave(archive: "SoundArchive", bank: Bank, wave_archive: WaveArchive
             index = wave_contents.add_wave(archive, wave_archive, wave)
 
         return instrument_wave(archive, bank, wave_archive, index)
-
-
-GameNotes = dict[int, list[Area]]
-
-
-def game_notes(archive: "SoundArchive", bank: Bank) -> GameNotes:
-    """Return original key and velocity ranges by program number. Added zones are omitted."""
-    peeked = _peeked_bank(bank)
-    if peeked is None:
-        return {}
-
-    file, contents = peeked
-    marks = archive.provenance
-    notes = {}
-    for number in range(len(_instruments(file, contents))):
-        if marks.added_instrument(bank, number):
-            continue
-
-        areas = [
-            area
-            for zone, area in enumerate(_zone_areas(file, contents, number))
-            if not marks.added_zone(bank, number, zone)
-        ]
-        if areas:
-            notes[number] = areas
-
-    return notes
-
-
-def program_without(bank: Bank, notes: GameNotes) -> int | None:
-    """Return the first program that no longer covers its original ranges or None if all remain covered."""
-    peeked = _peeked_bank(bank)
-    for number, areas in notes.items():
-        played = [] if peeked is None else _zone_areas(*peeked, number)
-        if not all(_plays(played, area) for area in areas):
-            return number
-
-    return None
-
-
-def _peeked_bank(bank: Bank) -> tuple[SoundFile, Any] | None:
-    file = bank.file
-    if file is None or file.is_external or file.is_empty:
-        return None
-
-    contents = file.peek_contents()
-    if formats_of(file).bank_instruments(contents) is None:
-        return None
-
-    return file, contents
-
-
-def _plays(played: list[Area], area: Area) -> bool:
-    keys, velocities = area
-    for key in keys:
-        ranges = [each for zone_keys, each in played if key in zone_keys]
-        if not covers(sorted(ranges, key=lambda values: values.start), velocities):
-            return False
-
-    return True
 
 
 def _bank_files(archive: "SoundArchive", bank: Bank) -> list[SoundFile]:

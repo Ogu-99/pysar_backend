@@ -24,7 +24,7 @@ from pysar_core.binary.structs import (
     u16,
     u32,
 )
-from pysar_core.errors import FormatError, UnsupportedError, WriteError
+from pysar_core.errors import UnsupportedError, WriteError
 from pysar_core.formats.nw4r.adpcm import AdpcmParamSet
 from pysar_core.formats.nw4r.fields import WORD_SIZE, Offset, OptionalOffset, SampleRate
 from pysar_core.formats.nw4r.file_layout import (
@@ -215,6 +215,13 @@ class EmbeddedWaveInfo(Kind):
 
 
 def read(data: Buffer) -> Rwav:
+    """Read a wave file. Its samples come from the DATA block.
+
+    The data location in the INFO block should point at that block. Some
+    tools store another value there. The game follows the location and plays
+    such a wave from the wrong place. data_location_shift() tells how far off
+    a file's location is.
+    """
     reader = BinaryReader(data)
     header = FileHeader.read(reader, MAGIC, VERSIONS)
     info_block, data_block = read_blocks(reader, header, BLOCK_MAGICS)
@@ -224,13 +231,39 @@ def read(data: Buffer) -> Rwav:
     if info.data_location_type != DATA_LOCATION_OFFSET:
         raise UnsupportedError("rwav files with a runtime address as data location are not supported")
 
-    if info_block.body + info.data_location != data_block.offset:
-        location = info_block.body + offset_of(WaveInfo, "data_location")
-        raise FormatError("the data location doesn't point at the DATA block", offset=location, code="bad-offset")
-
     sample_size = data_block.size - BLOCK_HEADER_SIZE
     sample_data = reader.view_at(data_block.body, sample_size)
     return Rwav(info, sample_data, header.version)
+
+
+def data_location_shift(data: Buffer) -> int:
+    """Return how many bytes a wave file's data location is away from its DATA block.
+
+    0 is what the game's own tools write. With another value the game starts
+    to play that many bytes after the first sample, or before it when the
+    value is negative.
+    """
+    _, stored, right = _data_location(data)
+    return stored - right
+
+
+def with_data_located(data: Buffer) -> bytes:
+    """Return a wave file whose data location points at its DATA block."""
+    place, _, right = _data_location(data)
+    located = bytearray(data)
+    located[place : place + WORD_SIZE] = right.to_bytes(WORD_SIZE, "big")
+
+    return bytes(located)
+
+
+def _data_location(data: Buffer) -> tuple[int, int, int]:
+    """Return the offset of the data location, its value and the value that points at the DATA block."""
+    reader = BinaryReader(data)
+    header = FileHeader.read(reader, MAGIC, VERSIONS)
+    info_block, data_block = read_blocks(reader, header, BLOCK_MAGICS)
+    place = info_block.body + offset_of(WaveInfo, "data_location")
+
+    return place, reader.u32_at(place), data_block.offset - info_block.body
 
 
 def write(rwav: Rwav) -> bytes:

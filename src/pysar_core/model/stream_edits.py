@@ -221,18 +221,7 @@ def replace_opus_audio(archive: SoundArchive, sound: StreamSound, audio: Audio) 
     if file is None or (file.is_empty and not file.is_external):
         raise EditError(f"cannot replace audio for {describe(sound)} without an Opus file")
 
-    if audio.channel_count > OPUS_CHANNELS:
-        raise EditError(f"Opus files hold one or two channels, the audio has {audio.channel_count}")
-
-    audio = resampled(audio, nxopus.RATE)
-    if audio.loop is not None:
-        end = audio.loop[1]
-        audio = Audio([channel[:end] for channel in audio.channels], audio.sample_rate, audio.loop)
-
-    if not audio.sample_count:
-        raise EditError(f"cannot give {describe(sound)} audio of 0 samples")
-
-    data = nxopus.encode(audio, bitrate=OPUS_BITRATE * audio.channel_count)
+    audio, data = opus_file(audio)
     with archive.history.edit(f"Replace the audio of {describe(sound)}"):
         archive.replace_file_data(file, data)
         for user in archive.users(file):
@@ -243,6 +232,30 @@ def replace_opus_audio(archive: SoundArchive, sound: StreamSound, audio: Audio) 
 
         if file.is_external and capabilities_of(archive).stores(SoundFile, "external_size"):
             archive.set(file, external_size=len(data))
+
+
+def opus_file(audio: Audio) -> tuple[Audio, bytes]:
+    """Encode audio as a Switch Opus file.
+
+    Returns:
+        The audio as the file stores it, and the file's bytes. The stored
+        audio is at 48 kHz and ends at its loop end.
+
+    Raises:
+        EditError: If the audio has more than two channels or no samples.
+    """
+    if audio.channel_count > OPUS_CHANNELS:
+        raise EditError(f"Opus files hold one or two channels, the audio has {audio.channel_count}")
+
+    audio = resampled(audio, nxopus.RATE)
+    if audio.loop is not None:
+        end = audio.loop[1]
+        audio = Audio([channel[:end] for channel in audio.channels], audio.sample_rate, audio.loop)
+
+    if not audio.sample_count:
+        raise EditError("cannot encode audio of 0 samples as an Opus file")
+
+    return audio, nxopus.encode(audio, bitrate=OPUS_BITRATE * audio.channel_count)
 
 
 def replace_stream_data(archive: SoundArchive, sound: StreamSound, data: bytes, *, own: bool = False) -> None:

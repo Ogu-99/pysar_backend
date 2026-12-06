@@ -124,7 +124,7 @@ def _stream_file(target: SoundArchive, audio: Audio, tracks: list[StreamTrack], 
 
     if target.family is Family.NW4R:
         version = target.target.version(FileKind.STREAM)
-        stream = nw4r_audio.encode_stream(audio, version)
+        stream = nw4r_audio.encode_stream(audio, version, sample_format=sample_format)
         if rstm.HEAD_TABLES.available_in(version):
             stream.tracks = [TrackInfoEx(track.volume, track.pan, list(track.channels)) for track in tracks]
 

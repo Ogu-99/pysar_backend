@@ -62,8 +62,14 @@ def wave_sample_count(info: WaveInfo) -> int:
 
 
 def decode_wave(wave: Rwav) -> Audio:
+    """Decode the samples that a wave stores.
+
+    Some tools give a wave's end one sample too far. When that sample would
+    start a new frame, the wave has no data for it. The game then plays what
+    follows the wave. The audio here ends with the stored samples.
+    """
     info = wave.info
-    sample_count = wave_sample_count(info)
+    sample_count = min(wave_sample_count(info), stored_sample_count(wave))
     sample_data = memoryview(wave.data)
 
     channels = []
@@ -72,7 +78,11 @@ def decode_wave(wave: Rwav) -> Audio:
         data = sample_data[channel.channel_data_offset :]
         channels.append(decoder.decode(data, sample_count))
 
-    return Audio(channels, info.sample_rate, wave_loop(info))
+    loop = wave_loop(info)
+    if loop is not None:
+        loop = (loop[0], min(loop[1], sample_count)) if loop[0] < sample_count else None
+
+    return Audio(channels, info.sample_rate, loop)
 
 
 def wave_loop(info: WaveInfo) -> tuple[int, int] | None:
@@ -254,16 +264,31 @@ def _read_histories(stream: Rstm, block: int) -> list[History]:
     return histories
 
 
-def encode_stream(audio: Audio, version: Version = VERSIONS.newest, *, closely: bool = False) -> Rstm:
+def encode_stream(
+    audio: Audio, version: Version = VERSIONS.newest, *, sample_format: int = FORMAT_ADPCM, closely: bool = False
+) -> Rstm:
+    """Encode audio as a Wii stream of DSP-ADPCM, PCM16 or PCM8 samples.
+
+    A PCM stream stores no ADPCM parameters and no block histories. closely
+    only changes how DSP-ADPCM is encoded.
+
+    Raises:
+        UnsupportedError: If a PCM format is asked of an RSTM version before
+            1.0. Those versions only store DSP-ADPCM.
+    """
     check_writable(audio, "stream")
+    if sample_format != FORMAT_ADPCM:
+        return _pcm_stream(audio, sample_format, version)
+
     loop_start = audio.loop[0] if audio.loop is not None else None
     encoded = dsp_adpcm.encode_channels(audio.channels, loop_start=loop_start, closely=closely)
     channels: list[AdpcmParamSet | None] = [_adpcm_param_set(channel) for channel in encoded]
+    data = [channel.data for channel in encoded]
 
     if not ADPC_BLOCK.available_in(version):
-        return _beta_stream(audio, encoded, channels, version)
+        return _beta_stream(audio, data, channels, version)
 
-    info = _stream_info(audio, STREAM_BLOCK_SIZE)
+    info = _stream_info(audio, FORMAT_ADPCM, STREAM_BLOCK_SIZE)
     info.adpcm_data_interval = STREAM_BLOCK_SAMPLES
     info.adpcm_data_size = size_of(BlockHistory)
     return Rstm(
@@ -271,34 +296,52 @@ def encode_stream(audio: Audio, version: Version = VERSIONS.newest, *, closely: 
         tracks=stereo_tracks(len(encoded)),
         channels=channels,
         adpc_data=_block_histories(encoded, info.num_blocks),
-        sample_data=_interleave(encoded, info),
+        sample_data=_interleave(data, info),
         version=version,
     )
 
 
-def _beta_stream(
-    audio: Audio, encoded: list[dsp_adpcm.Encoded], channels: list[AdpcmParamSet | None], version: Version
-) -> Rstm:
-    if len(encoded) > BETA_MAX_CHANNELS:
+def _pcm_stream(audio: Audio, sample_format: int, version: Version) -> Rstm:
+    if sample_format not in PCM_SAMPLE_SIZES:
+        raise UnsupportedError(f"unsupported Wii sample format {sample_format!r}")
+
+    if not ADPC_BLOCK.available_in(version):
+        raise UnsupportedError(f"streams with RSTM version {version} require DSP-ADPCM, got format {sample_format!r}")
+
+    info = _stream_info(audio, sample_format, STREAM_BLOCK_SIZE)
+    data = [_encode_pcm(sample_format, samples) for samples in audio.channels]
+    channels: list[AdpcmParamSet | None] = [None] * audio.channel_count
+    return Rstm(
+        info=info,
+        tracks=stereo_tracks(audio.channel_count),
+        channels=channels,
+        adpc_data=b"",
+        sample_data=_interleave(data, info),
+        version=version,
+    )
+
+
+def _beta_stream(audio: Audio, data: list[bytes], channels: list[AdpcmParamSet | None], version: Version) -> Rstm:
+    if len(data) > BETA_MAX_CHANNELS:
         raise UnsupportedError(
-            f"streams with RSTM version {version} support at most {BETA_MAX_CHANNELS} channels, got {len(encoded)}"
+            f"streams with RSTM version {version} support at most {BETA_MAX_CHANNELS} channels, got {len(data)}"
         )
 
-    info = _stream_info(audio, BETA_BLOCK_SIZE)
+    info = _stream_info(audio, FORMAT_ADPCM, BETA_BLOCK_SIZE)
     info.block_header_offset = BETA_BLOCK_HEADER_SIZE
     headers = _beta_block_headers(audio, info.num_blocks)
-    sample_data = _interleave(encoded, info, headers)
+    sample_data = _interleave(data, info, headers)
     return Rstm(info, [], channels, b"", sample_data, version)
 
 
-def _stream_info(audio: Audio, block_size: int) -> StrmDataInfo:
+def _stream_info(audio: Audio, sample_format: int, block_size: int) -> StrmDataInfo:
     sample_count = audio.sample_count
-    block_samples = block_size // dsp_adpcm.FRAME_SIZE * dsp_adpcm.SAMPLES_PER_FRAME
+    block_samples = _sample_count(sample_format, block_size)
     block_count = (sample_count + block_samples - 1) // block_samples
     last_block_samples = sample_count - (block_count - 1) * block_samples
-    last_block_size = dsp_adpcm.used_byte_count(last_block_samples)
+    last_block_size = _used_size(sample_format, last_block_samples)
     return StrmDataInfo(
-        format=FORMAT_ADPCM,
+        format=sample_format,
         loop_flag=audio.loop is not None,
         sample_rate=audio.sample_rate,
         loop_start=audio.loop[0] if audio.loop is not None else 0,
@@ -349,7 +392,7 @@ def _beta_block_headers(audio: Audio, block_count: int) -> list[bytes]:
     return headers
 
 
-def _interleave(channels: list[dsp_adpcm.Encoded], info: StrmDataInfo, headers: list[bytes] | None = None) -> bytes:
+def _interleave(channels: list[bytes], info: StrmDataInfo, headers: list[bytes] | None = None) -> bytes:
     parts = []
     for block in range(info.num_blocks):
         if headers is not None:
@@ -359,7 +402,7 @@ def _interleave(channels: list[dsp_adpcm.Encoded], info: StrmDataInfo, headers: 
         is_last = block == info.num_blocks - 1
         size = info.last_block_size if is_last else info.block_size
         padded_size = info.last_block_padded_size if is_last else info.block_size
-        parts.extend(channel.data[start : start + size].ljust(padded_size, b"\0") for channel in channels)
+        parts.extend(channel[start : start + size].ljust(padded_size, b"\0") for channel in channels)
 
     return b"".join(parts)
 
@@ -383,6 +426,13 @@ def _decoder(sample_format: int, params: AdpcmParamSet | None, history: History 
 def _byte_count(sample_format: int, sample_count: int) -> int:
     if sample_format == FORMAT_ADPCM:
         return dsp_adpcm.byte_count(sample_count)
+
+    return sample_count * _pcm_sample_size(sample_format)
+
+
+def _used_size(sample_format: int, sample_count: int) -> int:
+    if sample_format == FORMAT_ADPCM:
+        return dsp_adpcm.used_byte_count(sample_count)
 
     return sample_count * _pcm_sample_size(sample_format)
 

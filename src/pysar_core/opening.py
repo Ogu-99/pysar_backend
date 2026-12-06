@@ -38,20 +38,8 @@ def opened(source: Source | Audio) -> SoundArchive | LooseFile | Audio:
     return source if isinstance(source, Audio) else open(source)
 
 
-def open(source: Source, *, safe: bool = False) -> SoundArchive | LooseFile:
-    """Open or reuse a model.
-
-    Args:
-        safe: Enable edit checks on archive models. False leaves an existing model's setting unchanged.
-    """
-    result = _open_source(source)
-    if safe and isinstance(result, SoundArchive):
-        result.safe_mode = True
-
-    return result
-
-
-def _open_source(source: Source) -> SoundArchive | LooseFile:
+def open(source: Source) -> SoundArchive | LooseFile:
+    """Open or reuse a model."""
     if isinstance(source, SoundArchive | LooseFile):
         return source
 

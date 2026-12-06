@@ -3,6 +3,10 @@
 These checks run on every opened archive in addition to the family's own: duplicate names, embedded files that don't
 read or end early, and for JAudio the wave archives its wave systems name but that aren't on disk. Files that loading
 already reported are skipped.
+
+Wii files also get a check of their block sizes. Some tools leave the padding
+after a block out of the block's own size. Wii wave archives get a check of
+where their waves say their samples are.
 """
 
 from collections import Counter, defaultdict
@@ -12,8 +16,9 @@ from typing import TYPE_CHECKING
 from pysar_core.errors import PysarCoreError
 from pysar_core.formats import FileKind
 from pysar_core.formats.detection import detect
+from pysar_core.formats.nw4r import file_layout, rwar
 from pysar_core.model.diagnosis.checks import NW_FAMILIES
-from pysar_core.model.files import RawWaveData, StoredFile
+from pysar_core.model.files import RawWaveData, StoredFile, WaveArchive
 from pysar_core.model.findings import Finding, Severity, explain
 from pysar_core.model.items import Bank, SoundSet, called
 from pysar_core.platform import Family
@@ -51,6 +56,51 @@ def generic_findings(archive: "SoundArchive", reported: set[int]) -> list[Findin
 
     if archive.family in JAUDIO_FAMILIES:
         findings += _missing_wave_archives(archive)
+
+    if archive.family is Family.NW4R:
+        findings += _mislocated_waves(archive, reported)
+
+    return findings
+
+
+def _mislocated_waves(archive: "SoundArchive", reported: set[int]) -> list[Finding]:
+    """Report Wii wave archives with waves whose data location points away from their samples.
+
+    The game follows the location, so it plays such a wave from the wrong
+    place. The samples themselves are in the wave's DATA block.
+    """
+    users: defaultdict[int, list[object]] = defaultdict(list)
+    for item in [*archive.banks, *archive.sounds]:
+        wave_archive = getattr(item.file, "wave_archive", None)
+        if wave_archive is not None:
+            users[id(wave_archive)].append(item)
+
+    findings = []
+    for file in _embedded_files(archive):
+        if not isinstance(file, WaveArchive) or id(file) in reported:
+            continue
+
+        try:
+            count = len(rwar.mislocated_waves(file.raw))
+        except PysarCoreError:
+            continue
+
+        if not count:
+            continue
+
+        played_by = users.get(id(file), [])
+        subject = f"The wave archive of {called(played_by[0])}" if played_by else "A wave archive"
+        waves, their, them = ("1 wave", "its", "it") if count == 1 else (f"{count} waves", "their", "them")
+        findings.append(
+            Finding(
+                "wave-data-location",
+                f"{subject} has {waves} with a data location that points away from {their} samples. "
+                f"The game plays {them} from the wrong place.",
+                Severity.ERROR,
+                (file, *played_by),
+                data={"waves": count},
+            )
+        )
 
     return findings
 
@@ -107,17 +157,27 @@ def _file(file: StoredFile, users: list[object], parsed: tuple[FileKind, ...]) -
         ]
 
     missing = detected.file_size - file.size
-    if missing <= 0:
-        return []
+    if missing > 0:
+        return [
+            Finding(
+                "file-truncated",
+                f"{subject} ends {missing} bytes before the size its header gives. {_consequence(users)}",
+                Severity.ERROR,
+                (file, *users),
+            )
+        ]
 
-    return [
-        Finding(
-            "file-truncated",
-            f"{subject} ends {missing} bytes before the size its header gives. {_consequence(users)}",
-            Severity.ERROR,
-            (file, *users),
-        )
-    ]
+    if detected.family is Family.NW4R and file_layout.blocks_with_uncounted_padding(file.raw):
+        return [
+            Finding(
+                "block-size-padding",
+                f"{subject} has padding that its blocks leave out of their own sizes. The game reads it as it is.",
+                Severity.WARNING,
+                (file, *users),
+            )
+        ]
+
+    return []
 
 
 def _users(archive: "SoundArchive") -> dict[int, list[object]]:

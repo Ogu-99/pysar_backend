@@ -174,21 +174,10 @@ class Archive:
         return self.model.history.redo()
 
     @property
-    def safe_mode(self) -> bool:
-        return self.model.safe_mode
-
-    @safe_mode.setter
-    def safe_mode(self, on: bool) -> None:
-        self.model.safe_mode = on
-
-    def safely(self) -> AbstractContextManager[None]:
-        return self.model.safely()
-
-    @property
     def names_left_out(self) -> bool:
         """Omit item names when saving formats that support it.
 
-        Files loaded without names receive generated names. Changing this setting is undoable. Safe mode can reject it.
+        Files loaded without names receive generated names. Changing this setting is undoable.
         """
         return self.model.names_left_out
 
@@ -261,7 +250,6 @@ class Archive:
 
         Raises:
             ArgumentError: If a finding has no fix.
-            ProtectedError: If safe mode is on and a fix is a guess.
         """
         return diagnosis.repair(self.model, findings, _model_of(reference))
 

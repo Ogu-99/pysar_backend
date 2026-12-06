@@ -108,10 +108,6 @@ class InUseError(EditError):
         self.users = list(users)
 
 
-class ProtectedError(EditError):
-    """Safe mode prohibits the requested edit."""
-
-
 class NotFoundError(PysarCoreError):
     """A requested resource or archive item is absent."""
 

@@ -57,7 +57,6 @@ from pysar_core.model.items import (
 )
 from pysar_core.model.nitro.sequences import sequence_archive_of
 from pysar_core.model.provenance import Provenance
-from pysar_core.model.safe_mode import SafeMode
 from pysar_core.model.saving import save_archive
 from pysar_core.model.wave_archive_numbers import named_indices, renumber, slot_files, wave_archives_named_by
 from pysar_core.model.wave_systems import bank_systems
@@ -112,26 +111,6 @@ class SoundArchive:
         found = ExternalFiles(*own, *self.search_folders, *self.external_folders)
         found.picked.update(self.picked_files)
         return found
-
-    @property
-    def safe_mode(self) -> bool:
-        """Whether recorded edits preserve the original game-facing contracts."""
-        return self.history.guard is not None
-
-    @safe_mode.setter
-    def safe_mode(self, on: bool) -> None:
-        if on != self.safe_mode:
-            self.history.guard = SafeMode(self) if on else None
-
-    @contextmanager
-    def safely(self) -> Iterator[None]:
-        """Enable safe mode for this block and restore its previous state on exit."""
-        was_on = self.safe_mode
-        self.safe_mode = True
-        try:
-            yield
-        finally:
-            self.safe_mode = was_on
 
     def __repr__(self) -> str:
         counts = (

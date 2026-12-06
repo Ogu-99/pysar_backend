@@ -7,10 +7,15 @@ written file.
 
 Files of more than two channels use WAVE_FORMAT_EXTENSIBLE without speaker positions. Players and DAWs treat their
 channels as discrete ones.
+
+Reading repairs what a damaged file allows, as audio editors do. wav_chunks()
+reads past sizes that don't fit the file, a last frame that is cut off is
+dropped, and a loop keeps the part of it that the audio still has.
 """
 
 import io
 from array import array
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import BinaryIO
 
@@ -24,7 +29,11 @@ from pysar_core.platform import ByteOrder
 
 WAVE_FORMAT_PCM = 0x0001
 WAVE_FORMAT_IEEE_FLOAT = 0x0003
+WAVE_FORMAT_ALAW = 0x0006
+WAVE_FORMAT_MULAW = 0x0007
 WAVE_FORMAT_EXTENSIBLE = 0xFFFE
+
+DATA_CHUNK = b"data"
 
 BITS_PER_SAMPLE = 16
 SAMPLE_SIZE = BITS_PER_SAMPLE // 8
@@ -107,37 +116,84 @@ class SamplerInfo:
     loops: tuple[tuple[int, int], ...]
 
 
-def read_sampler(data: Buffer) -> SamplerInfo | None:
-    """Read a WAV file's smpl chunk. None if it has none.
+def wav_chunks(data: Buffer) -> Iterator[riff.Chunk]:
+    """Yield a WAV file's chunks, repairing sizes that don't fit the file.
+
+    - A RIFF size that doesn't fit the file is ignored, and the chunks are
+      read up to the end of the file. Writers that can't go back to fill the
+      size in leave 0 or 0xFFFFFFFF there, like ffmpeg writing to a pipe.
+    - A chunk that runs past the end is cut there. That is the last chunk of
+      a file that was cut off.
+    - An empty data chunk that ends the file's chunks takes the bytes after
+      it. A recorder that stopped early leaves its samples that way.
+    - Leftover bytes that are too few for a chunk header are skipped.
 
     Raises:
-        FormatError: If the data isn't a RIFF file or the chunk is cut short.
+        FormatError: If the data isn't a RIFF file of form WAVE.
     """
-    chunk = riff.by_id(riff.riff_chunks(data)).get(b"smpl")
-    if chunk is None:
+    view = memoryview(data)
+    view = view.cast("B") if view.c_contiguous else memoryview(view.tobytes())
+    if riff.form_type(view) != b"WAVE":
+        raise FormatError(
+            f"expected RIFF form b'WAVE', got {riff.form_type(view)!r}",
+            offset=0,
+            code="bad-magic",
+            where="the file header",
+        )
+
+    reader = BinaryReader(view, ByteOrder.LITTLE)
+    end = riff.CHUNK_HEADER_SIZE + reader.u32_at(riff.CHUNK_ID_SIZE)
+    sized = riff.RIFF_HEADER_SIZE <= end <= len(view)
+    if not sized:
+        end = len(view)
+
+    offset = riff.RIFF_HEADER_SIZE
+    while offset + riff.CHUNK_HEADER_SIZE <= end:
+        chunk_id, size = reader.unpack_at(offset, "4sI")
+        start = offset + riff.CHUNK_HEADER_SIZE
+        if chunk_id == DATA_CHUNK and not size and (start == end or not sized):
+            end = len(view)
+            size = end - start
+
+        size = min(size, end - start)
+        yield chunk_id, reader.view_at(start, size)
+
+        offset = start + size + size % riff.CHUNK_ALIGNMENT
+
+
+def read_sampler(data: Buffer) -> SamplerInfo | None:
+    """Read a WAV file's smpl chunk. None if it has none or it is cut short.
+
+    Raises:
+        FormatError: If the data isn't a WAV file.
+    """
+    sampler = _sampler_of(riff.by_id(wav_chunks(data)).get(b"smpl"))
+    if sampler is None:
         return None
 
-    sampler = _Sampler.from_bytes(chunk, byte_order=ByteOrder.LITTLE)
     note = sampler.midi_unity_note
     fine_tune = sampler.midi_pitch_fraction * CENTS_PER_SEMITONE / PITCH_FRACTION_STEPS
     loops = tuple((loop.start, loop.end + 1) for loop in sampler.sample_loops)
     return SamplerInfo(note if note in MIDI_NOTES else None, fine_tune, loops)
 
 
-def read_wav(data: Buffer, *, dither: bool = False) -> Audio:
-    if riff.form_type(data) != b"WAVE":
-        raise FormatError(
-            f"expected RIFF form b'WAVE', got {riff.form_type(data)!r}",
-            offset=0,
-            code="bad-magic",
-            where="the file header",
-        )
+def _sampler_of(chunk: memoryview | None) -> _Sampler | None:
+    """Read a smpl chunk. A chunk that is cut short says nothing and is None."""
+    if chunk is None:
+        return None
 
-    chunks = riff.by_id(riff.riff_chunks(data))
-    if b"fmt " not in chunks or b"data" not in chunks:
+    try:
+        return _Sampler.from_bytes(chunk, byte_order=ByteOrder.LITTLE)
+    except FormatError:
+        return None
+
+
+def read_wav(data: Buffer, *, dither: bool = False) -> Audio:
+    chunks = riff.by_id(wav_chunks(data))
+    if b"fmt " not in chunks or DATA_CHUNK not in chunks:
         raise FormatError("wav file requires both b'fmt ' and b'data' chunks", code="missing-section")
 
-    channels, sample_rate = read_samples(chunks[b"fmt "], chunks[b"data"], dither=dither)
+    channels, sample_rate = read_samples(chunks[b"fmt "], chunks[DATA_CHUNK], dither=dither)
 
     loop = _read_loop(chunks.get(b"smpl"), len(channels[0]))
     return Audio(channels, sample_rate, loop)
@@ -163,52 +219,64 @@ def read_samples(
         raise FormatError(f"wav bits per sample must be positive, got {header.bits_per_sample}", code="bad-value")
     if not header.samples_per_sec:
         raise FormatError(f"wav sample rate must be positive, got {header.samples_per_sec}", code="bad-value")
-    if header.block_align != channel_count * sample_size:
-        raise FormatError(
-            f"wav block alignment is {header.block_align}, expected {channel_count * sample_size}", code="bad-value"
-        )
-
-    if len(data_chunk) % header.block_align:
-        raise FormatError(
-            f"wav data size {len(data_chunk)} is not a multiple of frame size {header.block_align}", code="bad-layout"
-        )
+    # The sample size and the channels say how long a frame is. The header's
+    # block alignment repeats that and is wrong in some files. The bytes of a
+    # last frame that is cut off are dropped.
+    frame_size = channel_count * sample_size
+    whole = len(data_chunk) - len(data_chunk) % frame_size
 
     bits = header.bits_per_sample
-    samples = _to_16_bit(data_chunk, format_tag, bits, sample_size, dither)
+    samples = _to_16_bit(data_chunk[:whole], format_tag, bits, sample_size, dither)
     channels = [samples[channel::channel_count] for channel in range(channel_count)]
     return channels, header.samples_per_sec
 
 
 def _to_16_bit(data: memoryview, format_tag: int, bits: int, sample_size: int, dither: bool) -> SampleArray:
-    if format_tag == WAVE_FORMAT_PCM and bits == 16:
+    """Decode a data chunk of whole frames to signed 16-bit samples.
+
+    PCM is decoded by its sample size in bytes. A depth that fills no whole
+    bytes, like 12 or 20 bits, is stored from the top bit down with zeros
+    below. Its samples read like those of the next whole size.
+    """
+    if format_tag == WAVE_FORMAT_PCM and sample_size == 2:
         return pcm.decode_pcm16(data, ByteOrder.LITTLE)
 
-    if format_tag == WAVE_FORMAT_PCM and bits == 8:
+    if format_tag == WAVE_FORMAT_PCM and sample_size == 1:
         # Unsigned PCM8 silence is centered at 0x80.
         return pcm.decode_pcm8(bytes(data).translate(_FLIP_SIGN))
 
-    if format_tag == WAVE_FORMAT_PCM and bits in (24, 32):
+    if format_tag == WAVE_FORMAT_PCM and sample_size in (3, 4):
         return pcm.decode_wide(data, sample_size, dither=dither)
 
     if format_tag == WAVE_FORMAT_IEEE_FLOAT and bits in (32, 64):
         return pcm.decode_float(data, sample_size, ByteOrder.LITTLE, dither=dither)
 
+    if format_tag == WAVE_FORMAT_MULAW and bits == 8:
+        return pcm.decode_mu_law(data)
+
+    if format_tag == WAVE_FORMAT_ALAW and bits == 8:
+        return pcm.decode_a_law(data)
+
     raise UnsupportedError(f"unsupported WAV format {format_tag:#06x} with {bits}-bit samples")
 
 
 def _read_loop(chunk: memoryview | None, sample_count: int) -> tuple[int, int] | None:
-    if chunk is None:
-        return None
+    """Return the first loop of a smpl chunk as (start, end) with an exclusive end.
 
-    sampler = _Sampler.from_bytes(chunk, byte_order=ByteOrder.LITTLE)
-    if not sampler.sample_loops:
+    A loop that ends past the audio ends with it. Some writers store the
+    sample after the loop as its end, and a file that was cut off lost the
+    loop's end. A loop that starts past the audio is None.
+    """
+    sampler = _sampler_of(chunk)
+    if sampler is None or not sampler.sample_loops:
         return None
 
     loop = sampler.sample_loops[0]
-    if not loop.start <= loop.end < sample_count:
-        raise FormatError(f"wav loop {loop.start}..{loop.end} is outside {sample_count} samples", code="bad-value")
+    end = min(loop.end + 1, sample_count)
+    if not loop.start < end:
+        return None
 
-    return loop.start, loop.end + 1
+    return loop.start, end
 
 
 def format_chunk(channel_count: int, sample_rate: int, *, floats: bool = False) -> bytes:

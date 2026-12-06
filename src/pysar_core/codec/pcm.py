@@ -17,6 +17,9 @@ NATIVE_ORDER = ByteOrder.LITTLE if sys.byteorder == "little" else ByteOrder.BIG
 
 FLOAT_TYPES = {4: "f", 8: "d"}
 
+# G.711 adds this to a sample before it takes the logarithm.
+G711_BIAS = 0x84
+
 _HIGH_BYTE = 1 if NATIVE_ORDER is ByteOrder.LITTLE else 0
 
 
@@ -53,6 +56,44 @@ def encode_pcm8(samples: SampleArray) -> bytes:
         raise ValueError(f"input for PCM8 requires array typecode 'h', got {samples.typecode!r}")
 
     return samples.tobytes()[_HIGH_BYTE::2]
+
+
+def decode_mu_law(data: Buffer) -> SampleArray:
+    """Decode G.711 mu-law bytes, the 8-bit telephone encoding of North America and Japan."""
+    return _expanded(data, _MU_LAW)
+
+
+def decode_a_law(data: Buffer) -> SampleArray:
+    """Decode G.711 A-law bytes, the 8-bit telephone encoding of Europe."""
+    return _expanded(data, _A_LAW)
+
+
+def _expanded(data: Buffer, samples: Sequence[int]) -> SampleArray:
+    with memoryview(data).cast("B") as stored:
+        return array("h", map(samples.__getitem__, stored))
+
+
+def _mu_law_sample(code: int) -> int:
+    code = ~code & 0xFF
+    step = ((code & 0x0F) << 3) + G711_BIAS
+    magnitude = (step << (code >> 4 & 0x07)) - G711_BIAS
+
+    return -magnitude if code & 0x80 else magnitude
+
+
+def _a_law_sample(code: int) -> int:
+    code ^= 0x55
+    segment = code >> 4 & 0x07
+    magnitude = ((code & 0x0F) << 4) + 8
+    if segment:
+        magnitude = (magnitude + 0x100) << (segment - 1)
+
+    # Unlike mu-law, a set top bit is a positive sample.
+    return magnitude if code & 0x80 else -magnitude
+
+
+_MU_LAW = [_mu_law_sample(code) for code in range(256)]
+_A_LAW = [_a_law_sample(code) for code in range(256)]
 
 
 def decode_float(data: Buffer, sample_size: int, byte_order: ByteOrder, *, dither: bool = False) -> SampleArray:

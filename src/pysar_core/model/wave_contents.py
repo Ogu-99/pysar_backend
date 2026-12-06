@@ -161,20 +161,6 @@ def required_wave_count(archive: "SoundArchive", wave_archive: WaveArchive) -> i
     return max(played, default=-1) + 1
 
 
-def game_waves(archive: "SoundArchive", wave_archive: WaveArchive) -> frozenset[int]:
-    """Return wave indices that are not marked as added by every file using the archive."""
-    if archive.provenance.added(wave_archive):
-        return frozenset()
-
-    owners = archive.files_using(wave_archive)
-    added = archive.provenance.added_wave
-    return frozenset(
-        index
-        for index in range(wave_count(archive, wave_archive))
-        if not owners or not all(added(owner, index) for owner in owners)
-    )
-
-
 class WaveArchiveUsers:
     """Collect files using each wave archive for one read-only operation.
 
@@ -565,13 +551,6 @@ def wave_sound_entries_in(file: StoredFile, contents: object) -> list[Any]:
         raise EditError(f"cannot read wave sound entries from {describe(file)}")
 
     return entries
-
-
-def game_entries(archive: "SoundArchive", file: SoundFile) -> frozenset[int]:
-    """Return entry indices not marked as editor additions."""
-    added = archive.provenance.added_wave_sound_entry
-    count = wave_sound_entry_count(file)
-    return frozenset(index for index in range(count) if not added(file, index))
 
 
 def _wave_sound_entry_lists(files: list[SoundFile]) -> list[list[Any]]:

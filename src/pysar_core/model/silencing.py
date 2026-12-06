@@ -5,13 +5,13 @@ sample rate. Waves keep their sample format. Streams use the family's default on
 once under the same start label. Each family's own replace path does the work, so a shared file is copied rather than
 silencing the sounds that share it.
 
-Safe mode still checks the result. A SEQ sequence keeps the tracks it opens and the variables it reads. One that writes
-variables or calls game code can't be silenced while safe mode is on. Neither can a JaiSeq sequence with more than one
-track. The refusal says what the game would lose.
+A silent SEQ sequence still opens the tracks the original opens and reads the
+variables it reads, since the game can use them.
 """
 
 import posixpath
 from array import array
+from dataclasses import replace
 
 from pysar_core.codec.audio import Audio
 from pysar_core.convert.encoding import SampleFormat
@@ -21,16 +21,16 @@ from pysar_core.model.archive import SoundArchive
 from pysar_core.model.capabilities import capabilities_of
 from pysar_core.model.edit_checks import check_references_to
 from pysar_core.model.external_files import writable_parts
-from pysar_core.model.families import is_se_engine
+from pysar_core.model.families import is_se_engine, language_of_archive
 from pysar_core.model.files import SoundFile
 from pysar_core.model.items import SequenceSound, Sound, StreamFileType, StreamSound, WaveSound, describe
-from pysar_core.model.safe_mode.interfaces import sequence_use
 from pysar_core.model.sequence_files import JAISEQ_START, mml_sequence, replace_sequence, sequence_start
 from pysar_core.model.stored_waves import wave_audio, wave_header
 from pysar_core.model.stream_edits import replace_stream_audio, stream_file_data
 from pysar_core.model.stream_info import update_stream_info
 from pysar_core.model.wave_sound_edits import replace_wave_sound_audio
 from pysar_core.platform import Family
+from pysar_core.sequence.game_interface import GameInterface
 
 SILENT_SECONDS = 0.1
 # For a stream file that can't be read, like one missing next to the archive
@@ -43,7 +43,6 @@ def silence(archive: SoundArchive, sound: Sound) -> None:
 
     Raises:
         UnsupportedError: For a kind of sound with nothing to silence, or JAudio1's sound-effect engine.
-        ProtectedError: If safe mode keeps what the game uses, like a sequence's tracks.
     """
     check_references_to(archive, sound)
     with archive.history.edit(f"Silence {describe(sound)}"):
@@ -150,10 +149,10 @@ def _silence_sequence(archive: SoundArchive, sound: SequenceSound) -> None:
 def _silent_seq(archive: SoundArchive, sound: SequenceSound, label: str) -> str:
     """Write SEQ code that ends at once but still opens the tracks and reads the variables the original does.
 
-    Safe mode keeps those because the game can use them. Variables the original writes aren't faked, since a made-up
-    value could mislead the game. Safe mode refuses silencing such a sequence.
+    The game can use those tracks and variables. Variables the original writes
+    aren't faked, since a made-up value could mislead the game.
     """
-    game = sequence_use(archive, sound).game
+    game = _game_interface(archive, sound)
     tracks = sorted(game.tracks - {0}) if game is not None else []
     reads = sorted(game.reads) if game is not None else []
     lines = [f"{label}:"]
@@ -168,6 +167,20 @@ def _silent_seq(archive: SoundArchive, sound: SequenceSound, label: str) -> str:
         lines += [f"{label}_track_{track}:", "    fin"]
 
     return "\n".join(lines) + "\n"
+
+
+def _game_interface(archive: SoundArchive, sound: SequenceSound) -> GameInterface | None:
+    """Return what the sound's code shares with the game, limited to its reserved tracks.
+
+    None when the code can't be read.
+    """
+    try:
+        sequence, start, places = sources.placed_code_of(archive, sound)
+        game = language_of_archive(archive).game_interface(sequence, start, places)
+    except PysarCoreError:
+        return None
+
+    return replace(game, tracks=game.reserved(sound.track_flags))
 
 
 def _silent(channels: int, sample_rate: int) -> Audio:

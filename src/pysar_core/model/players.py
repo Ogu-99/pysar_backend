@@ -67,7 +67,8 @@ class PlayerNeeds:
 
 @dataclass(eq=False, slots=True)
 class _PlayerAnalysis:
-    # Safe-mode history retains its archive. A strong reference here would defeat the weak cache key.
+    # An edit of the archive's own settings keeps the archive in its history.
+    # A strong reference here would defeat the weak cache key.
     history: "weakref.ref[History]"
     revision: int
 

@@ -20,6 +20,7 @@ from pysar_core.binary import BinaryWriter, Buffer
 from pysar_core.errors import FormatError
 from pysar_core.filesystem import StrPath
 from pysar_core.formats import riff
+from pysar_core.formats.wav import wav_chunks
 from pysar_core.platform import ByteOrder
 
 LABEL_EXTENSION = ".txt"
@@ -68,7 +69,7 @@ def source_name(source: StrPath) -> str:
 
 def read_wav_markers(data: Buffer) -> list[Marker]:
     """Read a WAV file's cue points with their labels and region lengths, in the order of their places."""
-    chunks = riff.by_id(riff.riff_chunks(data))
+    chunks = riff.by_id(wav_chunks(data))
     cues = chunks.get(b"cue ")
     fmt = chunks.get(b"fmt ")
     if cues is None or fmt is None or len(fmt) < _FMT_SAMPLE_RATE.size:
@@ -200,7 +201,7 @@ def _cue_places(cues: memoryview) -> dict[int, int]:
 def _adtl(data: Buffer) -> tuple[dict[int, str], dict[int, int]]:
     labels: dict[int, str] = {}
     lengths: dict[int, int] = {}
-    for chunk_id, contents in riff.riff_chunks(data):
+    for chunk_id, contents in wav_chunks(data):
         if chunk_id != b"LIST" or bytes(contents[: riff.FORM_TYPE_SIZE]) != b"adtl":
             continue
 

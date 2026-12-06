@@ -16,6 +16,7 @@ from pysar_core.convert.encoding import SampleFormat, sample_format_code, sample
 from pysar_core.errors import ArgumentError, EditError, RenderError, UnsupportedError
 from pysar_core.filesystem import StrPath
 from pysar_core.formats import FileKind
+from pysar_core.formats.nw4r import rstm
 from pysar_core.formats.support import platform_named, platform_support
 from pysar_core.kind_changes import KINDS
 from pysar_core.kind_changes.new_sounds import Encoding
@@ -33,6 +34,7 @@ from pysar_core.pasting.players import new_player_name, suggested_player, sugges
 from pysar_core.pasting.remaking import remade
 from pysar_core.pasting.track_info import SequenceTracks, TrackInfo, sequence_tracks
 from pysar_core.pasting.track_mapping import most_stream_tracks, picked_stream_tracks
+from pysar_core.platform import Family
 
 
 class Fidelity(enum.Enum):
@@ -143,9 +145,22 @@ def _pasted(
             )
             pasted = _made_anew(pasting, fidelity)
             pasted.notes += notes + missing
+            _fit_priority(source, target, pasted.sound)
 
         pasted.notes += players.fitted(target, pasted.sound)
         return pasted
+
+
+def _fit_priority(source: SoundArchive, target: SoundArchive, sound: Sound) -> None:
+    """Scale a pasted sound's player priority to the range of its new archive.
+
+    JAudio2 counts priorities up to 255 and the other families up to 127. A
+    priority keeps its place in the range, so 128 of 255 becomes 64 of 127.
+    """
+    highest = capabilities_of(source).max_priority
+    new_highest = capabilities_of(target).max_priority
+    if highest != new_highest:
+        target.history.set(sound, "player_priority", round(sound.player_priority * new_highest / highest))
 
 
 def same_files(source: SoundArchive, target: SoundArchive) -> bool:
@@ -160,10 +175,18 @@ def same_files(source: SoundArchive, target: SoundArchive) -> bool:
 def pasted_sample_formats(target: SoundArchive, kind: type[Sound]) -> tuple[SampleFormat, ...]:
     """List encodings for new samples in default preference order.
 
-    Stream sounds use stream encodings. Other kinds use wave encodings.
+    Stream sounds use stream encodings. Other kinds use wave encodings. A Wii
+    archive whose streams are older than RSTM version 1.0 only takes DSP-ADPCM
+    streams.
     """
     file_kind = FileKind.STREAM if issubclass(kind, StreamSound) else FileKind.WAVE
-    return sample_formats(target.family, file_kind)
+    formats = sample_formats(target.family, file_kind)
+    if file_kind is FileKind.STREAM and target.family is Family.NW4R:
+        version = target.target.version(FileKind.STREAM)
+        if not rstm.ADPC_BLOCK.available_in(version):
+            return (SampleFormat.DSP_ADPCM,)
+
+    return formats
 
 
 def pasteable_kinds(target: SoundArchive, sound: Sound) -> list[type[Sound]]:

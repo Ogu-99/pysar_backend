@@ -539,7 +539,8 @@ class PreviewCache:
 
 @dataclass(slots=True)
 class _ArchiveSounds:
-    # Safe-mode history can retain its archive. Keep this reference weak so the cache cannot keep it alive.
+    # An edit of the archive's own settings keeps the archive in its history.
+    # Keep this reference weak so the cache cannot keep the archive alive.
     history: "weakref.ref[History]"
     revision: int
 

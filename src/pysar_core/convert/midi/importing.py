@@ -162,6 +162,9 @@ class _TrackBuilder:
         self.commands_by_tick: dict[int, list[Command]] = defaultdict(list)
 
         self.open_notes: dict[int, list[tuple[int, Note]]] = defaultdict(list)
+
+        # Every note that has ended, with the ticks it starts and ends at.
+        self.ended_notes: list[tuple[int, int, Note]] = []
         self.bank = 0
         self.rpn = RPN_NONE
 
@@ -203,6 +206,9 @@ class _TrackBuilder:
         for key in list(self.open_notes):
             self._end_note(key, end, every=True)
 
+        if loop_start is not None:
+            self._restore_cut_notes(end, end - loop_start)
+
         commands: list[Command] = [Simple(opcode=Opcode.NOTE_WAIT, argument=0)]
         ticks = list(self.commands_by_tick)
         if loop_start is not None:
@@ -239,11 +245,32 @@ class _TrackBuilder:
 
             # Zero-length SEQ notes remain held until an explicit release.
             note.length = max(tick - start, 1)
+            self.ended_notes.append((start, tick, note))
             if not every:
                 break
 
         if not started:
             self.open_notes.pop(key, None)
+
+    def _restore_cut_notes(self, end: int, loop_ticks: int) -> None:
+        """Lengthen the notes that the MIDI file cuts off at its loop's end.
+
+        A looped MIDI file plays up to loopEnd, so a note that rings on from
+        one round of the loop into the next is cut off there. The same note
+        one round earlier is whole, because it sounds across loopStart. The
+        cut note takes its length.
+
+        A note left cut stops short on every round. The player then finds the
+        loop one round late, because no round starts like the first.
+        """
+        lengths = {(start, note.key, note.velocity): stop - start for start, stop, note in self.ended_notes}
+        for start, stop, note in self.ended_notes:
+            if stop != end:
+                continue
+
+            whole = lengths.get((start - loop_ticks, note.key, note.velocity), 0)
+            if whole > stop - start:
+                note.length = whole
 
     def _control(self, tick: int, controller: int, value: int) -> None:
         opcode = CONTROLLER_OPCODES.get(controller)

@@ -3,8 +3,9 @@
 shared_code() returns SEQ objects and caches JaiSeq bytecode layouts. Large SE collections can have thousands of
 entry points in one file. Their players reuse one layout until the decoded sequence or archive revision changes.
 
-Cache bookkeeping is locked for concurrent playback and timing. History references are weak because safe-mode history
-can retain its owning archive.
+Cache bookkeeping is locked for concurrent playback and timing. History
+references are weak because an edit of the archive's own settings keeps the
+archive in its history.
 """
 
 import threading

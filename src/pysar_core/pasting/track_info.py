@@ -80,7 +80,8 @@ class SequenceTracks:
 class _Kept:
     """Cached track summaries for one archive revision.
 
-    The history is weakly referenced to avoid retaining safe-mode archives.
+    The history is weakly referenced because an edit of the archive's own
+    settings keeps the archive in its history.
     """
 
     history: "weakref.ref[History]"

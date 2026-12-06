@@ -4,12 +4,13 @@ Readers validate block ranges before resolving their contents. Writers reserve h
 after payload placement. The layout records are shared by the individual NW4R formats.
 """
 
+import struct
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Self
 
-from pysar_core.binary import BinaryReader, BinaryWriter, Slot
+from pysar_core.binary import BinaryReader, BinaryWriter, Buffer, Slot
 from pysar_core.binary.structs import Struct, size_of, u32
 from pysar_core.errors import FormatError, UnsupportedError, WriteError
 from pysar_core.platform import ByteOrder
@@ -17,6 +18,7 @@ from pysar_core.versions import Feature, Version, VersionRange
 
 BLOCK_HEADER_FORMAT = "4sI"
 BLOCK_HEADER_SIZE = 8
+BLOCK_SIZE_OFFSET = 4
 
 HEADER_SIZE_OFFSET = 0x0C
 BLOCK_COUNT_OFFSET = 0x0E
@@ -123,14 +125,68 @@ def read_block(reader: BinaryReader, offset: int, magic: str) -> BlockLocation:
 
 
 def check_block(reader: BinaryReader, block: BlockLocation, magic: str) -> None:
+    """Check a block against the entry that the file header has for it.
+
+    The block may give a smaller size than its entry when zeros fill the rest.
+    Some tools leave the padding after a block out of the block's own size.
+    The game finds blocks through the file header, so it reads these files.
+    """
     stored = read_block(reader, block.offset, magic)
-    if block.size != stored.size:
-        raise FormatError(
-            f"the {magic} block entry lists {block.size} bytes but stores {stored.size}",
-            offset=block.offset,
-            code="bad-layout",
-            where=f"the {magic} block",
-        )
+    if block.size == stored.size or _is_padding(reader, block.offset + stored.size, block.size - stored.size):
+        return
+
+    raise FormatError(
+        f"the {magic} block entry lists {block.size} bytes but stores {stored.size}",
+        offset=block.offset,
+        code="bad-layout",
+        where=f"the {magic} block",
+    )
+
+
+def _is_padding(reader: BinaryReader, offset: int, size: int) -> bool:
+    """Tell whether size bytes at offset are inside the data and all zero."""
+    if size <= 0 or offset + size > reader.size:
+        return False
+
+    return not any(reader.view_at(offset, size))
+
+
+def blocks_with_uncounted_padding(data: Buffer) -> list[BlockLocation]:
+    """Return the header entries of blocks that leave padding out of their own size.
+
+    Such a block gives a smaller size than its entry, and zeros fill the rest.
+    The list is empty for a file without a block directory.
+    """
+    reader = BinaryReader(data, ByteOrder.BIG)
+    if reader.size < FILE_HEADER_SIZE or reader.bytes_at(4, 2) != ByteOrder.BIG.bom:
+        return []
+
+    (header_size,) = reader.unpack_at(HEADER_SIZE_OFFSET, "H")
+    entry_size = size_of(BlockLocation)
+    count = (min(header_size, reader.size) - FILE_HEADER_SIZE) // entry_size
+
+    found = []
+    for index in range(count):
+        block = BlockLocation.read(reader, FILE_HEADER_SIZE + index * entry_size)
+
+        # The entry of a block that the file doesn't have is zero.
+        if not block.offset or block.body > reader.size:
+            continue
+
+        _, own_size = reader.unpack_at(block.offset, BLOCK_HEADER_FORMAT)
+        if _is_padding(reader, block.offset + own_size, block.size - own_size):
+            found.append(block)
+
+    return found
+
+
+def with_padding_counted(data: Buffer) -> bytes:
+    """Return a file whose blocks give the sizes that their header entries list."""
+    patched = bytearray(data)
+    for block in blocks_with_uncounted_padding(data):
+        struct.pack_into(">I", patched, block.offset + BLOCK_SIZE_OFFSET, block.size)
+
+    return bytes(patched)
 
 
 def read_block_directory(

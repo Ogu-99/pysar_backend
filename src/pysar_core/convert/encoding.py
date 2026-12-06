@@ -115,9 +115,6 @@ def sample_formats(family: Family, kind: FileKind | None = None) -> tuple[Sample
     if formats is None:
         raise UnsupportedError(f"cannot encode audio for family {family.display_name!r}")
 
-    if family is Family.NW4R and kind is FileKind.STREAM:
-        return (SampleFormat.DSP_ADPCM,)
-
     return formats
 
 
@@ -242,10 +239,7 @@ def encode_file(
         wave.version = version
         return rwav.write(wave)
 
-    if code != FORMAT_ADPCM:
-        raise UnsupportedError(f"wii streams require DSP-ADPCM, got sample format code {code!r}")
-
-    stream = wii_audio.encode_stream(audio, version, closely=closely)
+    stream = wii_audio.encode_stream(audio, version, sample_format=code, closely=closely)
     return rstm.write(stream)
 
 

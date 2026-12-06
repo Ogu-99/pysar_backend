@@ -3,7 +3,6 @@
 open() reuses existing handles and wraps newly loaded models. A ROM with one sound archive opens that archive directly.
 Other ROMs remain containers. open_data() opens a sound file from a caller's buffer without copying it.
 open_audio_collection() loads Alto recordings. diagnose_file() reads a damaged archive that open() refuses.
-Safe mode is opt-in.
 """
 
 from dataclasses import dataclass
@@ -40,26 +39,18 @@ class Diagnosis:
     archive: Archive | None
 
 
-def open(source: Openable, *, safe: bool = False) -> Archive | File | containers.Container:
-    """Open a file source or reuse an existing application object.
-
-    Args:
-        safe: Enable archive edit checks. False preserves the setting of an existing archive.
-    """
-    opened = _opened(source)
-    if safe and isinstance(opened, Archive):
-        opened.safe_mode = True
-
-    return opened
+def open(source: Openable) -> Archive | File | containers.Container:
+    """Open a file source or reuse an existing application object."""
+    return _opened(source)
 
 
-def open_archive(source: Openable, *, safe: bool = False) -> Archive:
+def open_archive(source: Openable) -> Archive:
     """Open an archive and reject other file kinds.
 
     Raises:
         FormatError: If the source opens as a standalone file or container.
     """
-    opened = open(source, safe=safe)
+    opened = open(source)
     if not isinstance(opened, Archive):
         raise FormatError(f"expected a sound archive, got {type(opened).__name__!r}")
 

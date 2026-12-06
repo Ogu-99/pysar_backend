@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from pysar_core.errors import ArgumentError, PysarCoreError
 from pysar_core.formats.nw import bnk, stp
 from pysar_core.formats.nw.common import ItemType, split_item_id
+from pysar_core.formats.nw4r import file_layout, rwar
 from pysar_core.game_audio.alto.collections import STALE_PREFETCH
 from pysar_core.game_audio.alto.resources import layout_of
 from pysar_core.model.diagnosis.checks import NW_FAMILIES, read_prefetch
@@ -244,6 +245,39 @@ def _trim(archive: "SoundArchive", finding: Finding, reference: "SoundArchive | 
         return [f"Dropped the padding counted in the size of {_named(file)}."]
 
     return Fix("Drop the padding bytes from the file's size.", Certainty.CERTAIN, apply)
+
+
+def _count_padding(archive: "SoundArchive", finding: Finding, reference: "SoundArchive | None") -> Fix | None:
+    file = finding.items[0] if finding.items else None
+    if not isinstance(file, StoredFile):
+        return None
+
+    users = finding.items[1:]
+    owner = f"the file of {called(users[0])}" if users else _named(file)
+
+    def apply(archive: "SoundArchive") -> list[str]:
+        file.replace_data(file_layout.with_padding_counted(file.data), archive.history)
+        return [f"Counted the padding in the block sizes of {owner}."]
+
+    return Fix(
+        "Count the padding in the blocks' own sizes. What the game plays stays the same.", Certainty.CERTAIN, apply
+    )
+
+
+def _locate_waves(archive: "SoundArchive", finding: Finding, reference: "SoundArchive | None") -> Fix | None:
+    file = finding.items[0] if finding.items else None
+    if not isinstance(file, WaveArchive):
+        return None
+
+    users = finding.items[1:]
+    owner = f"the wave archive of {called(users[0])}" if users else "a wave archive"
+    waves = _count(finding.data["waves"], "wave")
+
+    def apply(archive: "SoundArchive") -> list[str]:
+        file.replace_data(rwar.with_waves_located(file.data), archive.history)
+        return [f"Pointed {waves} of {owner} at the samples."]
+
+    return Fix("Point each wave at its own samples. The game then plays it from its start.", Certainty.CERTAIN, apply)
 
 
 def _wave_archive_name(archive: "SoundArchive", finding: Finding, reference: "SoundArchive | None") -> Fix:
@@ -494,6 +528,8 @@ _FIXERS: dict[str, Fixer] = {
     "dangling-bank": _banks,
     "file-outside-archive": _file_data,
     "file-size-padding": _trim,
+    "block-size-padding": _count_padding,
+    "wave-data-location": _locate_waves,
     "bank-null-references": _rewrite,
     "prefetch-version": _rewrite,
     "prefetch-sample-layout": _rewrite,
